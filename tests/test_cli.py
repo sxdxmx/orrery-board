@@ -1397,12 +1397,28 @@ def test_rounds_ack_takes_off_a_flag_for_a_post_that_asked_nothing(env, tmp_path
     fake.messages = post_rows(9500, "CoolChief", {"BoldBeta": "to", "AceAlpha": "to"}, "[demo] @AceAlpha @BoldBeta starting", "x", 40)
     assert "unanswered" in codes("BoldBeta")
     assert "orrery-board rounds demo --ack BoldBeta 9500" in board(env, "rounds", "demo", *chief).stdout
-    assert "flag for that post is off" in board(env, "rounds", "demo", "--ack", "BoldBeta", "#9500", *chief).stdout
+    ack = board(env, "rounds", "demo", "--ack", "BoldBeta", "#9500", *chief).stdout
+    assert "#9500 needs nothing more from BoldBeta" in ack and "flag for that post is off" in ack  # asked nothing, or answered
     assert "unanswered" not in codes("BoldBeta") and "unanswered" in codes("AceAlpha")
     fake.messages += post_rows(9501, "CoolChief", {"BoldBeta": "to"}, "[demo] @BoldBeta please check", "y", 35)
     assert "unanswered" in codes("BoldBeta")  # a later post can raise it again
     assert board(env, "rounds", "demo", "--ack", "Nobody", "9500", *chief, check=False).returncode != 0
     assert "acks.json" in (work / ".orrery-board" / "demo" / ".gitignore").read_text()
+
+
+def test_a_member_that_answers_on_the_roster_is_not_taken_for_one_that_missed_the_post(env, tmp_path):
+    _, fake = team(env, tmp_path)
+    codes = lambda agent: [flag["code"] for flag in next(row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+                                                       if row["agent"] == agent)]
+    fake.messages = post_rows(9500, "CoolChief", {"BoldBeta": "to", "AceAlpha": "to"}, "[demo] @AceAlpha @BoldBeta build it, then the GPU runs", "x", 40)
+    assert "unanswered" in codes("BoldBeta") and "unanswered" in codes("AceAlpha")
+    task = ("set", "demo", "BoldBeta", "--task", "build, then the GPU runs (#9500)")
+    board(dict(env, AGENT_NAME="CoolChief"), *task)  # the coordinator's change to its record is not its answer
+    assert "unanswered" in codes("BoldBeta")
+    board(dict(env, AGENT_NAME="BoldBeta"), *task)  # its own change is
+    assert "unanswered" not in codes("BoldBeta")
+    board(env, "set", "demo", "AceAlpha", "--run", "gpu", "--running", "GPU runs, after the build")  # and so is a run noted for it
+    assert "unanswered" not in codes("AceAlpha")
 
 
 def test_skill_prints_the_rules_for_agents_without_skills(env):

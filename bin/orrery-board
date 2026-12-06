@@ -559,6 +559,8 @@ def cmd_set(args):
                 changes.update(new or {})
         if changes or touched:  # keeping a brief alone leaves the record and its time as they were
             record.update(changes, updated_at=now())
+            if os.environ.get("AGENT_NAME") == agent:  # its own change: it answers a post that woke it (unanswered_map)
+                record["self_updated_at"] = record["updated_at"]
             for key in ("not_owns", "wake", "runs") + RUN_KEYS:  # nothing left when cleared
                 if record.get(key) in ([], "normal", "", 0, {}):
                     record.pop(key)
@@ -875,8 +877,9 @@ def overlaps(members):
 
 def unanswered_post(agent, posts, now_ts, acted=(), acked=()):
     """The oldest post that woke ``agent`` more than REPLY_MINUTES ago, when it has done nothing on the board since:
-    no post of its own and no change to its plan tasks (``acted`` holds when it changed them). Reports, posts that
-    say no reply is needed and posts the coordinator read as asking it nothing (``acked``: (agent, id)) ask nothing.
+    no post of its own and nothing in ``acted`` (when it did something else there, see unanswered_map). Reports, posts
+    that say no reply is needed and posts the coordinator marked as needing nothing more from it (``acked``:
+    (agent, id)) ask nothing.
 
     Mail read marks cannot tell: agents read their inbox without marking anything read.
     """
@@ -892,7 +895,7 @@ def unanswered_post(agent, posts, now_ts, acted=(), acked=()):
 
 
 def read_acks(directory):
-    """The posts the coordinator read as asking a member nothing, from rounds --ack: {(agent, post id)}."""
+    """The posts the coordinator marked as needing nothing more from a member, from rounds --ack: {(agent, post id)}."""
     entries = read_json(directory / "acks.json", {}).get("unanswered") or []
     return {(entry.get("agent"), str(entry.get("post"))) for entry in entries if isinstance(entry, dict)}
 
@@ -900,16 +903,20 @@ def read_acks(directory):
 def unanswered_map(members, posts, now_ts=None, history=(), since=None, acked=(), rounds=None):
     """For each current member, the post it may have missed (see unanswered_post); only members' posts count, and
     with ``since`` (when a closed board was opened again) only the posts from then on.
-    ``history`` is the plan's: a member's own change to its tasks answers a post as well as a post would. The roster's
-    times do not tell, since a coordinator's plan change moves its owners' status too. So does the coordinator's own
-    round (``rounds``, the board's) that read the posts: woken by reports, it often reads them and waits, and a round
-    looks over the board."""
+    ``history`` is the plan's: a member's own change to its tasks answers a post as well as a post would. So does its own
+    change to its roster record (self_updated_at: set run under its own AGENT_NAME) and a run put on the roster for it,
+    as members often answer by noting the runs they start; the roster's updated_at alone does not tell, since a
+    coordinator's plan change moves its owners' status too. So does the coordinator's own round (``rounds``, the
+    board's) that read the posts: woken by reports, it often reads them and waits, and a round looks over the board."""
     now_ts = now_ts or time.time()
     team = [post for post in posts if post.get("sender") in members["members"] and (post.get("ts_unix") or 0) >= (since or 0)]
     looked, looker = looked_over(rounds or {})
     result = {}
     for agent in current_members(members):
-        acted = [stamp for stamp in (epoch(entry.get("at")) for entry in history if entry.get("by") == agent) if stamp]
+        record = members["members"][agent]
+        acted = [stamp for stamp in [epoch(entry.get("at")) for entry in history if entry.get("by") == agent]
+                 + [epoch(record.get("self_updated_at") or "")]
+                 + [epoch(run.get("running_since") or "") for _, run in member_runs(record)] if stamp]
         if looked and looker == agent:
             acted.append(looked)
         post = unanswered_post(agent, team, now_ts, acted, acked)
@@ -993,7 +1000,7 @@ FLAG_TEXT = {"blocked": "blocked", "not_listed": "not on the dashboard",
              "not_running": "not running, and not marked paused",
              "provider_stall": "the model provider stalled: {detail}",
              "quiet": "working, but no activity for {minutes} min",
-             "unanswered": "idle; woken by #{id} {minutes} min ago, no post or task update since",
+             "unanswered": "idle; woken by #{id} {minutes} min ago; no post, task, run or roster change of its own since",
              "mail_blocked": "a notice is not confirmed delivered: if text is left in its input box, press Enter there (clears once it reads that mail)",
              "on_prompt": "waits at a prompt on its screen; answer it in its terminal (posts reach it as copies meanwhile)",
              "eta_passed": "task {task} is {minutes} min past its ETA",
@@ -1574,7 +1581,7 @@ ROUND_ACTIONS = {  # what a round does about each flag: wake the member, tell th
     "eta_passed": ("wake", "{task} is past its ETA: how does it stand? Put the new ETA in the plan: plan task {task} --eta HH:MM"),
     "done_unmarked": ("wake", "#{id} says [done], but the plan still shows {tasks} open: mark what is finished done "
                               "(plan task <ID> --status done)"),
-    "unanswered": ("read", "read #{id}: if it asked {agent} for something, wake it; if not, take the flag off: "
+    "unanswered": ("read", "read #{id}: if {agent} still owes it an answer, wake it; if not, take the flag off: "
                            "orrery-board rounds {name} --ack {agent} {id}"),
     "quiet": ("look", "look at its screen on the dashboard; ask it if it seems stuck"),
     "blocked": ("look", "see what blocks it; ask the owner if it needs a decision"),
@@ -1658,7 +1665,7 @@ def cmd_rounds(args):
     directory, board, members, plan = load(args.name)
     actor = args.sender or os.environ.get("AGENT_NAME") or board.get("coordinator") or "<you>"
     stamp = now()
-    if args.ack:  # the coordinator read the post and it asked the member nothing: its flag goes
+    if args.ack:  # the coordinator read the post and it needs nothing more from the member: its flag goes
         agent, number = check_agent(args.ack[0]), str(args.ack[1]).lstrip("#")
         if agent not in members["members"]:
             sys.exit("%s is not a member of board %s" % (agent, args.name))
@@ -1668,7 +1675,7 @@ def cmd_rounds(args):
             acks = read_json(directory / "acks.json", {})
             acks.setdefault("unanswered", []).append({"agent": agent, "post": int(number), "by": actor, "at": stamp})
             write_json(directory / "acks.json", acks)
-        print("#%s asked %s nothing: its 'woken, no post' flag for that post is off (a later post can raise it again)"
+        print("#%s needs nothing more from %s: its 'woken, no post' flag for that post is off (a later post can raise it again)"
               % (number, agent))
         return
     if args.every is not None or args.stop or args.start:
@@ -3913,7 +3920,8 @@ def main(argv=None):
     p.add_argument("--every", help="how often the rounds come, such as 30m or 1h (default %dm)" % ROUNDS_MINUTES)
     p.add_argument("--stop", action="store_true", help="stop the rounds (and delete your rounds schedule)")
     p.add_argument("--start", action="store_true", help="start the rounds again")
-    p.add_argument("--ack", nargs=2, metavar=("MEMBER", "POST"), help="the post that woke MEMBER asked it nothing: take off "
+    p.add_argument("--ack", nargs=2, metavar=("MEMBER", "POST"), help="the post that woke MEMBER needs nothing more from it "
+                                                                        "(it asked nothing, or was answered another way): take off "
                                                                         "its 'woken, no post' flag")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_rounds)
