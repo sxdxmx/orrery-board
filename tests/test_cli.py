@@ -438,7 +438,7 @@ def test_viewer_passes_on_the_dashboards_portraits_and_marks_and_serves_its_type
         # ORRERY's look and Lucide's icons are files of their own, under their own licenses; the page only points at them.
         assert "<symbol" not in page and "--panel:" not in page and not re.search(r"#[0-9a-fA-F]{6}\b", page)
         for path, kind, inside in (("/orrery/theme.css", "text/css; charset=utf-8", b"--panel:"),
-                                   ("/orrery/sprite.svg", "image/svg+xml", b'id="orrery-mark"'),
+                                   ("/orrery/sprite.svg", "image/svg+xml", b'id="board-mark"'),
                                    ("/orrery/board-icon.svg", "image/svg+xml", b"<svg"),
                                    ("/orrery/board-icon-180.png", "image/png", b"\x89PNG"),
                                    ("/orrery/manifest.webmanifest", "application/manifest+json", b'"standalone"'),

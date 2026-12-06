@@ -8,7 +8,7 @@ Required Notice: Copyright (c) 2026 gyroid
 | File | What | Taken from (gyroid-eth/orrery) |
 | --- | --- | --- |
 | `theme.css` | the cockpit's dark and light palettes, its faint orbital glow, and the style of the ORRERY wordmark | `bridge/theme_core.js` and the cockpit's stylesheet |
-| `sprite.svg` | the orbit mark (taking its colours from `theme.css`), and the cockpit's own timeline and clock glyphs | `bridge/orbit.svg`, `bridge/icons.js`, `bridge/cockpit.html` |
+| `sprite.svg` | the board's icon below as the page's mark (taking its colours from `theme.css`), and the cockpit's own timeline and clock glyphs | `bridge/icons.js`, `bridge/cockpit.html` (the glyphs) |
 | `board-icon.svg` and its `board-icon-*.png` exports | orrery-board's own icon, a note pinned to the board, for the browser tab, a phone's home screen and an installed app | drawn for orrery-board in the palette of `theme.css`, with the orbit mark's strokes (`bridge/orbit.svg`) |
 | `manifest.webmanifest` | the board as a web app: its name, colours and those icons | made for orrery-board, in the same palette |
 
