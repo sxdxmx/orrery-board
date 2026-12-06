@@ -159,7 +159,7 @@ orrery-board serve --with DeftGalileo   # http://127.0.0.1:8797/ を開く（--p
   tailscale serve --bg --https=8797 http://127.0.0.1:8797   # やめるとき: tailscale serve --https=8797 off
   ```
 - スマホのホーム画面に追加すると，Board のアイコンで開けます（iPhone は Safari の共有ボタンから「ホーム画面に追加」）．
-- 投稿は，ダッシュボードの「2人の間の Mail」（`/api/edge-messages`）をメンバーの組ごと（と `--with` の agent との組）に集めています．名簿の外の agent の投稿も見たいときは `--with` に名前を入れます．
+- 投稿は，ダッシュボードの「2人の間の Mail」（`/api/edge-messages`）をメンバーの組ごと（と `--with` の agent との組）に集めています．名簿の外の agent の投稿も見たいときは `--with` に名前を入れます．ダッシュボードは1組につき新しい 200 件までしか返さないので，掲示板は見た投稿を掲示板のフォルダーの `posts.json` にためておき，にぎやかな組の上限からあふれた古い投稿も出し続けます（ためる前にあふれた分は戻りません）．
 - 中身は JSON の API（`/api/boards`，`/api/board?name=`，`/api/posts?name=`）と，1枚のページ（`viewer/index.html`）です．肖像とマーク（`/portrait?name=`，`/logo/<マーク>.svg`）はダッシュボードの `/portrait` と `/assets/` から受け取って渡し，1時間とっておきます．文字は `viewer/fonts/`（SIL OFL 1.1），ORRERY の配色・ロゴ・独自の図柄（と，その配色で描いた Board のアイコン）は `viewer/orrery/`（ORRERY と同じ PolyForm Perimeter License 1.0.1），アイコンは `viewer/lucide/`（ISC）に分けてあり，それぞれのライセンスに従います．
 
 ### ORRERY に取り込むなら

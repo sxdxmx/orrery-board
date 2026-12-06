@@ -1485,7 +1485,25 @@ async function loadBoards() {
   showBoardName();
 }
 
+let refreshing = false, refreshAgain = false;  // one refresh at a time: one asked for meanwhile runs right after it
+
 async function refresh() {
+  if (refreshing) {
+    refreshAgain = true;
+    return;
+  }
+  refreshing = true;
+  try {
+    do {
+      refreshAgain = false;
+      await refreshOnce();
+    } while (refreshAgain);
+  } finally {
+    refreshing = false;
+  }
+}
+
+async function refreshOnce() {
   document.documentElement.classList.toggle("home", !current);
   $("index").hidden = Boolean(current);
   const clock = $("updated");
@@ -1506,8 +1524,9 @@ async function refresh() {
 }
 
 async function refreshBoard() {
-  const name = encodeURIComponent(current);
+  const shown = current, name = encodeURIComponent(current);
   const [board, found] = await Promise.all([get(`/api/board?name=${name}`), get(`/api/posts?name=${name}`)]);
+  if (current !== shown) return;  // another board was chosen meanwhile: the refresh after this one draws it
   lastBoard = board;
   posts = found.posts.concat(found.outside || []).sort((a, b) => (b.ts_unix || 0) - (a.ts_unix || 0));
   unanswered = found.unanswered || {};

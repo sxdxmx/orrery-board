@@ -48,8 +48,9 @@ REFERENCED_POSTS = 5  # a brief quotes at most this many of the posts the last r
 QUIET_MINUTES = 20  # a member working this long without any activity is worth a look
 REPLY_MINUTES = 30  # an idle member woken by a post this long ago that has not posted since may have missed it
 LOG_QUIET_MINUTES = 30  # a long run whose log has not been written for this long is worth a look
-END_QUIET_MINUTES = 5  # a run log this still whose last line reads like an end (DONE, PASS, FAIL...) may be over
-END_WORDS = re.compile(r"\b(DONE|PASS(ED)?|FAIL(ED|URE)?|ERROR|Traceback|Killed|Aborted|[Ff]inished|[Cc]ompleted)\b")
+END_QUIET_MINUTES = 5  # a run log this still (and past its --log-every) whose last line reads like an end may be over
+END_WORDS = re.compile(r"(?<![A-Za-z0-9])(DONE|PASS(ED)?|FAIL(ED|URE)?|ERROR|Traceback|Killed|Aborted|[Ff]inished|[Cc]ompleted)"
+                       r"(?![A-Za-z0-9])")  # DONE, PASS, FAIL... on their own or joined with underscores (ALL_DONE)
 JUST_ENDED_MINUTES = 10  # a run whose log was written this recently before its process ended: its member is likely checking it
 NEW_RUN_MINUTES = 5  # a run this new may not have made its log yet
 NOTE_FLAGS = ("run_just_ended", "log_pending")  # flags that only tell: nothing to do yet, so no warning and no round item
@@ -88,7 +89,7 @@ OWNER = "owner"  # the person who owns the project; changes the plan like the co
 JOIN_MINUTES = 30  # changes by one person for one reason this close together are one decision, so one version
 BOARD_GITIGNORE = ("# orrery-board: the roster changes all the time; the plan, its history and the briefs are worth\n"
                    "# keeping in the project's git (remove .orrery-board/ from the project's .gitignore).\n"
-                   "members.json\noutside.json\nrounds.json\nacks.json\n.lock\n.tmp-*\n"
+                   "members.json\noutside.json\nrounds.json\nacks.json\nposts.json\n.lock\n.tmp-*\n"
                    "# kept even where the project's .gitignore ignores all but what it lists\n"
                    "!plan.json\n!plan-history.jsonl\n!plan-versions/*.json\n!briefs/*.md\n!decisions.jsonl\n!runs.jsonl\n")
 # USD per million tokens at API list prices (2026-10): input, output, cache read, cache write 5 min, cache write 1 h.
@@ -1348,8 +1349,8 @@ def one_run_flags(run, now_ts):
         if began and now_ts - began < (LOG_QUIET_MINUTES if alive else NEW_RUN_MINUTES) * 60:  # not made (or flushed) yet
             return [dict({"code": "log_pending", "log": run["log"]}, **extra)]
         return [dict({"code": "log_missing", "log": run["log"]}, **extra)]
-    if (tail and not run.get("pid") and not run.get("log_every") and minutes >= END_QUIET_MINUTES
-            and END_WORDS.search(tail)):
+    if (tail and not run.get("pid") and minutes >= max(END_QUIET_MINUTES, run.get("log_every") or 0)
+            and END_WORDS.search(tail)):  # a log that writes rarely may have ended a stage only, until its time is past
         return [dict({"code": "run_maybe_ended", "minutes": minutes}, **extra)]
     if minutes >= (run.get("log_every") or LOG_QUIET_MINUTES):
         return [dict({"code": "log_quiet", "minutes": minutes}, **extra)]
@@ -3406,10 +3407,11 @@ def board_mail(name, extra=()):
     post did not reach at all, which is how a forgotten bcc shows.
 
     The dashboard returns only a pair's newest EDGE_LIMIT messages, every topic together, so a busy pair can push an
-    older post's delivery out of its reply while another pair still shows the post. A member whose delivery may lie
-    past its pair's window goes to ``unconfirmed``, not ``missing``: the board cannot tell, and Mail can.
+    older post's delivery out of its reply while another pair still shows the post. The posts seen so far are kept
+    (kept_posts), with the recipients they were seen with; a member whose delivery may lie past its pair's window and
+    was never seen goes to ``unconfirmed``, not ``missing``: the board cannot tell, and Mail can.
     """
-    _, board, members, _ = load(name)
+    directory, board, members, _ = load(name)
     roster = sorted(members["members"])
     guests = [agent for agent in extra if agent not in members["members"]]
     pairs = [(a, b) for index, a in enumerate(roster) for b in roster[index + 1:]] + [(a, g) for a in roster for g in guests]
@@ -3436,6 +3438,7 @@ def board_mail(name, extra=()):
             recipient = message.get("recipient")
             if recipient and recipient != message.get("sender"):
                 post["recipients"][recipient] = {"kind": message.get("kind"), "read": bool(message.get("read_ts"))}
+    posts = kept_posts(directory, posts)
     for post in posts.values():
         sender, stamp = post["sender"], post.get("ts_unix") or 0
         expected = ([agent for agent, record in members["members"].items() if agent != sender and member_at(record, stamp)]
@@ -3446,6 +3449,27 @@ def board_mail(name, extra=()):
         post["missing"] = sorted(agent for agent in absent if agent not in unseen)
     newest = lambda mails: sorted(mails.values(), key=lambda mail: mail.get("ts_unix") or 0, reverse=True)
     return {"posts": newest(posts), "outside": newest(outside)}
+
+
+def kept_posts(directory, posts):
+    """``posts`` ({id: post}, just gathered) with the board's posts seen before, from posts.json, where the union is
+    kept for next time. A busy pair pushes its older messages out of the dashboard's reply (EDGE_LIMIT a pair): kept,
+    its posts stay on the board, with the recipients each was seen with. Posts gone before the board first saw them
+    stay gone."""
+    path = directory / "posts.json"
+    with locked(directory):
+        try:
+            kept = {str(key): post for key, post in (read_json(path, {}).get("posts") or {}).items()}
+        except ValueError:  # a broken file starts again from what the dashboard returns now
+            kept = {}
+        merged = dict(kept)
+        for key, post in posts.items():
+            old = kept.get(str(key))
+            merged[str(key)] = dict(post, recipients=dict(old.get("recipients") or {}, **post["recipients"])) if old else post
+        if merged != kept:
+            keep_git_rules(directory)
+            write_json(path, {"posts": merged})
+    return {post["id"]: post for post in merged.values()}
 
 
 def handled_outside(directory):

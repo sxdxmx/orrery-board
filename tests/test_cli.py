@@ -345,12 +345,17 @@ def test_viewer_shows_the_board_and_who_got_each_post(env, tmp_path):
         assert posts[2]["recipients"] == {"AceAlpha": {"kind": "to", "read": True}, "BoldBeta": {"kind": "bcc", "read": False}}
         assert posts[2]["missing"] == [] and posts[1]["missing"] == ["BoldBeta"] and posts[0]["missing"] == []
         assert [post["unconfirmed"] for post in posts] == [[], [], []]
-        # A busy pair pushes post 1 out of its window; the other pair still shows the post.
+        # A busy pair pushes posts 1 and 2 out of its window: the board kept them, with whom they reached.
         fake.messages += [message(10 + n, "CoolChief", "AceAlpha", "to", topic="elsewhere") for n in range(200)]
         posts = json.loads(get("/api/posts?name=demo"))["posts"]
-        first = next(post for post in posts if post["id"] == 1)
-        assert list(first["recipients"]) == ["BoldBeta"]
-        assert first["missing"] == [] and first["unconfirmed"] == ["AceAlpha"]
+        assert [post["id"] for post in posts] == [4, 2, 1]
+        assert posts[2]["recipients"] == {"AceAlpha": {"kind": "to", "read": True}, "BoldBeta": {"kind": "bcc", "read": False}}
+        assert posts[2]["unconfirmed"] == [] and posts[1]["missing"] == ["BoldBeta"]
+        assert "posts.json" in (work / ".orrery-board" / "demo" / ".gitignore").read_text()
+        # One it had not seen before the push: the other pair still shows it, and its busy pair's delivery cannot be told.
+        fake.messages += [message(5, "CoolChief", "AceAlpha", "to"), message(5, "CoolChief", "BoldBeta", "bcc")]
+        fifth = next(post for post in json.loads(get("/api/posts?name=demo"))["posts"] if post["id"] == 5)
+        assert list(fifth["recipients"]) == ["BoldBeta"] and fifth["missing"] == [] and fifth["unconfirmed"] == ["AceAlpha"]
         fake.messages.append(message(300, "BoldBeta", "CoolChief", "to"))  # newer than the busy pair's window
         posts = json.loads(get("/api/posts?name=demo"))["posts"]
         assert posts[0]["id"] == 300 and posts[0]["missing"] == ["AceAlpha"] and posts[0]["unconfirmed"] == []
@@ -1419,6 +1424,20 @@ def test_a_member_that_answers_on_the_roster_is_not_taken_for_one_that_missed_th
     assert "unanswered" not in codes("BoldBeta")
     board(env, "set", "demo", "AceAlpha", "--run", "gpu", "--running", "GPU runs, after the build")  # and so is a run noted for it
     assert "unanswered" not in codes("AceAlpha")
+
+
+def test_a_quiet_log_that_ends_like_an_end_past_its_interval_may_be_a_finished_run(env, tmp_path):
+    team(env, tmp_path)
+    codes = lambda: {row["agent"]: [flag["code"] for flag in row["flags"]]
+                     for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    log = tmp_path / "maps.log"
+    log.write_text('step 1\n{"elapsed_s": 459.8}\nALL_DONE\n')
+    old = time.time() - 24 * 60
+    os.utime(log, (old, old))
+    board(env, "set", "demo", "BoldBeta", "--running", "maps", "--log", str(log), "--log-every", "10m")
+    assert codes()["BoldBeta"] == ["run_maybe_ended"]  # ALL_DONE is an end word, and the log is past its 10 min
+    board(env, "set", "demo", "BoldBeta", "--log-every", "30m")
+    assert codes()["BoldBeta"] == []  # within its interval, a stage may have ended, not the run
 
 
 def test_skill_prints_the_rules_for_agents_without_skills(env):
