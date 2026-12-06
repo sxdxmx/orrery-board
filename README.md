@@ -158,8 +158,9 @@ orrery-board serve --with DeftGalileo   # http://127.0.0.1:8797/ を開く（--p
   orrery-board serve --tailnet-host <この Mac>.<tailnet>.ts.net --tailnet-user <ログイン名>
   tailscale serve --bg --https=8797 http://127.0.0.1:8797   # やめるとき: tailscale serve --https=8797 off
   ```
+- スマホのホーム画面に追加すると，Board のアイコンで開けます（iPhone は Safari の共有ボタンから「ホーム画面に追加」）．
 - 投稿は，ダッシュボードの「2人の間の Mail」（`/api/edge-messages`）をメンバーの組ごと（と `--with` の agent との組）に集めています．名簿の外の agent の投稿も見たいときは `--with` に名前を入れます．
-- 中身は JSON の API（`/api/boards`，`/api/board?name=`，`/api/posts?name=`）と，1枚のページ（`viewer/index.html`）です．肖像とマーク（`/portrait?name=`，`/logo/<マーク>.svg`）はダッシュボードの `/portrait` と `/assets/` から受け取って渡し，1時間とっておきます．文字は `viewer/fonts/`（SIL OFL 1.1），ORRERY の配色・ロゴ・独自の図柄は `viewer/orrery/`（ORRERY と同じ PolyForm Perimeter License 1.0.1），アイコンは `viewer/lucide/`（ISC）に分けてあり，それぞれのライセンスに従います．
+- 中身は JSON の API（`/api/boards`，`/api/board?name=`，`/api/posts?name=`）と，1枚のページ（`viewer/index.html`）です．肖像とマーク（`/portrait?name=`，`/logo/<マーク>.svg`）はダッシュボードの `/portrait` と `/assets/` から受け取って渡し，1時間とっておきます．文字は `viewer/fonts/`（SIL OFL 1.1），ORRERY の配色・ロゴ・独自の図柄（と，その配色で描いた Board のアイコン）は `viewer/orrery/`（ORRERY と同じ PolyForm Perimeter License 1.0.1），アイコンは `viewer/lucide/`（ISC）に分けてあり，それぞれのライセンスに従います．
 
 ### ORRERY に取り込むなら
 
@@ -176,6 +177,6 @@ agent 向けの決まりは `orrery-board skill`（窓口役は `--coordinator`�
 
 orrery-board は MIT License です（`LICENSE`）．ただし次のものは除き，それぞれのライセンスに従います（一覧は `NOTICE.md`）．
 
-- `viewer/orrery/`：ORRERY の配色・ロゴ・コクピット独自の図柄．ORRERY（<https://github.com/gyroid-eth/orrery>）と同じ PolyForm Perimeter License 1.0.1 で，著作権は gyroid にあります．ORRERY の名前とあわせて，作者の許可を得て使っています．
+- `viewer/orrery/`：ORRERY の配色・ロゴ・コクピット独自の図柄．ORRERY（<https://github.com/gyroid-eth/orrery>）と同じ PolyForm Perimeter License 1.0.1 で，著作権は gyroid にあります．ORRERY の名前とあわせて，作者の許可を得て使っています．Board のアイコンもその配色で描いたので，ここに同じライセンスで置いています．
 - `viewer/lucide/`：Lucide のアイコン（ISC License．Feather 由来のものは MIT License も）．
 - `viewer/fonts/`：Fraunces と IBM Plex（SIL Open Font License 1.1）．

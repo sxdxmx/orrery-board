@@ -107,8 +107,12 @@ TOKENS = ("input", "cache_write_5m", "cache_write_1h", "cache_read", "output")
 VIEWER = Path(__file__).resolve().parent.parent / "viewer" / "index.html"
 SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "orrery-board"  # the rules, for agents without skills
 FONTS = ("fraunces-latin.woff2", "plex-sans-latin.woff2", "plex-mono-400-latin.woff2", "plex-mono-500-latin.woff2")
-ASSETS = {"orrery/theme.css": "text/css; charset=utf-8", "orrery/sprite.svg": "image/svg+xml",  # ORRERY's look (its license)
-          "orrery/favicon.svg": "image/svg+xml", "lucide/icons.svg": "image/svg+xml"}  # and Lucide's icons (ISC)
+# The page's own files: ORRERY's look, under its license (with the board's icon, drawn in that look, for a tab, a phone's
+# home screen and an installed app), and Lucide's icons (ISC).
+ASSETS = {"orrery/theme.css": "text/css; charset=utf-8", "orrery/sprite.svg": "image/svg+xml",
+          "orrery/board-icon.svg": "image/svg+xml", "orrery/board-icon-180.png": "image/png", "orrery/board-icon-192.png": "image/png",
+          "orrery/board-icon-512.png": "image/png", "orrery/board-icon-maskable-512.png": "image/png",
+          "orrery/manifest.webmanifest": "application/manifest+json", "lucide/icons.svg": "image/svg+xml"}
 MARKS = ("anthropic", "openai", "google", "deepseek", "qwen", "glm", "thinking-machines")  # the dashboard's provider marks
 PICTURE_SECONDS = 3600  # the viewer asks the dashboard for a portrait or a mark again after this long (a miss: a minute)
 LIVE_SECONDS = 8  # the viewer reuses the dashboard's agent rows this long (its pages refresh every 10 s)

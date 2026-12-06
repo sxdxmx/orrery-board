@@ -434,10 +434,19 @@ def test_viewer_passes_on_the_dashboards_portraits_and_marks_and_serves_its_type
         assert "<symbol" not in page and "--panel:" not in page and not re.search(r"#[0-9a-fA-F]{6}\b", page)
         for path, kind, inside in (("/orrery/theme.css", "text/css; charset=utf-8", b"--panel:"),
                                    ("/orrery/sprite.svg", "image/svg+xml", b'id="orrery-mark"'),
-                                   ("/orrery/favicon.svg", "image/svg+xml", b"<svg"),
+                                   ("/orrery/board-icon.svg", "image/svg+xml", b"<svg"),
+                                   ("/orrery/board-icon-180.png", "image/png", b"\x89PNG"),
+                                   ("/orrery/manifest.webmanifest", "application/manifest+json", b'"standalone"'),
                                    ("/lucide/icons.svg", "image/svg+xml", b'id="i-copy"')):
             status, served, cache, body = fetch(path)
             assert (status, served) == (200, kind) and inside in body and "max-age" in cache and path[1:] in page
+        # the board as a web app, for a phone's home screen: the icons its manifest names are served, at the sizes it gives
+        manifest = json.loads(fetch("/orrery/manifest.webmanifest")[3])
+        assert manifest["name"] == "ORRERY Board" and manifest["start_url"] == "../"
+        for entry in manifest["icons"] + [{"src": "board-icon-180.png", "sizes": "180x180"}]:
+            status, served, _, body = fetch("/orrery/" + entry["src"])
+            side = int.from_bytes(body[16:20], "big")
+            assert (status, served, body[:4], "%dx%d" % (side, side)) == (200, "image/png", b"\x89PNG", entry["sizes"])
         assert fetch("/orrery/LICENSE")[0] == 404 and fetch("/orrery/../../bin/orrery-board")[0] == 404
     finally:
         server.terminate()

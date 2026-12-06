@@ -6,13 +6,16 @@
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" id="themeColor">
 <title>ORRERY Board</title>
-<link rel="icon" href="orrery/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="orrery/board-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="orrery/board-icon-180.png">
+<link rel="manifest" href="orrery/manifest.webmanifest">
 <link rel="stylesheet" href="orrery/theme.css">
 <!-- Read-only viewer for orrery-board, in ORRERY's own look: the cockpit's palette (dark, and warm paper for light),
      Fraunces and IBM Plex, scientist portraits with the provider's mark. Data comes from `orrery-board serve`:
      /api/boards, /api/board?name=, /api/posts?name= (JSON, GET only); /portrait?name= and
      /logo/<mark>.svg pass on the dashboard's pictures, and /fonts/ holds the type. ORRERY's palette, mark and own
-     glyphs are in orrery/ and Lucide's icons in lucide/, each under its own license (see NOTICE.md); this page is MIT. -->
+     glyphs (and the board's icon, drawn in them) are in orrery/ and Lucide's icons in lucide/, each under its own
+     license (see NOTICE.md); this page is MIT. -->
 <script>
 try {
   const theme = localStorage.getItem("orrery-board.theme");
