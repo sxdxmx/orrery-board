@@ -1,0 +1,1521 @@
+"""Tests for orrery-board. ORRERY_BOARD_TEST_PYTHON picks the interpreter that runs the command
+(the command must also work under macOS /usr/bin/python3, which is 3.9)."""
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+CLI = ROOT / "bin" / "orrery-board"
+PYTHON = os.environ.get("ORRERY_BOARD_TEST_PYTHON", sys.executable)
+
+
+@pytest.fixture
+def env(tmp_path):
+    return {"PATH": os.defpath, "HOME": str(tmp_path / "home"), "ORRERY_BOARD_HOME": str(tmp_path / "registry"),
+            # Nothing listens on port 9: annotation and live state fail fast and are reported, not fatal.
+            "ORRERY_BOARD_DASHBOARD": "http://127.0.0.1:9"}
+
+
+def board(env, *args, check=True):
+    result = subprocess.run([PYTHON, str(CLI), *args], env=env, capture_output=True, text=True, timeout=30)
+    if check and result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return result
+
+
+def members(env, *args):
+    return json.loads(board(env, "members", "demo", *args).stdout)
+
+
+def live(name, **extra):
+    row = {"name": name, "running": True, "category": "agent", "act_state": "wait", "resume_capability": "not_required"}
+    row.update(extra)
+    return row
+
+
+def assistant(message_id, model, timestamp, **usage):
+    """One line of a Claude Code record: an answer and its token counts."""
+    return json.dumps({"timestamp": timestamp, "message": {"id": message_id, "role": "assistant", "model": model, "usage": usage}})
+
+
+class FakeDashboard:
+    """Just enough of the ORRERY dashboard: /api/agents, /api/spawn-names, /api/edge-messages, /api/exit,
+    /api/jump, /api/annotate, and the pictures: /portrait (a PNG for Galileo only, initials as SVG for any other
+    name) and /assets/<mark>.svg."""
+
+    def __init__(self, rows):
+        self.rows = {row["name"]: row for row in rows}
+        self.messages = []  # one row per recipient, as the Mail database keeps them
+        self.health = {"status": "green", "stuck_recipients": [], "blocked_recipients": [], "stalled_recipients": []}
+        self.calls = []
+        self.agent_lists = 0  # how often /api/agents was asked
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, code, data, kind="application/json"):
+                body = data if isinstance(data, bytes) else json.dumps(data).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                url = urllib.parse.urlparse(self.path)
+                if url.path == "/api/spawn-names":
+                    self.reply(200, {"providers": [{"id": "claude"}, {"id": "strata", "locality": "local"}]})
+                elif url.path == "/portrait":
+                    name = urllib.parse.parse_qs(url.query)["name"][0]
+                    fake.calls.append(("/portrait", name))
+                    if name == "Galileo":
+                        self.reply(200, b"\x89PNG Galileo", "image/png")
+                    else:
+                        self.reply(200, b"<svg>initials</svg>", "image/svg+xml")
+                elif url.path == "/api/mail-watcher-health":
+                    self.reply(200, fake.health)
+                elif url.path.startswith("/assets/"):
+                    self.reply(200, b"<svg>mark</svg>", "image/svg+xml")
+                elif url.path == "/api/edge-messages":
+                    query = urllib.parse.parse_qs(url.query)
+                    self.reply(200, {"ok": True, "messages": fake.edge(query["a"][0], query["b"][0], int(query["limit"][0]))})
+                else:
+                    fake.agent_lists += 1
+                    self.reply(200, {"ts": 0, "agents": list(fake.rows.values())})
+
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.calls.append((self.path, payload.get("session") or payload.get("name")))
+                self.reply(*fake.act(self.path, payload))
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+
+    def act(self, path, payload):
+        if path == "/api/annotate":
+            self.rows[payload["name"]]["annot"] = {"role": payload.get("role"), "group": payload.get("group")}
+            return 200, {"ok": True}
+        row = self.rows[payload["session"]]
+        if path == "/api/exit":
+            row.update(running=False, category="retired", act_state=None, resume_capability="ready")
+            return 200, {"ok": True, "actions": ["exit-sent"]}
+        if row.get("resume_capability") not in ("ready", "verification_required"):
+            return 400, {"ok": False, "error": "refused", "resume_capability": row.get("resume_capability")}
+        row.update(running=True, category="agent", act_state="wait", resume_capability="not_required")
+        return 200, {"ok": True, "actions": ["resume-command-accepted"]}
+
+    def posted(self, path):
+        return [agent for called, agent in self.calls if called == path]
+
+    def edge(self, a, b, limit=200):
+        """The messages between two agents, newest first and at most ``limit`` of them, every topic together,
+        one row each (the dashboard keeps the first recipient row it meets)."""
+        rows, seen = [], set()
+        for message in sorted(self.messages, key=lambda message: message["ts_unix"], reverse=True):
+            if {message["sender"], message["recipient"]} == {a, b} and message["id"] not in seen:
+                seen.add(message["id"])
+                rows.append(message)
+        return rows[:min(200, limit)]
+
+
+def test_roster_and_post_lists(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--owns", "decks/ch01/source.html", "--no-annotate")
+    board(env, "add", "demo", "BoldBeta", "--role", "verify", "--no-annotate")
+
+    post = members(env, "--from", "CoolChief", "--to", "AceAlpha")
+    assert post == {"topic": "board-demo", "subject_prefix": "[demo]", "to": ["AceAlpha"], "bcc": ["BoldBeta"]}
+    assert members(env, "--from", "AceAlpha", "--to", "all")["to"] == ["BoldBeta", "CoolChief"]
+    assert members(env, "--from", "AceAlpha", "--to", "all")["bcc"] == []
+    assert board(env, "members", "demo", "--to", "NoSuchAgent", check=False).returncode != 0
+
+    board(env, "set", "demo", "BoldBeta", "--status", "done", "--task", "checked ch01")
+    saved = json.loads((work / ".orrery-board" / "demo" / "members.json").read_text())["members"]
+    assert saved["BoldBeta"]["status"] == "done" and saved["BoldBeta"]["task"] == "checked ch01"
+    assert saved["AceAlpha"]["owns"] == ["decks/ch01/source.html"]
+    assert saved["CoolChief"]["role"] == "coordinator"
+
+    board(env, "set", "demo", "BoldBeta", "--desired", "left")
+    assert members(env, "--from", "CoolChief", "--to", "AceAlpha")["bcc"] == []
+
+    status = board(env, "status", "demo").stdout
+    assert "dashboard unreachable" in status and "AceAlpha" in status and "goal: ship it" in status
+    assert board(env, "list").stdout.split()[0] == "demo"
+
+
+def test_init_refuses_bad_names_and_duplicates(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    assert board(env, "init", "Bad Name", "--dir", str(work), "--goal", "x", check=False).returncode != 0
+    board(env, "init", "demo", "--dir", str(work), "--goal", "x")
+    assert board(env, "init", "demo", "--dir", str(work), "--goal", "x", check=False).returncode != 0
+    assert board(env, "set", "demo", "Nobody", "--status", "done", check=False).returncode != 0
+
+
+def test_pause_exits_only_ready_idle_members_and_resume_brings_the_team_back(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    fake = FakeDashboard([live("CoolChief"), live("AceAlpha"), live("BoldBeta", act_state="work"), live("CalmGamma")])
+    env["ORRERY_BOARD_DASHBOARD"] = fake.url
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    for agent in ("AceAlpha", "BoldBeta", "CalmGamma"):
+        board(env, "add", "demo", agent, "--role", "worker", "--no-annotate")
+    for agent in ("CoolChief", "AceAlpha", "BoldBeta"):
+        board(env, "set", "demo", agent, "--desired", "paused")
+
+    assert "would exit AceAlpha" in board(env, "pause", "demo", "--from", "CoolChief", "--dry-run", check=False).stdout
+    assert fake.posted("/api/exit") == []
+
+    result = board(env, "pause", "demo", "--from", "CoolChief", check=False)
+    assert result.returncode == 1  # BoldBeta is busy and CalmGamma has not marked itself paused
+    assert fake.posted("/api/exit") == ["AceAlpha"]
+    assert "busy       BoldBeta" in result.stdout and "not ready  CalmGamma" in result.stdout
+    assert "kept       CoolChief" in result.stdout and fake.rows["CoolChief"]["running"]
+    saved = json.loads((work / ".orrery-board" / "demo" / "members.json").read_text())["members"]
+    assert saved["AceAlpha"]["desired"] == "paused" and "paused_at" in saved["AceAlpha"]
+    assert saved["CalmGamma"]["desired"] == "active"
+
+    # A reboot later: the coordinator is gone too, and one member is past ORRERY's retention.
+    fake.rows["CoolChief"].update(running=False, category="gone", act_state=None, resume_capability="ready")
+    fake.rows["DeadDelta"] = {"name": "DeadDelta", "running": False, "category": "retired",
+                              "resume_capability": "retention_expired"}
+    board(env, "add", "demo", "DeadDelta", "--role", "worker", "--no-annotate")
+    result = board(env, "resume", "demo", check=False)
+    assert result.returncode == 1  # DeadDelta cannot come back
+    assert fake.posted("/api/jump") == ["CoolChief", "AceAlpha"]  # coordinator first
+    assert "retention_expired" in result.stdout and "orrery-board brief demo DeadDelta" in result.stdout
+    assert "--to CoolChief" in result.stdout  # an outside caller wakes only the coordinator
+    assert fake.rows["AceAlpha"]["annot"] == {"role": "worker", "group": "demo"}
+    saved = json.loads((work / ".orrery-board" / "demo" / "members.json").read_text())["members"]
+    assert saved["CoolChief"]["desired"] == saved["AceAlpha"]["desired"] == saved["BoldBeta"]["desired"] == "active"
+    assert "resumed_at" in saved["AceAlpha"] and saved["DeadDelta"]["desired"] == "active"
+
+
+def test_brief_hands_a_member_over(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--owns", "decks/ch01/source.html",
+          "--task", "第1章を直す", "--no-annotate")
+    text = board(env, "brief", "demo", "AceAlpha").stdout
+    for part in ("ship it", str(work), "decks/ch01/source.html", "第1章を直す", "board-demo", "CoolChief"):
+        assert part in text
+    assert "fetch_topic" in board(env, "brief", "demo", "CoolChief").stdout
+
+
+def usage_board(env, tmp_path, worker_record):
+    """A board whose coordinator, Strata worker and Codex worker have records, plus an outside helper."""
+    work = tmp_path / "work"
+    work.mkdir()
+    records = tmp_path / "records"
+    (records / "chief" / "subagents").mkdir(parents=True)
+    first = assistant("m1", "claude-sonnet-5-5", "2026-12-04T00:00:01Z", input_tokens=10, output_tokens=100,
+                      cache_creation_input_tokens=1000, cache_creation={"ephemeral_1h_input_tokens": 1000})
+    (records / "chief.jsonl").write_text("\n".join([
+        json.dumps({"timestamp": "2026-12-04T00:00:00Z", "message": {"role": "user", "content": "no usage here"}}),
+        first, first,  # one answer is written as one line per content block
+        assistant("m2", "claude-sonnet-5-5", "2026-12-04T00:00:02Z", cache_read_input_tokens=1000000, output_tokens=1000),
+        assistant("m3", "<synthetic>", "2026-12-04T00:00:03Z", input_tokens=0, output_tokens=0),
+    ]) + "\n")
+    (records / "chief" / "subagents" / "agent-1.jsonl").write_text(
+        assistant("s1", "claude-haiku-5-5", "2026-12-04T00:00:04Z", input_tokens=200000) + "\n")
+    (records / "helper.jsonl").write_text("\n".join([
+        assistant("h1", "claude-opus-5-5", "2020-01-01T00:00:00Z", input_tokens=1000000),  # before the board started
+        assistant("h2", "claude-opus-5-5", "2100-01-01T00:00:00Z", input_tokens=1000000),
+    ]) + "\n")
+    fake = FakeDashboard([
+        live("CoolChief", harness_kind="claude", transcript_path=str(records / "chief.jsonl")),
+        live("AceAlpha", harness_kind="dsh", provider="strata", model_id="qwen-test", transcript_path=str(worker_record)),
+        live("BoldBeta", harness_kind="codex"),
+        live("OutsideOwl", harness_kind="claude", transcript_path=str(records / "helper.jsonl")),
+    ])
+    env["ORRERY_BOARD_DASHBOARD"] = fake.url
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    for agent in ("AceAlpha", "BoldBeta"):
+        board(env, "add", "demo", agent, "--role", "worker", "--no-annotate")
+
+
+DSH_RECORD = "\n".join([
+    json.dumps({"type": "assistant/message", "time": 1796342400000,
+                "data": {"usage": {"inputTokens": 5, "outputTokens": 50, "cacheReadTokens": 500, "cacheWriteTokens": 100}}}),
+    json.dumps({"type": "turn/end", "time": 1796342401000, "data": {"reason": {"kind": "error", "error": {"status": 502}}}}),
+]) + "\n"
+
+
+def test_usage_adds_up_each_members_record_and_prices_it(env, tmp_path):
+    worker = tmp_path / "worker.jsonl"
+    worker.write_text(DSH_RECORD)
+    usage_board(env, tmp_path, worker)
+
+    report = json.loads(board(env, "usage", "demo", "--with", "OutsideOwl", "--json").stdout)
+    agents = {item["agent"]: item for item in report["agents"]}
+    sonnet = agents["CoolChief"]["models"]["claude-sonnet-5-5"]
+    assert sonnet["calls"] == 2 and sonnet["cache_write_1h"] == 1000 and sonnet["cache_read"] == 1000000
+    assert sonnet["cost"] == pytest.approx((10 * 2 + 1000 * 4 + 100 * 10 + 1000000 * 0.2 + 1000 * 10) / 1e6)
+    assert agents["CoolChief"]["models"]["claude-haiku-5-5 >100K"]["cost"] == pytest.approx(0.1)
+    strata = agents["AceAlpha"]["models"]["qwen-test (local)"]
+    assert strata["total"] == 655 and strata["cost"] == 0
+    assert agents["AceAlpha"]["notes"] == ["turns that ended in an error: 1"]
+    assert agents["BoldBeta"]["models"] == {} and agents["BoldBeta"]["notes"][0].startswith("not counted")
+    assert agents["OutsideOwl"]["models"]["claude-opus-5-5"]["calls"] == 1  # counted from the board's start
+    assert report["total_cost"] == pytest.approx(sonnet["cost"] + 0.1 + 4.0, abs=1e-4) and not report["cost_incomplete"]
+
+    table = board(env, "usage", "demo", "--with", "OutsideOwl").stdout
+    assert "qwen-test (local)" in table and "from the board's start" in table and "$4.32" in table
+    assert board(env, "usage", "demo", "--since", "yesterday", check=False).returncode != 0
+
+
+ZSTD = shutil.which("zstd") or next((p for p in ("/opt/homebrew/bin/zstd", "/usr/local/bin/zstd") if os.path.exists(p)), None)
+
+
+@pytest.mark.skipif(ZSTD is None, reason="needs the zstd command")
+def test_usage_reads_compressed_dsh_records(env, tmp_path):
+    plain = tmp_path / "worker.jsonl"
+    plain.write_text(DSH_RECORD)
+    subprocess.run([ZSTD, "-q", str(plain), "-o", str(tmp_path / "worker.jsonl.zstd")], check=True)
+    usage_board(env, tmp_path, tmp_path / "worker.jsonl.zstd")
+    report = json.loads(board(env, "usage", "demo", "--json").stdout)
+    strata = next(item for item in report["agents"] if item["agent"] == "AceAlpha")["models"]["qwen-test (local)"]
+    assert strata["total"] == 655
+
+
+def test_viewer_shows_the_board_and_who_got_each_post(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    fake = FakeDashboard([live("CoolChief"), live("AceAlpha", act_state="work"), live("BoldBeta"), live("OutsideOwl")])
+    env["ORRERY_BOARD_DASHBOARD"] = fake.url
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    for agent in ("AceAlpha", "BoldBeta"):
+        board(env, "add", "demo", agent, "--role", "worker", "--no-annotate")
+    later = time.time() + 60
+
+    def message(number, sender, recipient, kind, topic="board-demo", read=False):
+        return {"id": number, "ts": "2026-12-04T00:00:00+00:00", "ts_unix": later + number, "sender": sender,
+                "recipient": recipient, "kind": kind, "topic": topic, "subject": "[demo] post %d" % number,
+                "body": "see `fem/x.py`", "read_ts": "2026-12-04T00:01:00+00:00" if read else None}
+
+    fake.messages = [message(1, "CoolChief", "AceAlpha", "to", read=True), message(1, "CoolChief", "BoldBeta", "bcc"),
+                     message(2, "AceAlpha", "CoolChief", "to"),  # BoldBeta never got this one
+                     message(3, "CoolChief", "AceAlpha", "to", topic=None),  # not a board post
+                     message(4, "OutsideOwl", "CoolChief", "to")]
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0", "--with", "OutsideOwl"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = server.stdout.readline().split()[-1].rstrip("/")
+
+        def get(path, host=None):
+            request = urllib.request.Request(url + path, headers={"Host": host} if host else {})
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.read().decode("utf-8")
+
+        assert "ORRERY Board" in get("/")
+        asked = fake.agent_lists
+        boards = json.loads(get("/api/boards"))["boards"]
+        assert [item["name"] for item in boards] == ["demo"]
+        # The page of boards: its members, coordinator first, and how many work, wait or have stopped.
+        assert boards[0]["names"] == ["CoolChief", "AceAlpha", "BoldBeta"] and boards[0]["live"] == {"work": 1, "wait": 2, "stop": 0}
+        assert boards[0]["tasks"] == {"done": 0, "total": 0} and boards[0]["owner_calls"] == 0 and boards[0]["updated"]
+        members = json.loads(get("/api/board?name=demo"))["members"]
+        assert [m["agent"] for m in members] == ["CoolChief", "AceAlpha", "BoldBeta"]
+        assert fake.agent_lists == asked + 1  # the page of boards and the board share one look at the dashboard
+        assert members[1]["live"]["act_state"] == "work"
+        posts = json.loads(get("/api/posts?name=demo"))["posts"]
+        assert [post["id"] for post in posts] == [4, 2, 1]
+        assert posts[2]["recipients"] == {"AceAlpha": {"kind": "to", "read": True}, "BoldBeta": {"kind": "bcc", "read": False}}
+        assert posts[2]["missing"] == [] and posts[1]["missing"] == ["BoldBeta"] and posts[0]["missing"] == []
+        assert [post["unconfirmed"] for post in posts] == [[], [], []]
+        # A busy pair pushes post 1 out of its window; the other pair still shows the post.
+        fake.messages += [message(10 + n, "CoolChief", "AceAlpha", "to", topic="elsewhere") for n in range(200)]
+        posts = json.loads(get("/api/posts?name=demo"))["posts"]
+        first = next(post for post in posts if post["id"] == 1)
+        assert list(first["recipients"]) == ["BoldBeta"]
+        assert first["missing"] == [] and first["unconfirmed"] == ["AceAlpha"]
+        fake.messages.append(message(300, "BoldBeta", "CoolChief", "to"))  # newer than the busy pair's window
+        posts = json.loads(get("/api/posts?name=demo"))["posts"]
+        assert posts[0]["id"] == 300 and posts[0]["missing"] == ["AceAlpha"] and posts[0]["unconfirmed"] == []
+        data = json.loads(get("/api/board?name=demo"))
+        assert data["plan"]["tasks"] == [] and data["overlaps"] == [] and data["plan"]["version"] == 1
+        assert [entry["kind"] for entry in data["plan_history"]] == ["init"]
+        assert data["members"][0]["flags"] == [] and data["members"][0]["brief"] is None
+        fake.health["blocked_recipients"] = ["BoldBeta"]  # the viewer shows what the mail watcher cannot reach
+        assert json.loads(get("/api/board?name=demo"))["members"][2]["flags"] == [{"code": "mail_blocked"}]
+        assert "unanswered" in json.loads(get("/api/posts?name=demo"))
+        with pytest.raises(urllib.error.HTTPError) as missing:
+            get("/api/board?name=nosuch")
+        assert missing.value.code == 500 and "no board named nosuch" in json.loads(missing.value.read())["error"]
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            get("/api/boards", host="attacker.example")  # another site's page cannot read it through DNS tricks
+        assert refused.value.code == 403
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_viewer_lets_in_only_named_tailnet_users_through_tailscale_serve(env):
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0", "--tailnet-host", "box.example.ts.net.",
+                               "--tailnet-user", "owner@example.com"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = server.stdout.readline().split()[-1].rstrip("/")
+
+        def status(headers):
+            request = urllib.request.Request(url + "/api/boards", headers=headers)
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    return response.status
+            except urllib.error.HTTPError as error:
+                return error.code
+
+        tailnet = "box.example.ts.net:8797"
+        assert status({}) == 200  # this machine's browser
+        assert status({"Host": tailnet, "Tailscale-User-Login": "owner@example.com"}) == 200
+        assert status({"Host": tailnet, "Tailscale-User-Login": "someone@example.com"}) == 403
+        assert status({"Host": tailnet}) == 403
+        assert status({"X-Forwarded-For": "100.64.0.9"}) == 403  # forwarded without a user, even with a local Host
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+    assert board({"PATH": os.defpath, "HOME": env["HOME"]}, "serve", "--tailnet-host", "box.example.ts.net",
+                 check=False).returncode != 0
+
+
+def test_viewer_passes_on_the_dashboards_portraits_and_marks_and_serves_its_type(env):
+    fake = FakeDashboard([])
+    env["ORRERY_BOARD_DASHBOARD"] = fake.url
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = server.stdout.readline().split()[-1].rstrip("/")
+
+        def fetch(path):
+            try:
+                with urllib.request.urlopen(url + path, timeout=10) as response:
+                    return response.status, response.headers.get("Content-Type"), response.headers.get("Cache-Control"), response.read()
+            except urllib.error.HTTPError as error:
+                return error.code, None, None, b""
+
+        status, kind, cache, body = fetch("/portrait?name=DeftGalileo")
+        assert (status, kind, body) == (200, "image/png", b"\x89PNG Galileo") and "max-age" in cache
+        assert fake.posted("/portrait") == ["DeftGalileo", "Galileo"]  # the whole name first, then its scientist
+        fetch("/portrait?name=DeftGalileo")
+        assert len(fake.posted("/portrait")) == 2  # kept, not asked again
+        assert fetch("/portrait?name=PlainName")[0] == 404  # the dashboard's initials are not a portrait
+        assert fetch("/portrait?name=../secret")[0] == 404
+        status, kind, _, body = fetch("/logo/anthropic.svg")
+        assert (status, kind, body) == (200, "image/svg+xml", b"<svg>mark</svg>")
+        assert fetch("/logo/elsewhere.svg")[0] == 404
+        status, kind, cache, body = fetch("/fonts/fraunces-latin.woff2")
+        assert status == 200 and kind == "font/woff2" and body[:4] == b"wOF2" and "max-age" in cache
+        assert fetch("/fonts/../bin/orrery-board")[0] == 404
+        page = fetch("/")[3].decode("utf-8")
+        assert "文脈" not in page and "/portrait?name=" in page
+        # ORRERY's look and Lucide's icons are files of their own, under their own licenses; the page only points at them.
+        assert "<symbol" not in page and "--panel:" not in page and not re.search(r"#[0-9a-fA-F]{6}\b", page)
+        for path, kind, inside in (("/orrery/theme.css", "text/css; charset=utf-8", b"--panel:"),
+                                   ("/orrery/sprite.svg", "image/svg+xml", b'id="orrery-mark"'),
+                                   ("/orrery/favicon.svg", "image/svg+xml", b"<svg"),
+                                   ("/lucide/icons.svg", "image/svg+xml", b'id="i-copy"')):
+            status, served, cache, body = fetch(path)
+            assert (status, served) == (200, kind) and inside in body and "max-age" in cache and path[1:] in page
+        assert fetch("/orrery/LICENSE")[0] == 404 and fetch("/orrery/../../bin/orrery-board")[0] == 404
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def post_rows(number, sender, recipients, subject, body, minutes_ago, topic="board-demo"):
+    """One message as the dashboard lists it: a row per recipient, from ``{name: kind}``."""
+    stamp = time.time() - minutes_ago * 60
+    return [{"id": number, "ts": "2026-12-04T00:00:00+00:00", "ts_unix": stamp, "sender": sender, "recipient": name,
+             "kind": kind, "topic": topic, "subject": subject, "body": body, "read_ts": None}
+            for name, kind in recipients.items()]
+
+
+def team(env, tmp_path, *rows):
+    """Board demo with CoolChief (coordinator), AceAlpha and BoldBeta, on a fake dashboard."""
+    work = tmp_path / "work"
+    work.mkdir()
+    fake = FakeDashboard(list(rows) or [live("CoolChief"), live("AceAlpha"), live("BoldBeta")])
+    env["ORRERY_BOARD_DASHBOARD"] = fake.url
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    for agent in ("AceAlpha", "BoldBeta"):
+        board(env, "add", "demo", agent, "--role", "worker", "--no-annotate")
+    return work, fake
+
+
+def test_plan_threads_and_tasks(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--no-annotate")
+    chief = ("--from", "CoolChief")
+    board(env, "plan", "demo", "thread", "ui", "--title", "Slides", "--goal", "chapter 1 deck", *chief)
+    board(env, "plan", "demo", "task", "t1", "--title", "draft ch01", "--owner", "AceAlpha", "--thread", "ui", *chief)
+    board(env, "plan", "demo", "task", "t2", "--title", "check ch01", *chief)
+    assert board(env, "plan", "demo", "task", "t3", "--title", "x", "--thread", "nosuch", *chief, check=False).returncode != 0
+    assert board(env, "plan", "demo", "task", "t4", *chief, check=False).returncode != 0  # a new task needs a title
+    board(env, "plan", "demo", "task", "t1", "--status", "done", "--note", "design in #1271")
+    plan = json.loads(board(env, "plan", "demo", "--json").stdout)
+    assert plan["goal"] == "ship it" and [thread["id"] for thread in plan["threads"]] == ["ui"] and plan["version"] == 4
+    assert {task["id"]: (task.get("owner"), task.get("thread"), task["status"]) for task in plan["tasks"]} == {
+        "t1": ("AceAlpha", "ui", "done"), "t2": (None, None, "todo")}
+    text = board(env, "plan", "demo").stdout
+    assert "plan v4: 1/2 tasks done" in text and "ui Slides [1/1]: chapter 1 deck" in text and "(no thread)" in text
+    assert "plan v4: 1/2 tasks done" in board(env, "status", "demo").stdout
+    assert board(env, "plan", "demo", "thread", "ui", "--remove", *chief, check=False).returncode != 0  # needs --why
+    board(env, "plan", "demo", "thread", "ui", "--remove", "--why", "one thread is enough", *chief)
+    plan = json.loads(board(env, "plan", "demo", "--json").stdout)
+    assert plan["threads"] == [] and "thread" not in plan["tasks"][0]
+    board(env, "plan", "demo", "goal", "ship it today", "--why", "the date moved", *chief)
+    assert json.loads(board(env, "status", "demo", "--json").stdout)["goal"] == "ship it today"
+
+
+def test_posts_reads_earlier_posts_that_are_not_in_the_inbox(env, tmp_path):
+    _, fake = team(env, tmp_path)
+    body = "\n".join("line %d" % n for n in range(10))
+    fake.messages = (post_rows(1271, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] @AceAlpha design", body, 90)
+                     + post_rows(1272, "AceAlpha", {"CoolChief": "to", "BoldBeta": "bcc"}, "[demo] @CoolChief [done] draft",
+                                 "done: decks/a.html", 30)
+                     + post_rows(1273, "CoolChief", {"AceAlpha": "to"}, "elsewhere", "not the board", 10, topic=None))
+    text = board(env, "posts", "demo").stdout
+    assert text.index("#1272") < text.index("#1271") and "#1273" not in text
+    assert "line 5" in text and "line 9" not in text and "4 more lines" in text
+    assert "line 9" in board(env, "posts", "demo", "--id", "1271").stdout
+    assert "#1271" not in board(env, "posts", "demo", "--from", "AceAlpha").stdout
+    assert "#1272" not in board(env, "posts", "demo", "--grep", "DESIGN").stdout
+    assert [post["id"] for post in json.loads(board(env, "posts", "demo", "--json", "--oldest-first").stdout)] == [1271, 1272]
+    absent = board(env, "posts", "demo", "--id", "9999", check=False)
+    assert absent.returncode == 1 and "#9999" in absent.stderr
+
+
+def test_brief_quotes_the_posts_the_record_names_and_the_plan(env, tmp_path):
+    _, fake = team(env, tmp_path)
+    fake.messages = post_rows(1271, "AceAlpha", {"CoolChief": "to", "BoldBeta": "bcc"}, "[demo] @CoolChief design",
+                              "mesh 4/8, 8/16\nHowland check", 60)
+    board(env, "set", "demo", "AceAlpha", "--task", "再開したら #1271 の設計どおり作る")
+    board(env, "plan", "demo", "task", "t1", "--title", "scf study", "--owner", "AceAlpha", "--from", "CoolChief")
+    text = board(env, "brief", "demo", "AceAlpha").stdout
+    assert "再開できませんでした" not in text and "orrery-board posts demo" in text
+    assert "### #1271" in text and "Howland check" in text and "scf study (AceAlpha) <-" in text
+    assert "## 計画の最近の変更" in text and "CoolChief：task t1 added" in text
+    assert "（元の会話は再開できませんでした）" in board(env, "brief", "demo", "AceAlpha", "--reason",
+                                               "元の会話は再開できませんでした").stdout
+    env["ORRERY_BOARD_DASHBOARD"] = "http://127.0.0.1:9"
+    assert "#1271：ダッシュボードに届かず" in board(env, "brief", "demo", "AceAlpha").stdout
+
+
+def test_handover_moves_the_role_files_and_plan_tasks(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    first = tmp_path / "first.md"
+    first.write_text("第1章を直してください")
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--owns", "decks/ch01", "--task", "第1章を直す",
+          "--brief-file", str(first), "--no-annotate")
+    board(env, "plan", "demo", "task", "t1", "--title", "draft ch01", "--owner", "AceAlpha", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    assert (folder / "briefs" / "AceAlpha.md").read_text() == "第1章を直してください\n"
+    stamp = json.loads((folder / "members.json").read_text())["members"]["AceAlpha"]["updated_at"]
+    time.sleep(1.1)
+    first.write_text("第1章を直してください（全文）")
+    board(env, "set", "demo", "AceAlpha", "--brief-file", str(first))
+    assert json.loads((folder / "members.json").read_text())["members"]["AceAlpha"]["updated_at"] == stamp
+    assert (folder / "briefs" / "AceAlpha.md").read_text() == "第1章を直してください（全文）\n"
+    assert board(env, "handover", "demo", "AceAlpha", "NewNova", "--from", "AceAlpha", check=False).returncode != 0
+    result = board(env, "handover", "demo", "AceAlpha", "NewNova", "--no-annotate", "--from", "CoolChief")
+    assert "NewNova took over AceAlpha" in result.stdout and "plan tasks t1" in result.stdout
+    saved = json.loads((folder / "members.json").read_text())["members"]
+    assert saved["AceAlpha"]["desired"] == "left" and saved["AceAlpha"]["handed_to"] == "NewNova"
+    assert saved["AceAlpha"]["last_task"] == "第1章を直す"
+    assert saved["NewNova"]["role"] == "slides" and saved["NewNova"]["owns"] == ["decks/ch01"]
+    assert saved["NewNova"]["desired"] == "active" and "AceAlpha の引き継ぎ" in saved["NewNova"]["task"]
+    assert json.loads(board(env, "plan", "demo", "--json").stdout)["tasks"][0]["owner"] == "NewNova"
+    kept = (folder / "briefs" / "NewNova.md").read_text()
+    assert "ship it" in kept and "decks/ch01" in kept and str(folder / "briefs" / "AceAlpha.md") in kept
+    assert members(env, "--from", "CoolChief", "--to", "NewNova")["bcc"] == []
+    assert "handover AceAlpha -> NewNova" in board(env, "plan", "demo", "history").stdout
+    board(env, "handover", "demo", "CoolChief", "CalmChief", "--no-annotate", "--from", "CoolChief")
+    assert json.loads((folder / "board.json").read_text())["coordinator"] == "CalmChief"
+    assert board(env, "handover", "demo", "Nobody", "NewNova", "--from", "CalmChief", check=False).returncode != 0
+
+
+def test_pause_waits_for_a_working_member_to_finish_its_turn(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    fake = FakeDashboard([live("CoolChief"), live("AceAlpha", act_state="work")])
+    env["ORRERY_BOARD_DASHBOARD"] = fake.url
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    board(env, "add", "demo", "AceAlpha", "--role", "worker", "--no-annotate")
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    assert "add --wait" in board(env, "pause", "demo", "--from", "CoolChief", check=False).stdout
+    threading.Timer(3, lambda: fake.rows["AceAlpha"].update(act_state="wait")).start()
+    result = board(env, "pause", "demo", "--from", "CoolChief", "--wait", "20")
+    assert "waiting    AceAlpha" in result.stdout and "paused     AceAlpha" in result.stdout
+    assert fake.posted("/api/exit") == ["AceAlpha"]
+
+
+def test_status_flags_stalls_and_overlapping_files(env, tmp_path):
+    _, fake = team(env, tmp_path, live("CoolChief"),
+                   live("AceAlpha", act_state="work", last_active=time.time() - 3600, ctx_used=73, ctx_window="262K"),
+                   live("BoldBeta"), live("CalmGamma", running=False, category="gone", act_state=None))
+    board(env, "add", "demo", "CalmGamma", "--role", "worker", "--no-annotate")
+    board(env, "set", "demo", "AceAlpha", "--owns", "examples")
+    board(env, "set", "demo", "BoldBeta", "--owns", "examples/scf.py", "fem/x.py")
+    fake.messages = (post_rows(1300, "CoolChief", {"BoldBeta": "to", "AceAlpha": "bcc", "CalmGamma": "bcc"},
+                               "[demo] @BoldBeta please check", "x", 45)
+                     + post_rows(1301, "AceAlpha", {"CoolChief": "to"}, "[demo] @CoolChief [done] a", "y", 40))
+    text = board(env, "status", "demo").stdout
+    assert "! working, but no activity for" in text and "context: 73% of 262K" in text
+    assert "! idle; woken by #1300" in text and "! not running, and not marked paused" in text
+    assert "! owns overlap: AceAlpha (examples) and BoldBeta (examples/scf.py)" in text
+    data = json.loads(board(env, "status", "demo", "--json").stdout)
+    flags = {row["agent"]: [flag["code"] for flag in row["flags"]] for row in data["members"]}
+    assert flags == {"CoolChief": [], "AceAlpha": ["quiet"], "BoldBeta": ["unanswered"], "CalmGamma": ["not_running"]}
+
+
+def test_unanswered_skips_notices_and_counts_task_updates(env, tmp_path):
+    _, fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "t1", "--title", "check", "--owner", "BoldBeta", "--from", "CoolChief")
+
+    def flags():
+        rows = json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+        return {row["agent"]: [flag["code"] for flag in row["flags"]] for row in rows}
+
+    fake.messages = post_rows(1400, "CoolChief", {"AceAlpha": "to", "BoldBeta": "to"}, "[demo] @全員 始めます",
+                              "各自の作業 ID です。\n\n返事は要りません。", 45)
+    assert flags() == {"CoolChief": [], "AceAlpha": [], "BoldBeta": []}  # a notice asks for nothing
+    fake.messages += post_rows(1401, "CoolChief", {"AceAlpha": "to", "BoldBeta": "to"}, "[demo] @AceAlpha @BoldBeta start", "go", 40)
+    assert flags() == {"CoolChief": [], "AceAlpha": ["unanswered"], "BoldBeta": ["unanswered"]}
+    board(env, "plan", "demo", "task", "t1", "--status", "working", "--from", "BoldBeta")  # it started: that answers
+    assert flags() == {"CoolChief": [], "AceAlpha": ["unanswered"], "BoldBeta": []}
+
+
+def test_flags_members_the_mail_watcher_cannot_reach(env, tmp_path):
+    _, fake = team(env, tmp_path)
+
+    def flags():
+        rows = json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+        return {row["agent"]: [flag["code"] for flag in row["flags"]] for row in rows}
+
+    fake.health.update(status="yellow", blocked_recipients=["BoldBeta"], stalled_recipients=["BoldBeta"])
+    assert flags() == {"CoolChief": [], "AceAlpha": [], "BoldBeta": ["mail_blocked"]}
+    assert "! a notice is not confirmed delivered" in board(env, "status", "demo").stdout
+    fake.health.update(status="green", blocked_recipients=[], stalled_recipients=[])  # the notice got in
+    assert flags()["BoldBeta"] == []
+
+
+def test_members_spares_tight_members_and_prompts_and_gives_the_whole_message(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha", act_state="ask"), live("BoldBeta"), live("TightGemma"))
+    board(env, "add", "demo", "TightGemma", "--role", "review", "--no-annotate")
+    board(env, "set", "demo", "TightGemma", "--wake", "bcc-only")
+    post = members(env, "--from", "CoolChief", "--to", "all")
+    assert post["to"] == ["BoldBeta"] and post["bcc"] == ["AceAlpha", "TightGemma"]  # at a prompt, and bcc-only
+    named = board(env, "members", "demo", "--from", "CoolChief", "--to", "TightGemma,BoldBeta")
+    assert json.loads(named.stdout)["to"] == ["BoldBeta"] and "bcc-only" in named.stderr
+    assert members(env, "--from", "CoolChief", "--to", "TightGemma", "--force-wake")["to"] == ["TightGemma"]
+    asked = board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha")
+    assert json.loads(asked.stdout)["to"] == [] and "prompt" in asked.stderr
+    body = tmp_path / "body.md"
+    body.write_text("see fem/x.py\n")
+    whole = members(env, "--from", "CoolChief", "--to", "BoldBeta", "--subject", "@BoldBeta check", "--body-file", str(body), "--no-reply")
+    assert whole["subject"] == "[demo] @BoldBeta check" and whole["body_md"] == "see fem/x.py\n\n返事は要りません。"
+    rows = {row["agent"]: [flag["code"] for flag in row["flags"]] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    assert rows["AceAlpha"] == ["on_prompt"]
+    board(env, "set", "demo", "TightGemma", "--wake", "normal")
+    assert "wake" not in json.loads((work / ".orrery-board" / "demo" / "members.json").read_text())["members"]["TightGemma"]
+
+
+def test_standby_and_folders_left_to_others(env, tmp_path):
+    work, _ = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "t1", "--title", "check", "--owner", "BoldBeta", "--status", "done", "--from", "CoolChief")
+    board(env, "set", "demo", "BoldBeta", "--status", "standby")
+    board(env, "plan", "demo", "task", "t1", "--note", "kept", "--from", "CoolChief")  # the plan leaves standby alone
+    data = json.loads(board(env, "status", "demo", "--json").stdout)
+    beta = next(row for row in data["members"] if row["agent"] == "BoldBeta")
+    assert beta["status"] == "standby" and beta["flags"] == []
+    board(env, "set", "demo", "AceAlpha", "--owns", "review")
+    board(env, "set", "demo", "BoldBeta", "--owns", "review/topology")
+    assert data["overlaps"] == [] and json.loads(board(env, "status", "demo", "--json").stdout)["overlaps"]
+    board(env, "set", "demo", "AceAlpha", "--except", "review/topology")
+    assert json.loads(board(env, "status", "demo", "--json").stdout)["overlaps"] == []
+
+
+def test_task_order_eta_owner_calls_and_results(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+
+    def plan():
+        return json.loads((folder / "plan.json").read_text())
+
+    board(env, "plan", "demo", "thread", "fp", "--title", "chaos", "--why", "first plan", "--from", "CoolChief")
+    told = board(env, "plan", "demo", "task", "runs", "--title", "runs", "--owner", "AceAlpha", "--thread", "fp",
+                 "--why", "first plan", "--from", "CoolChief")
+    assert "--to AceAlpha" in told.stderr  # the task's owner, not everyone, for a new thread with its task
+    board(env, "plan", "demo", "task", "read", "--title", "read", "--owner", "BoldBeta", "--after", "runs", "--from", "CoolChief")
+    assert board(env, "plan", "demo", "task", "read", "--after", "nosuch", "--from", "CoolChief", check=False).returncode != 0
+    assert board(env, "plan", "demo", "task", "runs", "--after", "read", "--from", "CoolChief", check=False).returncode != 0
+    version = plan()["version"]
+    board(env, "plan", "demo", "task", "runs", "--eta", "2020-01-01T06:00", "--artifact", "out/a.csv", "--run", "job 3850", "--from", "AceAlpha")
+    board(env, "plan", "demo", "task", "runs", "--artifact", "out/b.csv", "--from", "AceAlpha")
+    runs = next(task for task in plan()["tasks"] if task["id"] == "runs")
+    assert plan()["version"] == version and runs["artifacts"] == ["out/a.csv", "out/b.csv"] and runs["runs"] == ["job 3850"]
+    assert runs["eta"].startswith("2020-01-01T06:00")
+    board(env, "plan", "demo", "task", "runs", "--artifact", "", "--from", "AceAlpha")
+    assert "artifacts" not in next(task for task in plan()["tasks"] if task["id"] == "runs")
+    board(env, "plan", "demo", "task", "read", "--needs", "owner", "--verified-by", "CoolChief", "--evidence", "FIX.md", "--from", "CoolChief")
+    text = board(env, "status", "demo").stdout
+    assert "waits for runs [todo]" in text and "? needs owner: read read" in text and "verified by CoolChief" in text
+    rows = {row["agent"]: [flag["code"] for flag in row["flags"]] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    assert rows["AceAlpha"] == ["eta_passed"] and rows["BoldBeta"] == []
+    soon = board(env, "plan", "demo", "task", "runs", "--eta", "23:59", "--from", "AceAlpha")
+    assert soon.returncode == 0 and datetime.datetime.fromisoformat(next(task for task in plan()["tasks"] if task["id"] == "runs")["eta"]) > datetime.datetime.now().astimezone()
+
+
+def test_plan_apply_writes_one_version_from_a_file(env, tmp_path):
+    work, _ = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    spec = tmp_path / "plan.json"
+    spec.write_text(json.dumps({"goal": "measure the floor",
+                                "threads": [{"id": "floor", "title": "noise floor"}],
+                                "tasks": [{"id": "f1", "title": "design", "owner": "AceAlpha", "thread": "floor"},
+                                          {"id": "f2", "title": "fill", "owner": "BoldBeta", "thread": "floor", "after": ["f1"],
+                                           "artifacts": ["FLOOR.md"]}]}))
+    dry = board(env, "plan", "demo", "apply", str(spec), "--why", "new direction", "--from", "CoolChief", "--dry-run")
+    assert "+ task f2" in dry.stdout and "nothing saved" in dry.stdout and json.loads((folder / "plan.json").read_text())["tasks"] == []
+    done = board(env, "plan", "demo", "apply", str(spec), "--why", "new direction", "--post", "8440", "--from", "CoolChief")
+    plan = json.loads((folder / "plan.json").read_text())
+    assert plan["version"] == 2 and plan["goal"] == "measure the floor" and [t["id"] for t in plan["tasks"]] == ["f1", "f2"]
+    assert "plan v2: 4 change(s)" in done.stdout and "--to all" in done.stderr  # a new goal concerns everyone
+    assert "no change" in board(env, "plan", "demo", "apply", str(spec), "--why", "x", "--from", "AceAlpha").stdout
+    spec.write_text(json.dumps({"tasks": [{"id": "f3", "title": "extra"}]}))
+    refused = board(env, "plan", "demo", "apply", str(spec), "--why", "x", "--from", "AceAlpha", check=False)
+    assert refused.returncode != 0 and "coordinator" in refused.stderr  # members propose plan changes on the board
+    spec.write_text(json.dumps({"tasks": [{"id": "f2", "after": ["nosuch"]}]}))
+    assert board(env, "plan", "demo", "apply", str(spec), "--why", "x", "--from", "CoolChief", check=False).returncode != 0
+    assert json.loads((folder / "plan.json").read_text())["version"] == 2
+
+
+def test_announce_link_decide_and_mail_outside_the_board(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha"), live("BoldBeta"), live("TightGemma"))
+    board(env, "add", "demo", "TightGemma", "--role", "review", "--no-annotate")
+    board(env, "set", "demo", "TightGemma", "--wake", "bcc-only")
+    folder = work / ".orrery-board" / "demo"
+    request = tmp_path / "request.md"
+    request.write_text("please run the floor table")
+    out = board(env, "plan", "demo", "task", "f1", "--title", "floor", "--owner", "AceAlpha", "--why", "owner said go",
+                "--from", "CoolChief", "--announce", "--body-file", str(request))
+    message = json.loads(out.stdout)  # one post: the request and the version's diff
+    assert message["to"] == ["AceAlpha"] and message["subject"] == "[demo] [plan] v2: owner said go"
+    assert message["body_md"].startswith("please run the floor table") and "+ task f1 floor (AceAlpha)" in message["body_md"]
+    assert "plan demo link --post" in out.stderr
+    fake.messages = (post_rows(9000, "AceAlpha", {"CoolChief": "to"}, "[demo] @CoolChief half done", "x", 1)
+                     + post_rows(9001, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, message["subject"], message["body_md"], 0))
+    wrong = board(env, "plan", "demo", "link", "--post", "9000", "--from", "CoolChief", check=False)
+    assert wrong.returncode != 0 and "not the announcement of v2" in wrong.stderr  # a number guessed while sending
+    board(env, "plan", "demo", "link", "--post", "9001", "--from", "CoolChief")
+    assert "v2 announced in #9001" in board(env, "plan", "demo", "history").stdout
+    assert "（#9001）" in board(env, "brief", "demo", "AceAlpha").stdout
+    decided = board(env, "decide", "demo", "--quote", "始めて良い\n計算は 2 本まで", "--from", "CoolChief")
+    note = json.loads(decided.stdout)
+    assert note["subject"].startswith("[demo] [decision] owner: 始めて良い") and note["to"] == []
+    assert "> 計算は 2 本まで" in note["body_md"]
+    assert json.loads((folder / "decisions.jsonl").read_text().splitlines()[0])["id"] == "D1"
+    fake.messages = post_rows(9100, "AceAlpha", {"TightGemma": "to", "BoldBeta": "to"}, "progress", "half done", 0, topic=None)
+    data = json.loads(board(env, "status", "demo", "--json").stdout)
+    assert [item["id"] for item in data["outside"]] == [9100]
+    flags = {row["agent"]: [flag["code"] for flag in row["flags"]] for row in data["members"]}
+    assert flags["TightGemma"] == ["woken_quiet"]  # bcc-only, yet woken by mail outside the board
+    assert "went outside the board" in board(env, "status", "demo").stdout
+    assert "[outside the board]" in board(env, "posts", "demo", "--id", "9100").stdout
+    adopted = json.loads(board(env, "adopt", "demo", "9100", "--from", "CoolChief").stdout)
+    assert adopted["subject"] == "[demo] [adopted #9100] progress" and "half done" in adopted["body_md"]
+    assert adopted["to"] == [] and adopted["body_md"].endswith("返事は要りません。")
+
+
+def test_long_runs_and_restart_at_a_turns_end(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha", parent_agent="CoolChief"), live("BoldBeta"))
+    log = tmp_path / "run.log"
+    log.write_text("step 1\n")
+    old = time.time() - 2 * 3600
+    os.utime(log, (old, old))
+    board(env, "set", "demo", "AceAlpha", "--running", "floor table", "--log", str(log))
+    text = board(env, "status", "demo").stdout
+    assert "running: floor table" in text and "written 120 min ago" in text
+    rows = {row["agent"]: [flag["code"] for flag in row["flags"]] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    assert rows["AceAlpha"] == ["log_quiet"]
+    board(env, "set", "demo", "AceAlpha", "--running", "")
+    record = json.loads((work / ".orrery-board" / "demo" / "members.json").read_text())["members"]["AceAlpha"]
+    assert not {"running", "log", "running_since"} & set(record)
+
+    assert board(env, "restart", "demo", "AceAlpha", "--from", "BoldBeta", check=False).returncode != 0  # coordinator's call
+    done = board(env, "restart", "demo", "AceAlpha", "--from", "CoolChief")
+    assert "restarted AceAlpha" in done.stdout and fake.posted("/api/exit") == ["AceAlpha"] and fake.posted("/api/jump") == ["AceAlpha"]
+    assert "waits until woken" in done.stdout and "members demo --from CoolChief --to AceAlpha" in done.stdout
+    lone = board(env, "restart", "demo", "BoldBeta", "--from", "CoolChief", check=False)
+    assert lone.returncode != 0 and "--standalone-ok" in lone.stderr  # started by hand, perhaps with its own settings
+    fake.rows["AceAlpha"]["act_state"] = "work"
+    busy = board(env, "restart", "demo", "AceAlpha", "--from", "CoolChief", check=False)
+    assert busy.returncode != 0 and "--when-idle" in busy.stderr
+    assert "since the board started" in board(env, "usage", "demo", "--since", "start").stdout
+
+
+def test_announce_wakes_a_bcc_only_member_only_with_force_wake(env, tmp_path):
+    team(env, tmp_path)
+    board(env, "set", "demo", "BoldBeta", "--wake", "bcc-only")
+    board(env, "plan", "demo", "task", "b1", "--title", "beta work", "--owner", "BoldBeta", "--from", "CoolChief")
+    held = json.loads(board(env, "plan", "demo", "task", "b1", "--title", "beta 2", "--why", "rename", "--from", "CoolChief",
+                            "--announce", "--to", "BoldBeta").stdout)
+    assert held["to"] == [] and "BoldBeta" in held["bcc"]
+    woken = json.loads(board(env, "plan", "demo", "task", "b1", "--title", "beta 3", "--why", "rename again",
+                             "--from", "CoolChief", "--announce", "--to", "BoldBeta", "--force-wake").stdout)
+    assert woken["to"] == ["BoldBeta"]
+
+
+def test_owner_posts_quiet_announcements_decisions_again_and_handled_outside_mail(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    mine = members(env, "--from", "CoolChief", "--to", "owner", "--subject", "report")
+    assert mine["to"] == [] and mine["for_owner"] and mine["subject"] == "[demo] [owner] report" and mine["bcc"] == ["AceAlpha", "BoldBeta"]
+    assert members(env, "--from", "CoolChief", "--to", "owner,AceAlpha")["to"] == ["AceAlpha"]
+
+    board(env, "plan", "demo", "task", "b1", "--title", "beta work", "--owner", "BoldBeta", "--from", "CoolChief")
+    spec = tmp_path / "v.json"
+    spec.write_text(json.dumps({"tasks": [{"id": "a1", "title": "alpha work", "owner": "AceAlpha"}, {"id": "b1", "eta": "2030-01-01T09:00"}]}))
+    out = board(env, "plan", "demo", "apply", str(spec), "--why", "add a1", "--from", "CoolChief", "--announce")
+    assert json.loads(out.stdout)["to"] == ["AceAlpha"] and "change(s)" in out.stderr  # an ETA alone wakes nobody
+    quiet = board(env, "plan", "demo", "task", "a1", "--title", "alpha work 2", "--why", "rename", "--from", "CoolChief",
+                  "--announce", "--to", "")
+    assert json.loads(quiet.stdout)["to"] == []
+
+    dry = json.loads(board(env, "decide", "demo", "--quote", "go", "--from", "CoolChief", "--dry-run").stdout)
+    assert not (folder / "decisions.jsonl").exists() and dry["subject"] == "[demo] [decision] owner: go"
+    board(env, "decide", "demo", "--quote", "go", "--from", "CoolChief")
+    again = json.loads(board(env, "decide", "demo", "--print", "D1", "--from", "CoolChief").stdout)
+    assert again["subject"] == dry["subject"] and len((folder / "decisions.jsonl").read_text().splitlines()) == 1
+    assert re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d[+-]\d\d:\d\d", again["body_md"])  # the time with its zone
+
+    fake.messages = (post_rows(9200, "AceAlpha", {"BoldBeta": "to"}, "side note", "b", 0, topic=None)
+                     + post_rows(9201, "BoldBeta", {"AceAlpha": "to"}, "reply", "c", 0, topic=None))
+    assert {item["id"] for item in json.loads(board(env, "status", "demo", "--json").stdout)["outside"]} == {9200, 9201}
+    adopted = board(env, "adopt", "demo", "9200", "--from", "CoolChief")
+    assert re.search(r"[+-]\d\d:\d\d", json.loads(adopted.stdout)["body_md"])
+    board(env, "outside", "demo", "--ack", "9201", "--from", "CoolChief")
+    assert json.loads(board(env, "status", "demo", "--json").stdout)["outside"] == []
+    listed = board(env, "outside", "demo").stdout
+    assert "[adopted]" in listed and "[seen]" in listed
+
+    log = tmp_path / "run.log"
+    log.write_text("x")
+    old = time.time() - 40 * 60
+    os.utime(log, (old, old))
+    board(env, "set", "demo", "AceAlpha", "--running", "chain", "--log", str(log), "--log-every", "90m")
+
+    def flags():
+        rows = json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+        return {row["agent"]: [flag["code"] for flag in row["flags"]] for row in rows}
+
+    assert flags()["AceAlpha"] == []  # a log written every 90 min is fine at 40
+    board(env, "set", "demo", "AceAlpha", "--log-every", "30")
+    assert flags()["AceAlpha"] == ["log_quiet"]
+
+
+def test_plan_keeps_the_roster_status_in_step(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--no-annotate")
+    board(env, "set", "demo", "AceAlpha", "--status", "done")
+    folder = work / ".orrery-board" / "demo"
+    roster = lambda: json.loads((folder / "members.json").read_text())["members"]
+    chief = ("--from", "CoolChief")
+    result = board(env, "plan", "demo", "task", "t1", "--title", "draft", "--owner", "AceAlpha", "--status", "working", *chief)
+    assert roster()["AceAlpha"]["status"] == "working" and "AceAlpha status done -> working" in result.stderr
+    board(env, "plan", "demo", "task", "t2", "--title", "check", "--owner", "AceAlpha", "--status", "blocked", *chief)
+    assert roster()["AceAlpha"]["status"] == "blocked"
+    board(env, "plan", "demo", "task", "t2", "--status", "done")
+    assert roster()["AceAlpha"]["status"] == "working"
+    board(env, "plan", "demo", "task", "t1", "--status", "done")
+    assert roster()["AceAlpha"]["status"] == "done"
+    board(env, "plan", "demo", "task", "t1", "--owner", "", *chief)  # its other task is done too
+    assert roster()["AceAlpha"]["status"] == "done"
+    assert "status_mismatch" not in board(env, "status", "demo", "--json").stdout
+    board(env, "set", "demo", "AceAlpha", "--status", "working")  # busy with all its tasks done: work the plan does not show
+    assert "! roster says working, but its plan tasks are done" in board(env, "status", "demo").stdout
+    flags = lambda: {row["agent"]: row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    assert flags()["AceAlpha"] == [{"code": "unplanned_work", "status": "working"}]
+    board(env, "plan", "demo", "task", "t2", "--status", "working")
+    board(env, "set", "demo", "AceAlpha", "--status", "done")  # the roster alone drifts: a warning, not a fix
+    assert flags()["AceAlpha"] == [{"code": "status_mismatch", "status": "done", "plan": "working"}]
+
+
+def test_plan_history_versions_and_diff(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--no-annotate")
+    folder = work / ".orrery-board" / "demo"
+    assert "members.json" in (folder / ".gitignore").read_text()
+    refused = board(env, "plan", "demo", "task", "t1", "--title", "draft", "--from", "AceAlpha", check=False)
+    assert refused.returncode != 0 and "coordinator" in refused.stderr  # members propose changes on the board
+    result = board(env, "plan", "demo", "task", "t1", "--title", "draft", "--owner", "AceAlpha", "--from", "CoolChief",
+                   "--post", "1300")
+    assert "plan v2 saved" in result.stderr and "--to AceAlpha" in result.stderr and "[demo] [plan] v2" in result.stderr
+    board(env, "plan", "demo", "task", "t1", "--status", "working", "--from", "AceAlpha")  # a member updates its task
+    assert json.loads(board(env, "plan", "demo", "--json").stdout)["version"] == 2
+    assert board(env, "plan", "demo", "task", "t1", "--status", "dropped", "--from", "CoolChief", check=False).returncode != 0
+    board(env, "plan", "demo", "task", "t1", "--status", "dropped", "--why", "the deck moved to ch02", "--from", "CoolChief")
+    board(env, "plan", "demo", "task", "t2", "--title", "draft ch02", "--owner", "AceAlpha", "--from", "owner")
+    plan = json.loads(board(env, "plan", "demo", "--json").stdout)
+    assert plan["version"] == 4 and plan["revised_by"] == "owner"
+    assert next(task for task in plan["tasks"] if task["id"] == "t1")["dropped_why"] == "the deck moved to ch02"
+    text = board(env, "plan", "demo").stdout
+    assert "plan v4: 0/1 tasks done, 1 dropped" in text and "[dropped] t1 draft (AceAlpha) — the deck moved to ch02" in text
+    history = board(env, "plan", "demo", "history").stdout.splitlines()
+    assert history[0].startswith("v4") and "task t2 added" in history[0]
+    assert any("task t1 dropped" in line and "why: the deck moved to ch02" in line for line in history)
+    assert any(line.startswith(" ") and "task t1: status todo -> working" in line for line in history)
+    assert history[-1].startswith("v1") and "board started" in history[-1]
+    assert "(#1300)" in board(env, "plan", "demo", "history", "--task", "t1", "--revisions").stdout
+    assert "t2" not in board(env, "plan", "demo", "show", "--version", "3").stdout
+    diff = board(env, "plan", "demo", "diff", "2").stdout
+    assert "+ task t2 draft ch02 (AceAlpha)" in diff and "status todo -> dropped" in diff
+    assert sorted(p.name for p in (folder / "plan-versions").iterdir()) == ["v0001.json", "v0002.json", "v0003.json", "v0004.json"]
+    assert json.loads((folder / "members.json").read_text())["members"]["AceAlpha"]["status"] == "todo"  # dropped work aside
+
+
+def test_one_decision_makes_one_version(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--no-annotate")
+    folder = work / ".orrery-board" / "demo"
+
+    def version():
+        return json.loads((folder / "plan.json").read_text())["version"]
+
+    first = board(env, "plan", "demo", "task", "t1", "--title", "outline", "--owner", "AceAlpha", "--why", "first plan",
+                  "--from", "CoolChief")
+    assert "plan v2 saved" in first.stderr
+    board(env, "plan", "demo", "task", "t1", "--status", "working", "--from", "AceAlpha")  # a status update between
+    more = board(env, "plan", "demo", "task", "t2", "--title", "slides", "--why", "first plan", "--from", "CoolChief")
+    assert version() == 2 and "same decision" in more.stderr and "--to AceAlpha" in more.stderr
+    assert len(json.loads((folder / "plan-versions" / "v0002.json").read_text())["tasks"]) == 2  # the version holds it all
+    recent = [line for line in board(env, "brief", "demo", "AceAlpha").stdout.splitlines() if line.startswith("- v2 ")]
+    assert len(recent) == 1 and "t1" in recent[0] and "t2" in recent[0]  # a brief tells one decision once
+    board(env, "plan", "demo", "task", "t3", "--title", "review", "--why", "first plan", "--from", "owner")
+    assert version() == 3  # another person decides another version
+    board(env, "plan", "demo", "task", "t4", "--title", "print", "--from", "CoolChief")
+    board(env, "plan", "demo", "task", "t5", "--title", "ship", "--from", "CoolChief")
+    assert version() == 5  # with no reason given, every change is its own version
+    board(env, "plan", "demo", "task", "t4", "--status", "dropped", "--why", "no printer", "--post", "9001", "--from", "CoolChief")
+    board(env, "plan", "demo", "task", "t5", "--status", "dropped", "--why", "no printer", "--post", "9002", "--from", "CoolChief")
+    assert version() == 7  # the same words decided in two posts are two decisions
+    labels = [line.split()[0] for line in board(env, "plan", "demo", "history", "--revisions").stdout.splitlines()]
+    assert labels == ["v7", "v6", "v5", "v4", "v3", "v2", "v2", "v1"]
+    assert sorted(p.name for p in (folder / "plan-versions").iterdir())[-1] == "v0007.json"
+
+
+def test_plan_history_starts_from_an_older_plan(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    folder = work / ".orrery-board" / "demo"
+    (folder / "plan.json").write_text(json.dumps({"goal": "old goal", "threads": [], "tasks": [
+        {"id": "t0", "title": "old task", "status": "done"}]}))
+    for name in ("plan-history.jsonl", ".gitignore"):
+        (folder / name).unlink()
+    shutil.rmtree(folder / "plan-versions")
+    assert "no plan history yet" in board(env, "plan", "demo", "history").stdout
+    board(env, "plan", "demo", "goal", "new goal", "--why", "the scope changed", "--from", "CoolChief")
+    assert json.loads((folder / "plan-versions" / "v0001.json").read_text())["goal"] == "old goal"
+    history = board(env, "plan", "demo", "history").stdout
+    assert "history started" in history and "goal: old goal -> new goal" in history and "why: the scope changed" in history
+    assert (folder / ".gitignore").exists() and json.loads((folder / "plan.json").read_text())["version"] == 2
+
+
+def test_plan_files_reach_git_in_a_project_that_lists_what_it_keeps(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    (work / ".gitignore").write_text("*\n!*/\n!.gitignore\n")  # everything out unless listed, like a lab repo
+    board(env, "init", "demo", "--dir", str(work), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    brief = tmp_path / "brief.md"
+    brief.write_text("do the slides")
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--brief-file", str(brief), "--no-annotate")
+    board(env, "plan", "demo", "task", "t1", "--title", "draft", "--owner", "AceAlpha", "--from", "CoolChief")
+    status = subprocess.run(["git", "-C", str(work), "status", "--porcelain", "--untracked-files=all"],
+                            capture_output=True, text=True, check=True).stdout
+    kept = {line[3:] for line in status.splitlines()}
+    folder = ".orrery-board/demo/"
+    assert {folder + name for name in ("plan.json", "plan-history.jsonl", "plan-versions/v0002.json", "briefs/AceAlpha.md",
+                                       ".gitignore")} <= kept
+    assert folder + "members.json" not in kept
+
+
+def test_install_links_and_never_replaces_foreign_files(tmp_path):
+    home = tmp_path / "home"
+    env = {"PATH": os.defpath, "HOME": str(home)}
+    run = lambda *a: subprocess.run(["bash", str(ROOT / "install.sh"), *a], env=env, capture_output=True, text=True)
+    assert run().returncode == 0
+    link = home / ".local" / "bin" / "orrery-board"
+    assert link.is_symlink() and os.readlink(link) == str(CLI)
+    assert (home / ".claude" / "skills" / "orrery-board").is_symlink()
+    assert run().returncode == 0  # idempotent
+
+    foreign = home / ".codex" / "skills" / "orrery-board"
+    os.unlink(foreign)
+    foreign.mkdir()
+    (foreign / "SKILL.md").write_text("someone else's skill")
+    assert run().returncode == 1
+    assert (foreign / "SKILL.md").read_text() == "someone else's skill"
+
+    assert run("--uninstall").returncode == 0
+    assert not link.exists() and (foreign / "SKILL.md").exists()
+
+
+def test_run_end_by_process_or_log_and_the_coordinators_rounds(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+
+    def flags():
+        rows = json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+        return {row["agent"]: row["flags"] for row in rows}
+
+    log = tmp_path / "run.log"
+    log.write_text("step 1\nDONE all 39 inputs\n")
+    old = time.time() - 11 * 60  # last written a while ago: a run that ended minutes after its log is only noted
+    os.utime(log, (old, old))
+    sleeper = subprocess.Popen(["sleep", "60"])
+    try:
+        board(env, "set", "demo", "AceAlpha", "--running", "batch", "--log", str(log), "--pid", str(sleeper.pid))
+        assert flags()["AceAlpha"] == []  # its process lives: a DONE line alone is not its end
+        sleeper.kill()
+        sleeper.wait()
+        ended = flags()["AceAlpha"]
+        assert [flag["code"] for flag in ended] == ["run_ended"] and ended[0]["tail"] == "DONE all 39 inputs"
+        assert 'log ends: "DONE all 39 inputs"' in board(env, "status", "demo").stdout
+    finally:
+        if sleeper.poll() is None:
+            sleeper.kill()
+    assert board(env, "set", "demo", "AceAlpha", "--pid", "999999999", check=False).returncode != 0
+
+    board(env, "set", "demo", "BoldBeta", "--running", "chain", "--log", str(log))
+    assert [flag["code"] for flag in flags()["BoldBeta"]] == ["run_maybe_ended"]  # without --pid, from its last line
+    board(env, "set", "demo", "BoldBeta", "--log-every", "90m")  # it writes rarely: a stage's DONE is not the end
+    assert flags()["BoldBeta"] == []
+
+    first = board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "1 to look at" in first and "run has ended" in first
+    assert "orrery-board members demo --from CoolChief --to AceAlpha --subject '@AceAlpha your run has ended" in first
+    assert "[also last round]" in board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    board(env, "set", "demo", "AceAlpha", "--running", "")
+    assert "pid" not in json.loads((folder / "members.json").read_text())["members"]["AceAlpha"]
+    assert board(env, "rounds", "demo", "--from", "CoolChief").stdout.rstrip().endswith("nothing to look at")
+
+    assert "*/20 * * * *" in board(env, "rounds", "demo", "--every", "20m", "--from", "CoolChief").stdout
+    state = json.loads(board(env, "status", "demo", "--json").stdout)["rounds"]
+    assert state["every"] == 20 and not state["stopped"] and not state["overdue"] and state["last_by"] == "CoolChief"
+    assert "CronDelete" in board(env, "rounds", "demo", "--stop", "--from", "owner").stdout
+    assert "stopped" in board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "rounds: stopped (by owner)" in board(env, "status", "demo").stdout
+    board(env, "rounds", "demo", "--start", "--from", "CoolChief")
+    data = json.loads((folder / "rounds.json").read_text())
+    data["last"] = "2020-01-01T00:00:00+00:00"
+    (folder / "rounds.json").write_text(json.dumps(data))
+    assert "! rounds overdue" in board(env, "status", "demo").stdout
+    assert "rounds.json" in (folder / ".gitignore").read_text()
+
+
+def test_split_tasks_named_runs_post_marks_and_quieter_rounds(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+    plan = lambda: json.loads(board(env, "plan", "demo", "--json").stdout)
+
+    def flags(agent):
+        rows = json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+        return next(row["flags"] for row in rows if row["agent"] == agent)
+
+    # A member splits its own task: helpers make no new version, and the helper is not flagged as off the plan.
+    board(env, "plan", "demo", "task", "t0", "--title", "pillar 1", "--owner", "BoldBeta", "--status", "done", *chief)
+    board(env, "plan", "demo", "task", "t1", "--title", "review", "--owner", "AceAlpha", "--status", "working", *chief)
+    board(env, "set", "demo", "BoldBeta", "--status", "working")
+    assert [flag["code"] for flag in flags("BoldBeta")] == ["unplanned_work"]
+    version = plan()["version"]
+    board(env, "plan", "demo", "task", "t1", "--helpers", "BoldBeta", "--from", "AceAlpha")
+    assert plan()["version"] == version and flags("BoldBeta") == []
+    assert "t1 review (AceAlpha + BoldBeta)" in board(env, "plan", "demo").stdout
+    assert board(env, "plan", "demo", "task", "t1", "--helpers", "no such!", "--from", "AceAlpha", check=False).returncode != 0
+    board(env, "plan", "demo", "task", "t1", "--status", "done", "--from", "AceAlpha")
+    roster = json.loads((folder / "members.json").read_text())["members"]
+    assert roster["AceAlpha"]["status"] == "done" and roster["BoldBeta"]["status"] == "done"  # the helper follows
+
+    # Updates that make no new version still announce, marked v<N>+; {{now}} is the time the post is made.
+    request = tmp_path / "ask.md"
+    request.write_text("CoolChief です（{{now}}）。結果を確かめてください")
+    out = board(env, "plan", "demo", "task", "t1", "--verified-by", "CoolChief", "--announce", "--body-file", str(request), *chief)
+    post = json.loads(out.stdout)
+    assert post["subject"].startswith("[demo] [plan] v%d+: " % version) and post["to"] == ["AceAlpha"]
+    assert "plan v%d+ (updates, no new version)" % version in post["body_md"] and "verified_by - -> CoolChief" in post["body_md"]
+    assert re.search(r"（\d{2}:\d{2} ", post["body_md"]) and "nothing to link" in out.stderr
+
+    # #POST stands for the post about to be sent: link checks the number and puts it in.
+    out = board(env, "plan", "demo", "task", "t2", "--title", "figures", "--owner", "AceAlpha", "--note", "design in #POST",
+                "--why", "add figures", "--announce", *chief)
+    post, v2 = json.loads(out.stdout), plan()["version"]
+    fake.messages = (post_rows(9000, "AceAlpha", {"CoolChief": "to"}, "[demo] @CoolChief half done", "x", 2)
+                     + post_rows(9001, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, post["subject"], post["body_md"], 1))
+    assert "no mail #9002 yet" in board(env, "plan", "demo", "task", "t0", "--note", "see #9002", *chief).stderr
+    refused = board(env, "plan", "demo", "link", "--post", "9000", *chief, check=False)
+    assert refused.returncode != 0 and "not the announcement of v%d" % v2 in refused.stderr
+    assert "#POST in the notes of t2 is now #9001" in board(env, "plan", "demo", "link", "--post", "9001", *chief).stdout
+    assert next(task for task in plan()["tasks"] if task["id"] == "t2")["note"] == "design in #9001"
+    kept = json.loads((folder / "plan-versions" / ("v%04d.json" % v2)).read_text())
+    assert next(task for task in kept["tasks"] if task["id"] == "t2")["note"] == "design in #9001"
+    board(env, "plan", "demo", "link", "--undo", "--post", "9001", *chief)
+    assert "no longer tied to #9001" in board(env, "plan", "demo", "history").stdout
+    assert board(env, "plan", "demo", "link", "--undo", "--post", "9001", *chief, check=False).returncode != 0
+    board(env, "plan", "demo", "link", "--post", "9000", "--force", *chief)
+
+    # members: the time for a body written by hand, and a note when a post wakes someone it never names.
+    out = board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha,BoldBeta", "--subject", "@AceAlpha progress")
+    assert "never named in the post: BoldBeta" in out.stderr
+    assert "now " in board(env, "members", "demo", "--from", "CoolChief").stderr
+
+    # An unanswered post's flag carries its subject, so a round can tell whether it asked anything.
+    fake.messages = post_rows(9003, "CoolChief", {"BoldBeta": "to"}, "[demo] @BoldBeta please check t0", "x", 40)
+    unanswered = [flag for flag in flags("BoldBeta") if flag["code"] == "unanswered"]
+    assert unanswered and unanswered[0]["subject"] == "@BoldBeta please check t0"
+    assert ': "@BoldBeta please check t0"' in board(env, "status", "demo").stdout
+
+    # Several runs by name: each one ends on its own, and a round leaves a member in a turn be.
+    build_log, swap_log = tmp_path / "build.log", tmp_path / "swap.log"
+    build_log.write_text("stage 2 job 3866\n")
+    swap_log.write_text("step 4206 of 4207\n")
+    build, swap = subprocess.Popen(["sleep", "60"]), subprocess.Popen(["sleep", "60"])
+    try:
+        board(env, "set", "demo", "AceAlpha", "--run", "build", "--running", "c32 build", "--log", str(build_log),
+              "--pid", str(build.pid))
+        board(env, "set", "demo", "AceAlpha", "--run", "swap", "--log", str(swap_log), "--pid", str(swap.pid))
+        row = next(row for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"] if row["agent"] == "AceAlpha")
+        assert [run["name"] for run in row["runs"]] == ["build", "swap"] and row["runs"][1]["running"] == "swap"
+        assert "running build: c32 build" in board(env, "status", "demo").stdout
+        swap.kill()
+        swap.wait()
+        assert [flag["code"] for flag in flags("AceAlpha") if flag.get("run") == "swap"] == ["run_just_ended"]
+        old = time.time() - 11 * 60  # and no word from it ten minutes on
+        os.utime(swap_log, (old, old))
+        ended = [flag for flag in flags("AceAlpha") if flag["code"] == "run_ended"]
+        assert len(ended) == 1 and ended[0]["run"] == "swap" and ended[0]["tail"] == "step 4206 of 4207"
+        assert "[swap] its run has ended (process %d is gone)" % swap.pid in board(env, "status", "demo").stdout
+        fake.rows["AceAlpha"]["act_state"] = "work"  # it may be re-pointing its runs right now
+        out = board(env, "rounds", "demo", *chief).stdout
+        assert "it is in a turn now" in out and "--to AceAlpha" not in out
+        fake.rows["AceAlpha"]["act_state"] = "wait"
+        fake.messages += post_rows(9004, "AceAlpha", {"CoolChief": "to"}, "[demo] @CoolChief swap stopped, re-pointing", "x", 0)
+        out = board(env, "rounds", "demo", *chief).stdout
+        assert "it posted #9004 since the run began" in out and "--to AceAlpha" in out and "your run swap has ended" in out
+        board(env, "set", "demo", "AceAlpha", "--run", "swap", "--running", "")
+        assert list(json.loads((folder / "members.json").read_text())["members"]["AceAlpha"]["runs"]) == ["build"]
+        assert board(env, "set", "demo", "AceAlpha", "--run", "swap", "--running", "", check=False).returncode != 0
+
+        # A late task shows the freshest log line, so a round can tell a run one step from its end.
+        board(env, "plan", "demo", "task", "t3", "--title", "chain", "--owner", "AceAlpha", "--status", "working",
+              "--eta", "2020-01-01T00:00", *chief)
+        late = [flag for flag in flags("AceAlpha") if flag["code"] == "eta_passed"]
+        assert late and late[0]["tail"] == "stage 2 job 3866" and late[0]["log_minutes"] == 0
+        out = board(env, "rounds", "demo", *chief).stdout
+        assert "its log's last line is above" in out and "plan task t3 --eta HH:MM" in out
+    finally:
+        for process in (build, swap):
+            if process.poll() is None:
+                process.kill()
+
+    # A handover passes on a helper's place as well.
+    board(env, "plan", "demo", "task", "t2", "--helpers", "BoldBeta", "--from", "AceAlpha")
+    board(env, "handover", "demo", "BoldBeta", "CalmGamma", "--from", "CoolChief", "--no-annotate")
+    assert next(task for task in plan()["tasks"] if task["id"] == "t2")["helpers"] == ["CalmGamma"]
+
+
+def test_close_turns_the_board_into_a_record_and_reopen_opens_it_again(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+    board(env, "plan", "demo", "task", "t1", "--title", "draft", "--owner", "AceAlpha", *chief)
+    board(env, "rounds", "demo", "--every", "30m", *chief)
+    fake.messages = post_rows(9100, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] @AceAlpha please draft t1", "x", 40)
+    assert "unanswered" in json.dumps(json.loads(board(env, "status", "demo", "--json").stdout)["members"])
+    assert board(env, "close", "demo", "--why", "x", "--from", "AceAlpha", check=False).returncode != 0  # members cannot
+    assert board(env, "close", "demo", *chief, check=False).returncode != 0  # nor without a reason
+    board(env, "close", "demo", "--why", "x", "--dry-run", *chief)
+    assert "closed" not in json.loads((folder / "board.json").read_text())
+
+    out = board(env, "close", "demo", "--why", "デモが仕上がった", *chief)
+    post = json.loads(out.stdout)  # the last post: nobody woken, everyone gets a copy
+    assert post["subject"] == "[demo] [closed] 掲示板を閉じます：デモが仕上がった" and post["to"] == []
+    assert sorted(post["bcc"]) == ["AceAlpha", "BoldBeta"] and post["topic"] == "board-demo"
+    assert "相手に直接 send_message" in post["body_md"] and "CoolChief に直接" in post["body_md"]
+    assert post["body_md"].endswith("返事は要りません。") and "CronDelete" in out.stderr
+    assert json.loads((folder / "board.json").read_text())["closed"]["by"] == "CoolChief"
+    assert json.loads((folder / "rounds.json").read_text())["stopped"]
+
+    # Closed, the board is a record: what posts to it, changes it or acts on its team stops, saying how to go on.
+    for args in (("members", "demo", "--from", "AceAlpha", "--to", "CoolChief"), ("set", "demo", "AceAlpha", "--status", "done"),
+                 ("plan", "demo", "task", "t1", "--status", "done"), ("decide", "demo", "--quote", "x", *chief),
+                 ("rounds", "demo", "--start", *chief), ("pause", "demo", *chief)):
+        refused = board(env, *args, check=False)
+        assert refused.returncode != 0 and "board demo is closed" in refused.stderr and "directly" in refused.stderr
+    assert "delete your rounds schedule" in board(env, "rounds", "demo", *chief).stdout  # a schedule left behind is told
+    status = board(env, "status", "demo")
+    assert "closed: " in status.stdout and "デモが仕上がった" in status.stdout and "!" not in status.stdout
+    assert "t1 draft" in board(env, "plan", "demo").stdout
+    assert "[closed " in board(env, "list").stdout
+    assert json.loads(board(env, "close", "demo", "--print", *chief).stdout)["subject"] == post["subject"]
+    assert board(env, "close", "demo", "--why", "again", *chief, check=False).returncode != 0
+
+    # The viewer still shows a closed board: its members, plan and posts, with no warnings.
+    fake.messages += post_rows(9101, "AceAlpha", {"CoolChief": "to"}, "draft done", "y", 0, topic=None)  # direct, as told
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0"], env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+    try:
+        url = server.stdout.readline().split()[-1].rstrip("/")
+        get = lambda path: json.loads(urllib.request.urlopen(url + path, timeout=10).read().decode("utf-8"))
+        assert [(item["name"], item["closed"]["why"]) for item in get("/api/boards")["boards"]] == [("demo", "デモが仕上がった")]
+        shown = get("/api/board?name=demo")
+        assert [m["agent"] for m in shown["members"]] == ["CoolChief", "AceAlpha", "BoldBeta"]
+        assert all(m["flags"] == [] for m in shown["members"]) and shown["plan"]["tasks"][0]["id"] == "t1"
+        found = get("/api/posts?name=demo")
+        assert [post["id"] for post in found["posts"]] == [9100] and found["unanswered"] == {} and found["outside"] == []
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+    time.sleep(1.1)  # times are kept to the second: the direct mail above falls inside the closed time
+    assert board(env, "reopen", "demo", "--from", "AceAlpha", check=False).returncode != 0
+    out = board(env, "reopen", "demo", "--why", "次の山に戻る", *chief)
+    post = json.loads(out.stdout)  # the rules hold again: one post tells everyone, waking nobody
+    assert post["subject"] == "[demo] [reopened] 掲示板をまた使います：次の山に戻る" and post["to"] == []
+    assert "orrery-board members demo --from <自分>" in post["body_md"] and "rounds demo --start" in out.stderr
+    assert json.loads(board(env, "reopen", "demo", "--print", *chief).stdout)["subject"] == post["subject"]
+    saved = json.loads((folder / "board.json").read_text())
+    assert "closed" not in saved and saved["closings"][0]["why"] == "デモが仕上がった"
+    assert members(env, "--from", "AceAlpha", "--to", "CoolChief")["to"] == ["CoolChief"]
+    assert board(env, "reopen", "demo", *chief, check=False).returncode != 0  # it is open
+    data = json.loads(board(env, "status", "demo", "--json").stdout)
+    assert data["outside"] == []  # mail while it was closed is not mail outside the board
+    assert all(flag["code"] != "unanswered" for row in data["members"] for flag in row["flags"])  # nor is a post from before
+
+
+def test_runs_now_with_their_time_and_use_and_a_history_of_finished_runs(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+    board(env, "plan", "demo", "task", "t1", "--title", "draft", "--owner", "AceAlpha", *chief)
+    history = lambda: [json.loads(line) for line in (folder / "runs.jsonl").read_text().splitlines()] if (folder / "runs.jsonl").exists() else []
+    runs = lambda: json.loads(board(env, "runs", "demo", "--json").stdout)
+    log = tmp_path / "batch.log"
+    log.write_text("step 1\n")
+    batch = subprocess.Popen(["sh", "-c", "sleep 60 & sleep 60; wait"])  # a script and what it started
+    other = subprocess.Popen(["sleep", "60"])
+    try:
+        assert board(env, "set", "demo", "AceAlpha", "--running", "batch", "--for", "nosuch", check=False).returncode != 0
+        board(env, "set", "demo", "AceAlpha", "--running", "batch", "--log", str(log), "--pid", str(batch.pid), "--for", "t1",
+              "--job", "3782")
+        time.sleep(0.5)
+        row = runs()["now"][0]
+        assert (row["agent"], row["what"], row["for"], row["job"], row["alive"]) == ("AceAlpha", "batch", "t1", "3782", True)
+        assert row["minutes"] == 0 and row["processes"] >= 2 and "cpu_seconds" in row and "rss_mb" in row
+        text = board(env, "runs", "demo").stdout
+        assert "AceAlpha batch — 0m so far" in text and "for t1" in text and "job 3782" in text and "history: none yet" in text
+        board(env, "set", "demo", "AceAlpha", "--running", "batch, stage 2")  # the same run goes on: no history, same start
+        assert history() == [] and runs()["now"][0]["what"] == "batch, stage 2"
+
+        # Its process ends: the round puts it in the history once, with the end from its log; clearing adds nothing.
+        time.sleep(1.1)
+        log.write_text("step 1\nstep 2\n")  # written while it ran, after its start: that is when it ended
+        batch.kill()
+        batch.wait()
+        assert "run history: " in board(env, "rounds", "demo", *chief).stdout
+        board(env, "rounds", "demo", *chief)
+        board(env, "set", "demo", "AceAlpha", "--running", "")
+        done = history()
+        assert len(done) == 1 and done[0]["how"] == "gone" and done[0]["for"] == "t1" and done[0]["job"] == "3782"
+        assert done[0]["ended_by"] == "log" and done[0]["tail"] == "step 2" and "minutes" in done[0]
+
+        # Another process for a named run replaces it; a cleared run without a process ends now.
+        board(env, "set", "demo", "BoldBeta", "--run", "swap", "--running", "2x2 swap", "--pid", str(other.pid))
+        board(env, "set", "demo", "BoldBeta", "--run", "swap", "--pid", str(os.getpid()))
+        board(env, "set", "demo", "BoldBeta", "--running", "chain")
+        board(env, "set", "demo", "BoldBeta", "--running", "")
+        done = history()
+        assert [(entry["agent"], entry.get("run"), entry["how"]) for entry in done[1:]] == [
+            ("BoldBeta", "swap", "replaced"), ("BoldBeta", None, "cleared")]
+        assert done[1]["cpu_seconds"] >= 0 and "cpu_last_seen" not in done[1]  # measured as it ended
+        assert done[2]["ended_by"] == "now" and done[2]["minutes"] == 0
+        assert [row.get("run") for row in runs()["now"]] == ["swap"]  # the new process goes on under the same name
+        text = board(env, "runs", "demo").stdout
+        assert "history: 3 of 3, newest first" in text and "its process was gone" in text and "replaced" in text
+        assert "!runs.jsonl" in (folder / ".gitignore").read_text()
+    finally:
+        for process in (batch, other):
+            if process.poll() is None:
+                process.kill()
+
+
+def test_plan_file_additions_short_announcements_corrections_notices_and_run_defaults(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+    plan = lambda: {task["id"]: task for task in json.loads(board(env, "plan", "demo", "--json").stdout)["tasks"]}
+    flags = lambda agent: next(row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+                               if row["agent"] == agent)
+    board(env, "plan", "demo", "task", "t1", "--title", "read", "--owner", "AceAlpha", "--status", "working", "--note", "h_c = 12 nm", *chief)
+    board(env, "plan", "demo", "task", "t6", "--title", "runs", "--owner", "AceAlpha", "--status", "working", *chief)
+    board(env, "plan", "demo", "task", "t5", "--title", "read the runs", "--owner", "BoldBeta", "--after", "t6", *chief)
+
+    # A plan file adds with "+" keys; a plain list or note replaces, and what that takes away is said, dry run too.
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"tasks": [{"id": "t5", "after": ["t1"]}]}))
+    assert "! task t5: after loses t6" in board(env, "plan", "demo", "apply", str(spec), "--why", "x", "--dry-run", *chief).stdout
+    spec.write_text(json.dumps({"tasks": [{"id": "t5", "+after": ["t1"], "+evidence": ["e1.md"]}, {"id": "t1", "+note": "MD agrees"}]}))
+    assert "loses" not in board(env, "plan", "demo", "apply", str(spec), "--why", "add the read's inputs", *chief).stderr
+    tasks = plan()
+    assert tasks["t5"]["after"] == ["t6", "t1"] and tasks["t5"]["evidence"] == ["e1.md"]
+    assert tasks["t1"]["note"] == "h_c = 12 nm / MD agrees"
+    replaced = board(env, "plan", "demo", "task", "t1", "--note", "redo the fit", *chief)
+    assert "its note is written over (it said: h_c = 12 nm / MD agrees)" in replaced.stderr
+    board(env, "plan", "demo", "task", "t1", "--note-add", "h_c = 12 nm", *chief)
+    assert plan()["t1"]["note"] == "redo the fit / h_c = 12 nm"
+
+    # A member whose only task waits for others' unfinished work may be on standby or waiting meanwhile.
+    board(env, "set", "demo", "BoldBeta", "--status", "standby")
+    assert flags("BoldBeta") == []
+    board(env, "set", "demo", "BoldBeta", "--status", "waiting")
+    assert flags("BoldBeta") == []
+
+    # A version's post says its own change in full, then other updates since the last version, a line each.
+    board(env, "plan", "demo", "task", "t6", "--status", "done", "--evidence", "runs.md", "--artifact", "a/b/c.csv", *chief)
+    request = tmp_path / "ask.md"
+    request.write_text("t7 please")
+    body = json.loads(board(env, "plan", "demo", "task", "t7", "--title", "fit", "--owner", "AceAlpha", "--why", "add the fit",
+                            "--announce", "--body-file", str(request), *chief).stdout)["body_md"]
+    assert body.index("+ task t7 fit (AceAlpha)") < body.index("updates since v")
+    assert "· task t6: artifacts +1, evidence +1, status done" in body and "a/b/c.csv" not in body
+
+    # A kept decision's note can be corrected: the record keeps both, and the numbering goes on.
+    board(env, "decide", "demo", "--quote", "go ahead", "--note", "at 07:5x", *chief)
+    fix = json.loads(board(env, "decide", "demo", "--amend", "D1", "--note", "the time is in the heading", *chief).stdout)
+    assert fix["subject"].startswith("[demo] [decision] D1 訂正:") and "> go ahead" in fix["body_md"] and fix["to"] == []
+    lines = (folder / "decisions.jsonl").read_text().splitlines()
+    assert len(lines) == 2 and json.loads(lines[0])["note"] == "at 07:5x"
+    board(env, "decide", "demo", "--quote", "second", *chief)
+    assert json.loads((folder / "decisions.jsonl").read_text().splitlines()[-1])["id"] == "D2"
+    assert "the time is in the heading" in board(env, "decide", "demo", "--print", "D1", *chief).stdout
+    assert board(env, "decide", "demo", "--amend", "D9", "--note", "x", *chief, check=False).returncode != 0
+
+    # ORRERY's own notices sent in a member's name are not mail between members.
+    fake.messages = post_rows(9200, "AceAlpha", {"CoolChief": "to"}, "AceAlpha の Mail 通知が届いたか確かめられません",
+                              "Mail の通知を端末へ送りましたが、届いたか確認できません。", 1, topic=None)
+    assert json.loads(board(env, "status", "demo", "--json").stdout)["outside"] == []
+    assert "[ORRERY notice]" in board(env, "posts", "demo", "--id", "9200").stdout
+
+    # A new run takes the log interval its member's other runs agree on, jobs add up, and one open task is its --for.
+    log = tmp_path / "chain.log"
+    log.write_text("job 3890\n")
+    board(env, "set", "demo", "AceAlpha", "--running", "chain", "--log", str(log), "--log-every", "90m")
+    named = board(env, "set", "demo", "AceAlpha", "--run", "initab", "--running", "a and b", "--log", str(log), "--job", "3890-3905")
+    assert "took --log-every 90m" in named.stderr
+    board(env, "set", "demo", "AceAlpha", "--run", "initab", "--job", "+3906")
+    run = json.loads((folder / "members.json").read_text())["members"]["AceAlpha"]["runs"]["initab"]
+    assert run["log_every"] == 90 and run["job"] == "3890-3905,3906" and "for" not in run  # two open tasks: no guess
+    alone = board(env, "set", "demo", "BoldBeta", "--running", "read", "--log", str(log))
+    assert "took --for t5" in alone.stderr and "quiet after 30 min" in alone.stderr
+
+
+def test_a_version_post_says_only_what_the_version_changed_from_the_values_just_before(env, tmp_path):
+    team(env, tmp_path)
+    chief = ("--from", "CoolChief")
+    board(env, "plan", "demo", "task", "t9", "--title", "gpu check", "--owner", "AceAlpha", "--status", "working",
+          "--eta", "2030-01-01T19:15", *chief)
+    board(env, "plan", "demo", "task", "t9", "--eta", "2030-01-01T18:20", "--status", "review", "--from", "AceAlpha")  # its owner
+    body = json.loads(board(env, "plan", "demo", "task", "t9", "--title", "gpu check, both nets", "--status", "done",
+                            "--verified-by", "CoolChief", "--why", "checked", "--announce", *chief).stdout)["body_md"]
+    own = next(line for line in body.splitlines() if line.startswith("~ task t9:"))
+    assert "status review -> done" in own and "verified_by - -> CoolChief" in own and "eta" not in own
+    assert "· task t9: eta 2030-01-01T18:20" in body  # its owner's change, among the other updates
+
+
+def test_plan_post_subjects_say_what_happened_in_a_few_words(env, tmp_path):
+    team(env, tmp_path)
+    chief = ("--from", "CoolChief")
+    subject = lambda *args: json.loads(board(env, "plan", "demo", "task", *args, "--announce", *chief).stdout)["subject"]
+    assert subject("t9", "--title", "gpu check", "--owner", "AceAlpha").endswith(": t9 added")
+    long_note = "#8697・audit/work/C_integration_collision/C32/gpu/" + "x" * 80
+    assert re.search(r"\[plan\] v\d+\+: t9 verified, evidence$", subject("t9", "--verified-by", "CoolChief", "--evidence", long_note))
+    assert subject("t9", "--status", "done", "--subject", "t9 checked, no condition left").endswith("+: t9 checked, no condition left")
+    assert subject("t9", "--eta", "2030-01-01T18:20", "--why", "a new ETA").endswith("+: a new ETA")
+
+
+def test_rounds_ack_takes_off_a_flag_for_a_post_that_asked_nothing(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    chief = ("--from", "CoolChief")
+    codes = lambda agent: [flag["code"] for flag in next(row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+                                                       if row["agent"] == agent)]
+    fake.messages = post_rows(9500, "CoolChief", {"BoldBeta": "to", "AceAlpha": "to"}, "[demo] @AceAlpha @BoldBeta starting", "x", 40)
+    assert "unanswered" in codes("BoldBeta")
+    assert "orrery-board rounds demo --ack BoldBeta 9500" in board(env, "rounds", "demo", *chief).stdout
+    assert "flag for that post is off" in board(env, "rounds", "demo", "--ack", "BoldBeta", "#9500", *chief).stdout
+    assert "unanswered" not in codes("BoldBeta") and "unanswered" in codes("AceAlpha")
+    fake.messages += post_rows(9501, "CoolChief", {"BoldBeta": "to"}, "[demo] @BoldBeta please check", "y", 35)
+    assert "unanswered" in codes("BoldBeta")  # a later post can raise it again
+    assert board(env, "rounds", "demo", "--ack", "Nobody", "9500", *chief, check=False).returncode != 0
+    assert "acks.json" in (work / ".orrery-board" / "demo" / ".gitignore").read_text()
+
+
+def test_skill_prints_the_rules_for_agents_without_skills(env):
+    rules = board(env, "skill").stdout
+    assert rules.startswith("# プロジェクト掲示板") and "一番大事な決まり" in rules and "name: orrery-board" not in rules
+    both = board(env, "skill", "--coordinator").stdout
+    assert both.index("# プロジェクト掲示板") < both.index("# 窓口役の決まり") and "orrery-board skill" in both
+
+
+def test_a_post_sent_to_oneself_is_named_in_the_mail_blocked_flag(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    assert "to is empty on purpose" in board(env, "members", "demo", "--from", "CoolChief", "--to", "owner", "--subject", "started").stderr
+    fake.health["blocked_recipients"] = ["CoolChief"]  # its own post, sent to itself, holds its notices
+    fake.messages = post_rows(9900, "CoolChief", {"CoolChief": "to", "AceAlpha": "bcc"}, "[demo] [owner] started", "x", 5)
+    flags = next(row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"] if row["agent"] == "CoolChief")
+    assert flags == [{"code": "mail_blocked", "self_post": 9900}]
+    assert "its own post #9900 went to itself" in board(env, "status", "demo").stdout
+    assert "you sent #9900 to yourself: mark it read" in board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "CoolChief sent #9900 to itself" in board(env, "rounds", "demo", "--from", "AceAlpha").stdout
+
+
+def test_a_tool_that_refuses_an_empty_to_gets_its_poster_there_and_a_reminder_to_read_it(env, tmp_path):
+    _work, _fake = team(env, tmp_path, live("CoolChief", program="antigravity"), live("AceAlpha"), live("BoldBeta"))
+    result = board(env, "members", "demo", "--from", "CoolChief", "--to", "owner", "--subject", "started")
+    post = json.loads(result.stdout)
+    assert post["to"] == ["CoolChief"] and post["bcc"] == ["AceAlpha", "BoldBeta"] and "acknowledge_message" in post["after_send"]
+    assert "to is you alone" in result.stderr and "never named" not in result.stderr
+    result = board(env, "members", "demo", "--from", "AceAlpha", "--to", "owner", "--subject", "x")
+    assert json.loads(result.stdout)["to"] == [] and "--self-to" in result.stderr
+    assert json.loads(board(env, "members", "demo", "--from", "AceAlpha", "--self-to").stdout)["to"] == ["AceAlpha"]
+    result = board(env, "members", "demo", "--from", "AceAlpha", "--to", "AceAlpha,BoldBeta")
+    assert json.loads(result.stdout)["to"] == ["BoldBeta"] and "you are left out of to" in result.stderr
+    closing = json.loads(board(env, "close", "demo", "--why", "done", "--from", "CoolChief", "--dry-run").stdout)
+    assert closing["to"] == ["CoolChief"] and "after_send" in closing
+
+
+def test_done_posts_remind_of_the_plan_and_rounds_notice_a_plan_left_behind(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    chief, folder = ("--from", "CoolChief"), work / ".orrery-board" / "demo"
+    board(env, "plan", "demo", "task", "t1", "--title", "draft", "--owner", "AceAlpha", *chief)
+    board(env, "plan", "demo", "task", "t2", "--title", "polish", "--owner", "AceAlpha", "--after", "t1", *chief)
+    done = ("members", "demo", "--from", "AceAlpha", "--to", "CoolChief", "--subject", "@CoolChief [done] draft")
+    note = board(env, *done).stderr
+    assert "mark the finished task done: orrery-board plan demo task <ID> --status done --from AceAlpha (still open: t1 todo)" in note
+    assert "off the roster" not in note
+    board(env, "set", "demo", "AceAlpha", "--running", "batch")
+    assert "orrery-board set demo AceAlpha --running ''" in board(env, *done).stderr
+    board(env, "set", "demo", "AceAlpha", "--running", "")
+
+    long_ago = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=2)).isoformat(timespec="seconds")
+    history = folder / "plan-history.jsonl"
+    history.write_text("".join(json.dumps(dict(json.loads(line), at=long_ago)) + "\n" for line in history.read_text().splitlines()))
+    fake.messages = post_rows(9600, "AceAlpha", {"CoolChief": "to", "BoldBeta": "bcc"}, "[demo] @CoolChief [done] draft", "x", 10)
+    codes = lambda: {row["agent"]: row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    assert codes()["AceAlpha"] == [{"code": "done_unmarked", "id": 9600, "tasks": "t1 (todo)"}]
+    rounds = board(env, "rounds", "demo", *chief).stdout
+    assert "#9600 says [done], but the plan still shows t1 (todo) open" in rounds and "--to AceAlpha" in rounds
+    board(env, "plan", "demo", "task", "t1", "--status", "done", "--from", "AceAlpha")
+    assert codes()["AceAlpha"] == []
+
+
+def test_a_run_just_over_and_a_log_not_made_yet_only_tell(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    flags = lambda: {row["agent"]: [flag["code"] for flag in row["flags"]]
+                     for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    sleeper = subprocess.Popen(["sleep", "60"])
+    try:  # a log given from the work folder, relative, is kept whole: rounds and the viewer run elsewhere
+        subprocess.run([PYTHON, str(CLI), "set", "demo", "AceAlpha", "--running", "batch", "--log", "out/run.log",
+                        "--pid", str(sleeper.pid)], env=env, cwd=work, check=True, capture_output=True, timeout=30)
+        log = work / "out" / "run.log"
+        assert json.loads((folder / "members.json").read_text())["members"]["AceAlpha"]["log"] == str(log)
+        assert flags()["AceAlpha"] == ["log_pending"]  # its process lives: the log is not made (or flushed) yet
+        assert "    · its run log" in board(env, "status", "demo").stdout
+        assert board(env, "rounds", "demo", "--from", "CoolChief").stdout.rstrip().endswith("nothing to look at")
+        log.parent.mkdir()
+        log.write_text("step 1\nall done\n")
+        sleeper.kill()
+        sleeper.wait()
+        assert flags()["AceAlpha"] == ["run_just_ended"]  # its member is likely checking the result
+        assert board(env, "rounds", "demo", "--from", "CoolChief").stdout.rstrip().endswith("nothing to look at")
+        old = time.time() - (11 * 60)
+        os.utime(log, (old, old))
+        assert flags()["AceAlpha"] == ["run_ended"]
+    finally:
+        if sleeper.poll() is None:
+            sleeper.kill()
+    saved = json.loads((folder / "members.json").read_text())
+    saved["members"]["BoldBeta"].update(running="chain", log="out/run.log")  # kept as given before logs were made whole
+    (folder / "members.json").write_text(json.dumps(saved))
+    row = next(row for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"] if row["agent"] == "BoldBeta")
+    assert row["log_minutes"] == 11 and row["log"] == str(work / "out" / "run.log")
+
+
+def test_spawn_tasks_are_not_mail_outside_the_board_and_unsent_post_numbers_are_named(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    fake.messages = (post_rows(9700, "CoolChief", {"AceAlpha": "to"}, "タスク依頼: ## Role: worker",
+                               "> [via dashboard +NEW AGENT]\n\n## 依頼内容\n\nbuild it", 0, topic=None)
+                     + post_rows(9701, "AceAlpha", {"BoldBeta": "to"}, "lunch?", "x", 0, topic=None))
+    outside = json.loads(board(env, "status", "demo", "--json").stdout)["outside"]
+    assert [item["id"] for item in outside] == [9701]
+    assert "[task sent at its start]" in board(env, "posts", "demo", "--id", "9700").stdout
+    body = tmp_path / "body.md"
+    body.write_text("as #9701 says, and #9750 will")
+    note = board(env, "members", "demo", "--from", "BoldBeta", "--to", "CoolChief", "--body-file", str(body)).stderr
+    assert "the body names #9750, but the newest mail is #9701" in note
+
+
+def test_a_turn_the_dashboard_could_not_read_shows_from_its_activity(env, tmp_path):
+    _work, _fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha", act_state=None, last_active=int(time.time()) - 5),
+                        live("BoldBeta", act_state=None, last_active=int(time.time()) - 600, live="⠐ BoldBeta Inbox Task"))
+    rows = {row["agent"]: row for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    assert rows["AceAlpha"]["live"] == "agent/work" and rows["AceAlpha"]["turn"]
+    assert rows["BoldBeta"]["live"] == "agent/work" and rows["BoldBeta"]["turn"]
+    assert rows["CoolChief"]["live"] == "agent/wait" and not rows["CoolChief"]["turn"]
+
+
+def test_a_coordinators_round_after_a_post_counts_as_having_looked(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    history = work / ".orrery-board" / "demo" / "plan-history.jsonl"  # the board began well before the post
+    long_ago = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=2)).isoformat(timespec="seconds")
+    history.write_text("".join(json.dumps(dict(json.loads(line), at=long_ago)) + "\n" for line in history.read_text().splitlines()))
+    fake.messages = post_rows(9800, "AceAlpha", {"CoolChief": "to", "BoldBeta": "bcc"}, "[demo] @CoolChief 3 tables fixed", "x", 40)
+    codes = lambda agent: [flag["code"] for flag in next(row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+                                                       if row["agent"] == agent)]
+    assert "unanswered" in codes("CoolChief")  # woken by a report and idle since
+    assert "read #9800" in board(env, "rounds", "demo", "--from", "CoolChief").stdout  # that round shows it once
+    assert "unanswered" not in codes("CoolChief")  # and, having looked over the board, it is not asked again
+    fake.messages += post_rows(9801, "CoolChief", {"BoldBeta": "to"}, "[demo] @BoldBeta please check", "y", 40)
+    board(env, "rounds", "demo", "--from", "CoolChief")
+    assert "unanswered" in codes("BoldBeta")  # a member's flag is not the coordinator's round's to take off

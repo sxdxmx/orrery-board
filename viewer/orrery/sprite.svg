@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- ORRERY's orbit mark and two of the cockpit's own glyphs, timeline and clock (gyroid-eth/orrery: bridge/orbit.svg,
+       bridge/icons.js, bridge/cockpit.html). The mark takes its colours from theme.css. Not under orrery-board's MIT
+       license: PolyForm Perimeter License 1.0.1, see LICENSE and README.md beside this file.
+       Required Notice: Copyright (c) 2026 gyroid -->
+  <symbol id="orrery-mark" viewBox="0 0 128 128">
+    <rect x="2" y="2" width="124" height="124" rx="28" style="fill: var(--mark-bg)"/>
+    <g fill="none" stroke="currentColor" stroke-width="8">
+      <ellipse cx="64" cy="64" rx="46" ry="23" transform="rotate(-28 64 64)"/>
+      <ellipse cx="64" cy="64" rx="46" ry="23" transform="rotate(56 64 64)" opacity=".62"/>
+    </g>
+    <circle cx="64" cy="64" r="16" style="fill: var(--mark-bg)"/><circle cx="64" cy="64" r="11" style="fill: var(--mark-sun)"/>
+    <circle cx="103" cy="42" r="9.5" style="fill: var(--mark-bg)"/><circle cx="103" cy="42" r="6.5" style="fill: var(--mark-sun)"/>
+  </symbol>
+  <symbol id="i-timeline" viewBox="0 0 24 24"><path d="M7 4.2v15.6"/><path d="M7 8.6h6.3M7 15.4h6.3"/><circle cx="15.6" cy="8.6" r="2.1"/><circle cx="15.6" cy="15.4" r="2.1"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="4.4"/><path d="M10 7.4V10l1.7 1"/></symbol>
+</svg>

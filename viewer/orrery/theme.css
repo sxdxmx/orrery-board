@@ -1,0 +1,57 @@
+/* ORRERY's look, from the ORRERY cockpit (gyroid-eth/orrery: bridge/theme_core.js and the cockpit's stylesheet).
+   Not under orrery-board's MIT license: PolyForm Perimeter License 1.0.1, see LICENSE and README.md beside this file.
+   Required Notice: Copyright (c) 2026 gyroid */
+
+/* The cockpit's dark palette; Japanese falls through Plex to the system's face. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0d11; --panel: #111419; --panel-2: #161a21; --elev: #1c212a;
+  --ink: #ece5d6; --ink-dim: #9a9384; --ink-faint: #5f5c52; --ink-rgb: 236 229 214;
+  --hair: rgb(var(--ink-rgb) / .085); --hair-2: rgb(var(--ink-rgb) / .045); --hover: rgb(var(--ink-rgb) / .05);
+  --amber: #f2b65a; --line: #f2b65a; --amber-rgb: 242 182 90;
+  --alert: #ff6a5d; --alert-rgb: 255 106 93;
+  --teal: #5fb3a3; --teal-rgb: 95 179 163; --green: #83b06a; --green-rgb: 131 176 106;
+  --face: #24282f; --coin: rgb(17 19 25 / .92); --coin-edge: rgb(255 255 255 / .14); --hex: #c3d77b;
+  --glass: rgb(17 19 25 / .74); --shadow: 0 16px 45px rgb(0 0 0 / .45); --lift: 0 3px 10px rgb(0 0 0 / .45);
+  --top-bg: linear-gradient(180deg, var(--panel), rgb(17 20 25 / .6)); --card-bg: linear-gradient(180deg, var(--panel-2), var(--panel));
+  --sticky-bg: rgb(11 13 17 / .94); --bar-bg: #0d0f14; --glow: 1; --mark-bg: #111419; --mark-sun: #f2b65a;
+  --serif: "Fraunces", Georgia, serif;
+  --sans: "IBM Plex Sans", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, "Hiragino Sans", monospace;
+}
+/* Warm paper, the cockpit's light theme; the same names, so every rule serves both. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #f8f6f1; --panel: #fdfcf8; --panel-2: #f1eee7; --elev: #ebe7de;
+    --ink: #25231f; --ink-dim: #615e55; --ink-faint: #838179; --ink-rgb: 37 35 31;
+    --hair: rgb(var(--ink-rgb) / .17); --hair-2: rgb(var(--ink-rgb) / .09); --hover: rgb(var(--ink-rgb) / .045);
+    --amber: #895c00; --line: #ac7500; --amber-rgb: 172 117 0;
+    --alert: #a6060e; --alert-rgb: 166 6 14;
+    --teal: #005c50; --teal-rgb: 0 92 80; --green: #335b16; --green-rgb: 51 91 22;
+    --face: #e4dfd4; --glass: rgb(253 252 248 / .84); --shadow: 0 12px 32px rgb(37 35 31 / .14); --lift: 0 3px 9px rgb(37 35 31 / .16);
+    --top-bg: rgb(253 252 248 / .92); --card-bg: var(--panel); --sticky-bg: rgb(248 246 241 / .95); --bar-bg: #fdfcf8;
+    --glow: 0; --mark-bg: #e8dfcd; --mark-sun: #704a00;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f8f6f1; --panel: #fdfcf8; --panel-2: #f1eee7; --elev: #ebe7de;
+  --ink: #25231f; --ink-dim: #615e55; --ink-faint: #838179; --ink-rgb: 37 35 31;
+  --hair: rgb(var(--ink-rgb) / .17); --hair-2: rgb(var(--ink-rgb) / .09); --hover: rgb(var(--ink-rgb) / .045);
+  --amber: #895c00; --line: #ac7500; --amber-rgb: 172 117 0;
+  --alert: #a6060e; --alert-rgb: 166 6 14;
+  --teal: #005c50; --teal-rgb: 0 92 80; --green: #335b16; --green-rgb: 51 91 22;
+  --face: #e4dfd4; --glass: rgb(253 252 248 / .84); --shadow: 0 12px 32px rgb(37 35 31 / .14); --lift: 0 3px 9px rgb(37 35 31 / .16);
+  --top-bg: rgb(253 252 248 / .92); --card-bg: var(--panel); --sticky-bg: rgb(248 246 241 / .95); --bar-bg: #fdfcf8;
+  --glow: 0; --mark-bg: #e8dfcd; --mark-sun: #704a00;
+}
+
+/* the cockpit's faint orbital glow, dark only */
+body::before { content: ""; position: fixed; inset: 0; pointer-events: none; opacity: var(--glow);
+  background: radial-gradient(ellipse 60% 50% at 78% 8%, rgb(242 182 90 / .05), transparent 60%),
+              radial-gradient(ellipse 80% 60% at 12% 100%, rgb(95 179 163 / .045), transparent 55%); }
+
+/* the wordmark: ORRERY in Fraunces, its E in amber */
+.mark { font: 600 20px/1 var(--serif); letter-spacing: .14em; color: var(--ink); }
+.mark b { color: var(--amber); font-weight: 600; }

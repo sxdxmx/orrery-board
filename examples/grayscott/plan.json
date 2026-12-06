@@ -1,0 +1,18 @@
+{
+  "goal": "Gray–Scott 反応拡散を実装し、模様の地図・理論との照合・動画まで仕上げる",
+  "threads": [
+    {"id": "core", "title": "計算の芯", "goal": "解法・試験・模様の地図"},
+    {"id": "film", "title": "理論と動画", "goal": "縞の幅の照合と動画"},
+    {"id": "close", "title": "仕上げ", "goal": "たすきがけの確かめと報告"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "出力の形式を 2 人で決める（npz の中身、(F,k) の格子、フレームの間隔）", "owner": "WorkerA", "helpers": ["WorkerB"], "thread": "core"},
+    {"id": "solver", "title": "数値解法（周期境界・安定条件の確かめ）と pytest", "owner": "WorkerA", "thread": "core", "after": ["interface"]},
+    {"id": "atlas", "title": "(F,k) の走査と模様の地図 deliverables/atlas.png", "owner": "WorkerA", "thread": "core", "after": ["solver"]},
+    {"id": "theory", "title": "線形安定性解析の予想と FFT での縞の幅（deliverables/wavelength.png）", "owner": "WorkerB", "thread": "film", "after": ["interface"]},
+    {"id": "movie", "title": "(F,k) の道筋を決めて deliverables/gray_scott_journey.mp4 を書き出す", "owner": "WorkerB", "thread": "film", "after": ["solver"]},
+    {"id": "review-a", "title": "solver と試験を確かめる（B が A のものを）", "owner": "WorkerB", "helpers": ["WorkerA"], "thread": "close", "after": ["solver"]},
+    {"id": "review-b", "title": "theory と動画を確かめる（A が B のものを）", "owner": "WorkerA", "helpers": ["WorkerB"], "thread": "close", "after": ["theory", "movie"]},
+    {"id": "report", "title": "REPORT.md・成果物・ワーカーどうしの投稿の数・オーナーへ [done]", "owner": "COORDINATOR", "thread": "close", "after": ["atlas", "review-a", "review-b"]}
+  ]
+}

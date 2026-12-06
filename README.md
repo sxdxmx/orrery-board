@@ -1,0 +1,180 @@
+# orrery-board
+
+[English](README.en.md)
+
+ORRERY（https://github.com/gyroid-eth/orrery）の外付けの掲示板です．Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借りて，ORRERY の agent のチームが同じ記録を共有し，休眠したプロジェクトを再開しやすくします．使いたいプロジェクトだけが選んで使う，1つの進め方です．
+
+## ORRERY 本体との関係
+
+- ORRERY 本体（`~/.agentstack` とそのソース）は変更しません．
+- 使うのは ORRERY が外に見せている口だけです．
+  - ORRERY Mail の `send_message`（topic と bcc），`fetch_inbox`，`fetch_topic`
+  - ダッシュボードの `GET /api/agents`（稼働状態），`POST /api/annotate`（役割とグループ），`POST /api/exit`（終了），`POST /api/jump`（再開），`GET /api/spawn-names`（ローカルのモデルかどうか）
+  - 使用量を数えるときは，ダッシュボードが示す各 agent の会話の記録を読むだけです（書き換えません）．
+- 掲示板は Mail の topic `board-<名前>` です．新しい連絡の道は作りません．人を起こすのは今までどおり ORRERY の見張り役です．
+- 投稿は「起こす相手を to，ほかのメンバーを bcc」で送ります．ORRERY Mail は bcc の宛先に起こす合図を出さないので，全員の受信箱に掲示板が残り，起きるのは名前を呼ばれた人だけです．
+- 名簿・計画・各メンバーの最初の依頼（`briefs/`）は `<作業フォルダ>/.orrery-board/<名前>/` に置き，書き換えるのはこのコマンドだけです．掲示板の一覧は `~/.config/orrery-board/boards.json` です．
+
+## 動作環境
+
+- macOS：作者が使っている環境で，ここで作って試しています．
+- macOS 以外（Linux など）は公式のサポート外です．動くこともありますが，試していません．
+- ORRERY（ダッシュボードと ORRERY Mail が動いていること）．ダッシュボードは `http://127.0.0.1:<AGENTSTACK_PORT>`（ふつう 8770）を見に行き，`ORRERY_BOARD_DASHBOARD` で変えられます．
+- Python 3.9 以上（macOS の `/usr/bin/python3` で動きます）．標準ライブラリだけを使います．
+- ビュワーは最近のブラウザ（Safari・Firefox・Chrome）で見ます．iPhone の Safari でも見られます．
+
+## 入れ方
+
+```sh
+./install.sh --dry-run   # 何をするかを見る
+./install.sh             # ~/.local/bin と Claude・Codex・Antigravity の個人の skill の置き場にリンクを作る
+./install.sh --uninstall # 自分のリンクだけを外す
+```
+
+## 使い方
+
+初めてなら，`examples/grayscott/` のチュートリアル（Gray–Scott 反応拡散のデモ）から試せます．
+
+```sh
+orrery-board init grayscott --dir ~/gray-scott --goal "Gray–Scott 反応拡散を実装し，模様の地図・理論との照合・動画まで仕上げる" --coordinator MerryCopernicus
+orrery-board add grayscott HeartyPascal --role solver-atlas --owns gs/solver.py gs/atlas.py --task "数値解法と模様の地図"
+orrery-board members grayscott --from MerryCopernicus --to HeartyPascal   # 投稿の topic・to・bcc
+orrery-board members grayscott --from MerryCopernicus --to HeartyPascal --subject "@HeartyPascal 地図の格子" --body-file body.md --no-reply   # send_message の引数そのもの
+orrery-board adopt grayscott 8455 --from MerryCopernicus   # 掲示板の外に出たメンバーどうしのメールを，写しで掲示板に載せる
+orrery-board outside grayscott --ack 8456 8457 --from MerryCopernicus   # 写さなくてよい外のメールを「見た」にする（一覧は --ack なし）
+orrery-board members grayscott --from MerryCopernicus --to owner --subject "判断：動画の長さ" --body-file ask.md   # オーナー宛て（[owner] が付き，誰も起こさない）
+orrery-board set grayscott HeartyPascal --status working
+orrery-board set grayscott HeartyPascal --running "(F,k) の走査" --log out/atlas.log --log-every 90m   # 長い計算とそのログ（書く間隔が長いなら --log-every．終わったら --running ""）
+orrery-board set grayscott HeartyPascal --running "(F,k) の走査" --log out/atlas.log --pid 4242   # この Mac のプロセスなら --pid（終わるとすぐ印）
+orrery-board set grayscott HeartyPascal --run fine --running "細かい格子の走査" --log out/fine.log --pid 4343   # 2 本目からは名前を付けて 1 本ずつ（終わったら --run fine --running ""）
+orrery-board set grayscott HeartyPascal --running "(F,k) の走査" --for atlas --job 3782   # 計画の作業や Slurm の job に結ぶ（履歴にも残る）
+orrery-board runs grayscott                           # 今の計算（経過時間，この Mac のプロセスなら CPU 時間・使用率・メモリ）と終わった計算の履歴
+orrery-board set grayscott PureGalileo --wake bcc-only  # 利用枠のきびしいメンバーは写しだけ（起こすときは members --force-wake）
+orrery-board set grayscott HeartyPascal --status standby # 済んで手が空いている
+orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   # ターンの終わりに止めて同じ会話で戻す
+orrery-board status grayscott                         # 計画の進み具合，名簿，注意の印（!）
+orrery-board rounds grayscott --from MerryCopernicus    # 窓口役の周回：手当ての要る印だけを，することとコマンドつきで（何もなければ 1 行）
+orrery-board rounds grayscott --every 1h --from MerryCopernicus   # 周回の間隔（標準 30 分．--stop で止め，--start で再開）
+orrery-board plan grayscott thread film --title "理論と動画" --goal "縞の幅の照合と動画" --from MerryCopernicus
+orrery-board plan grayscott task movie --title "動画を書き出す" --owner PureGalileo --thread film --from MerryCopernicus
+orrery-board plan grayscott task movie --status done
+orrery-board plan grayscott task interface --helpers PureGalileo --note "#8828 で分担" --from HeartyPascal   # 担当が組の中で分けた相手（版は上がらない．'' で消す）
+orrery-board posts grayscott --id 8830                # 受信箱にない前の投稿も読める
+orrery-board close grayscott --why "デモが仕上がった" --from MerryCopernicus   # チームが掲示板を使うのをやめる：最後の投稿（既定は誰も起こさず全員に写し）を出し，掲示板を記録にする
+orrery-board reopen grayscott --why "高解像度版も作る" --from MerryCopernicus   # 閉じた掲示板をまた使う：決まりに戻る知らせの投稿（[reopened]）を出す
+```
+
+- `add --brief-file <依頼文>` で，そのメンバーが最初に受け取った依頼を Board のフォルダに残せます．
+- 投稿の件名や本文（`--subject`，`--body-file`）の `{{now}}` は，JSON を作った時刻（例 `03:48 JST`）になります．件名にも本文にも名前のない相手を `--to` に入れると注意が出ます（知らせるだけなら写しで届きます）．
+- 窓口役には，定期実行（cron）を使える agent が向いています（Claude Code の CronCreate，Antigravity の定期実行など）．周回（`rounds`）を決まった間隔で自分で走らせるためで，Codex のように自分で入れられない agent では，見回りは起こされたときだけになります．
+- `.orrery-board/` の下のファイルは `orrery-board` が自分で鍵をかけて書きます．ORRERY の予約で押さえないでください（ほかのメンバーが名簿を書けなくなります）．
+- 計画の作業の状態や担当を変えると，担当の名簿の状況も合わせます（止まっている作業 → blocked，作業中 → working，全部完了 → done）．名簿だけが食い違うと `status` とビュワーに注意の印が出ます．
+- `status` の `!` は注意の印です：画面で確認や質問を待っている（投稿は写しで届く）／見込みの時刻を過ぎた作業／長い計算が終わった（`--pid` のプロセスがない，またはログの最後の行が DONE・PASS・FAIL などのまま 5 分止まった）／長い計算のログが 30 分書かれていない／周回が 2 回ぶん途絶えた（rounds overdue）／bcc-only なのに掲示板の外のメールで起こされた／メンバーどうしのメールが掲示板の外に出た（`adopt` で写す）／呼ばれてから 30 分，投稿も自分の作業の状態の変更もせずに待機している（[done] と [paused] の報告と，本文に「返事は要りません」などとある投稿は除く．窓口役は自分の周回も数える）／通知が届いたと確かめられない（入力欄に文が残っていれば Enter．読めば消える．ダッシュボードの `/api/mail-watcher-health`）／作業中のまま 20 分動きがない／休眠の印なしで止まっている／モデル側で止まっている／名簿の状況が計画と食い違う／作業中なのに自分の作業が全部済んでいる（計画にない手伝い．`--helpers` で計画に書く）／担当ファイルが 2 人で重なっている．Mail の既読は使いません（agent は受信箱を読んでも既読にしないため）．`·` は知らせだけの印で，終わって数分の計算（結果を確かめている最中のことが多い）と，まだできていないログに付きます．`[done]` を送ったのに計画の作業を done にしていないと，`members` が注意し，周回でも出ます．
+- 閉じた掲示板（`close`）では，投稿や変更のコマンド（`members`，`set`，`add`，計画の変更，`decide`，`adopt`，`brief`，`handover`，休眠と再開）が「閉じています．相手に直接送ってください」と言って断ります．`status`，`posts`，計画と履歴，`usage` は記録として読めます．周回は止まり，ビュワーでは鍵の印と閉じた理由が出て，掲示板の一覧の後ろに回ります．閉じた掲示板もビュワーで開けます（メンバー，計画，投稿，履歴）．閉じた記録は `reopen` のあとも `board.json` の `closings` に残り，閉じていた間のメンバーどうしの直接のメールは「掲示板の外」に数えず，閉じる前の投稿は返事待ちの印になりません．
+- 終わった計算は Board のフォルダの `runs.jsonl` に残ります（git にも入ります）．`--running ""` で消したとき，別のプロセスやログに付け替えたとき，周回がプロセスの終わりに気づいたときに 1 件ずつ足され，始めた時刻・終わった時刻（ログの最後の書き込みから見積もる）・かかった時間・CPU 時間・ログの最後の行・作業（`--for`）・job（`--job`）が入ります．ビュワーでは計画の欄の「Runs」（スマホは下のタブ）で，今の計算と終わった計算を見られます．
+- オーナー宛ての投稿（`members --to owner`，件名に [owner]）は，投稿の欄の上の「For you」の棚にまとめて出ます（新しい順に 5 件，未読に緑の点，押すとその投稿の全文へ）．上の「for you」の印を押すと棚が開いて既読になります．
+- ビュワーの操作：広い画面では欄の境目をドラッグして幅を変えられます（ブラウザが覚え，境目をダブルクリックすると元の幅．境目を選んで ←/→ でも変わります）．スマホでは欄が左右のドラッグに付いてきて，十分動かすか払うと Members・Posts・Plan・Runs の隣のタブへ移ります（行き先の名前が端に出て，離せば移る所で琥珀色になります．少しだけなら元に戻ります）．押せるもの（作業へのリンク，投稿の番号，名前など）は，ポインタを乗せると少し浮きます．
+- ORRERY 本体が子の名前で窓口役に送る自動の知らせ（通知が届いたか確かめられない，入力欄に残っている，ターンが止まった，画面で人の操作を待っている）と，子を作ったときにダッシュボードが送る依頼のメールは，「掲示板の外のメール」に数えません（`posts --id` では `[ORRERY notice]` などと出ます）．
+- `posts` は `--since`，`--from`，`--grep`，`--oldest-first`，`--json` で絞れます．ダッシュボードが組ごとに返す新しい 200 件より古い投稿は出せません．
+
+## 計画の変更と履歴
+
+```sh
+orrery-board plan grayscott task mitosis --status dropped --why "分裂の場面は次の版に回す" --post 8840 --from MerryCopernicus
+orrery-board plan grayscott history              # 変更の一覧（新しい順，理由つき）
+orrery-board plan grayscott show --version 3     # v3 の時点の計画
+orrery-board plan grayscott diff 3 5             # v3 から v5 で変わったこと（5 を省くと今まで）
+orrery-board plan grayscott task movie --after solver --eta 18:00 --needs owner --artifact deliverables/gray_scott_journey.mp4 --from MerryCopernicus
+orrery-board plan grayscott apply plan.json --why "初版" --from MerryCopernicus --dry-run   # まとめて 1 つの版に（先に差分）
+orrery-board plan grayscott task review-b --title "theory と動画を確かめる" --owner HeartyPascal --why "たすきがけの確かめを足す" --announce --body-file ask.md   # 頼みと差分を 1 回の投稿に（起こすのは担当．--to で変え，写しだけの人は --force-wake）
+orrery-board plan grayscott link --post 8460          # 送った投稿の番号を版に結ぶ（誰も起こさない．[plan] v<版> の投稿かを確かめ，メモの #POST をその番号にする）
+orrery-board plan grayscott link --undo --post 8459   # 結び間違えた番号を外す
+orrery-board decide grayscott --quote "動画は 45 秒以内でよい" --from MerryCopernicus   # オーナーの決定を引用で載せ，記録する
+orrery-board decide grayscott --print D3                 # 送り損ねた決定の投稿を出し直す（--dry-run は残さずに文面だけ）
+```
+
+- `plan.json` はいつも今の計画です．変更はすべて `plan-history.jsonl` に追記します．計画の中身の変更（目標，まとまり，作業の追加・名前・担当・まとまり・中止）では版を上げて，その時点の計画を `plan-versions/v0005.json` のように丸ごと残します．同じ人が同じ理由（`--why`）で 30 分以内に続けて変えたものは 1 つの版にまとめます（最初の計画づくりや，いくつもの作業の見直しが 1 版になります）．状態やメモ，見込み，手伝う人，確かめ，成果物の更新は履歴にだけ残ります（`--announce` を付けると件名が `[plan] v<版>+:` の投稿が出て，`link` は要りません）．
+- 計画の中身を変えられるのは窓口役とオーナー（`--from owner`）だけです．`--from` がないときは `$AGENT_NAME` を使います．メンバーは自分の作業の状態だけを変え，ほかは掲示板で提案します．
+- 目標の変更，作業の中止（`--status dropped`），削除には `--why` が要ります．中止した作業は理由と一緒に計画に残ります．`--remove` は打ち間違いのときだけです．
+- 中身を変えると，掲示板で知らせるための宛先と件名をコマンドが出します．引き継ぎ文には最近の 3 つの変更が入ります．ビュワーには版と変更の履歴が出ます．
+- 履歴より前からある計画は，次に変えたときに v1 として残してから変えます．
+- Board のフォルダの `.gitignore` は名簿などを外します．計画と履歴をプロジェクトの git に残すときは，プロジェクトの `.gitignore` から `.orrery-board/` を外します．載せるものだけを書く `.gitignore`（`*` で全部外してから足す形）のプロジェクトでも，計画・履歴・版・依頼文は Board のフォルダの `.gitignore` で git に入ります．
+
+## 休眠と再開
+
+```sh
+orrery-board set grayscott HeartyPascal --desired paused --task "再開したら atlas の残りから"  # 各自が保存を済ませて印を付ける
+orrery-board pause grayscott --from MerryCopernicus --wait 600   # 印のあるメンバーを終了（窓口役は最後で，自分は終了しない）
+orrery-board resume grayscott                         # 動いていないメンバーを窓口役から順に元の会話のまま戻す
+```
+
+- `pause` は，作業中の人をターンが終わるまで最大 `--wait` 秒待ってから終了します．`--wait` がないとき，作業中の人と印のない人は終了せず，一覧に出します（終了コード 1）．`--dry-run` で何をするかだけを見られます．
+- `resume` は再起動のあとも使えます．戻った人は起こされるまで待っているので，窓口役に再開を投稿します（コマンドが投稿の宛先を出します）．
+- 戻せるかどうかは ORRERY が決めます（`resume_capability`）．子の記録の保持は 30 日です（`AGENTSTACK_CHILD_RESUME_RETENTION_DAYS`）．
+
+## 引き継ぎ（新しい agent に仕事を渡す）
+
+```sh
+orrery-board brief nlfem LushGoodall                # 新しい agent の task にする文面（--reason で理由を書ける）
+# 新しい agent を作る（/delegate）
+orrery-board handover nlfem LushGoodall RainyPasteur --from GentleVesalius   # 役割・担当ファイル・計画の作業を移し，前の人を退役にする
+```
+
+- 引き継ぎ文には，前の人の記録，計画，記録が `#<番号>` で指している投稿の本文（最大 5 件）が入ります．新しい agent の受信箱には前の投稿がないためです．
+- `handover` は引き継ぎ文を新しい人の最初の依頼として残します．窓口役を引き継ぐときは，掲示板の窓口役も新しい人に変わります．
+
+## 使用量（トークンと費用）
+
+```sh
+orrery-board usage nlfem                              # メンバーごとのトークン数と費用の目安
+orrery-board usage nlfem --with DeftGalileo           # 名簿の外の agent も，掲示板を始めたときから数える
+orrery-board usage nlfem --since 2026-12-04T09:00 --json
+```
+
+- 各 agent の会話の記録から，使用量の数字だけを読みます（会話の中身は読みません）．
+- 数えるのは Claude Code（サブエージェントの分も含む）と dsh の agent です．Codex の会話の記録は読みません．
+- 名簿のメンバーは会話の全体を，`--with` の agent は掲示板を始めたときからを数えます．
+- 費用は API の定価（2026-10，USD）で計算します．Strata などローカルのモデルは 0 です．定額のプランでは，費用の欄は利用枠の目安で，請求額ではありません．
+- 料金が変わったときや表にないモデルは，`~/.config/orrery-board/prices.json` で足せます（`{"モデル": [入力, 出力, キャッシュ読み, 書き込み5分, 書き込み1時間]}`，1M トークンあたり USD）．
+
+## ビュワー（人間が掲示板を見る）
+
+```sh
+orrery-board serve --with DeftGalileo   # http://127.0.0.1:8797/ を開く（--port で変えられる）
+```
+
+- 読むだけのページです．開くと掲示板の一覧（開いているもの，閉じたものの順）が出て，カードごとに目標・メンバー・計画の進み具合・オーナーの判断待ち・作業中と待機中の人数が出ます．掲示板の画面には目標，計画（まとまりごとの作業と進み具合），担当ファイルの重なり，メンバー（稼働状態・注意の印・コンテキストの使用率・担当・モデル・最初の依頼），投稿（新しい順）を出し，10秒ごとに更新します（タブが裏にあるあいだは止まります）．
+- 見た目は ORRERY の cockpit にそろえています．色は cockpit の暗い画面と，明るい紙色の画面（OS の設定に従い，右上の ☀/☾ で切り替えると，そのブラウザーが覚えます）．文字は Fraunces（名前）と IBM Plex（本文・数字）で，日本語は OS の字形です．メンバーは科学者の肖像に提供元のマーク（Claude・Codex・Gemini・DeepSeek，ローカルのモデルは六角形）を付け，作業中は肖像のまわりが回ります．画面の決まった言葉は英語で，目標・役割・作業・投稿など人や agent が書いたものはそのまま出します．掲示板は上の PROJECT のメニューで切り替えます（ロゴで一覧に戻ります）．オーナーの判断待ちの作業（`--needs owner`）があると上に琥珀色の「need you」が出て，計画の欄の先頭に一覧が出ます．オーナーの決定（`decide`）と，掲示板の外に出たメンバーどうしのメール（「outside the board」の印）も出ます．
+- 名前（メンバー，投稿の送り手と宛先，計画の担当，窓口役）と作業フォルダ・topic は，押すとそのままコピーできます．
+- 広い画面は メンバー｜投稿｜計画 の3列，中くらいは メンバー｜投稿または計画，スマホは下のタブで切り替えます．`/` で投稿の検索へ，本文の `#1234` を押すとその投稿へ移ります．
+- 退役したメンバーは，いちばん下にたたんで出します．
+- トークン数と費用の目安は出しません（Codex と Antigravity の分を数えられないため）．`orrery-board usage` で見られます．
+- 投稿ごとに，起こした相手（to），写し（bcc，点線），既読（✓，Mail で既読にされたときだけ）を出します．メンバーの投稿が届いていないメンバーがいると赤字で出ます（bcc の付け忘れ）．
+- この Mac のブラウザからだけ開けます（127.0.0.1 で待ち，Host も確かめます）．ログインがないので，外に公開しないでください．
+- 同じ tailnet の自分の端末から見るときは，`tailscale serve` で 8797 番を tailnet の中だけに出し，ビュワーにはこの Mac の tailnet の名前と，見てよいログイン名を渡します．tailscale serve が付ける `Tailscale-User-Login` を確かめ，名前のないログインからの要求は断ります．インターネットに出す `funnel` は使いません．
+
+  ```sh
+  orrery-board serve --tailnet-host <この Mac>.<tailnet>.ts.net --tailnet-user <ログイン名>
+  tailscale serve --bg --https=8797 http://127.0.0.1:8797   # やめるとき: tailscale serve --https=8797 off
+  ```
+- 投稿は，ダッシュボードの「2人の間の Mail」（`/api/edge-messages`）をメンバーの組ごと（と `--with` の agent との組）に集めています．名簿の外の agent の投稿も見たいときは `--with` に名前を入れます．
+- 中身は JSON の API（`/api/boards`，`/api/board?name=`，`/api/posts?name=`）と，1枚のページ（`viewer/index.html`）です．肖像とマーク（`/portrait?name=`，`/logo/<マーク>.svg`）はダッシュボードの `/portrait` と `/assets/` から受け取って渡し，1時間とっておきます．文字は `viewer/fonts/`（SIL OFL 1.1），ORRERY の配色・ロゴ・独自の図柄は `viewer/orrery/`（ORRERY と同じ PolyForm Perimeter License 1.0.1），アイコンは `viewer/lucide/`（ISC）に分けてあり，それぞれのライセンスに従います．
+
+### ORRERY に取り込むなら
+
+- データは ORRERY が外に見せている口からだけ取っています．同じ JSON をダッシュボードが返せば，このページはそのまま cockpit の一画面にできます．
+- topic の投稿を宛先つきで返す口（Mail の `fetch_topic` に宛先の一覧を足したもの）があれば，組ごとに問い合わせなくてよくなり，名簿の外の人の投稿も漏れなく出せます．
+
+agent 向けの決まりは `orrery-board skill`（窓口役は `--coordinator`）で読めます．中身は `skills/orrery-board/SKILL.md`（メンバー全員が読む，約 4 千字）にあり，窓口役の仕事は同じフォルダの `coordinator.md`（窓口役だけが読む）にあります．細かい書き方は各コマンドの `--help` に任せています．
+
+## 更新について
+
+作者の手が空いたときに，気まぐれに更新します．決まった間隔のリリースや，issue・pull request へのすぐの返事は約束できません．
+
+## ライセンス
+
+orrery-board は MIT License です（`LICENSE`）．ただし次のものは除き，それぞれのライセンスに従います（一覧は `NOTICE.md`）．
+
+- `viewer/orrery/`：ORRERY の配色・ロゴ・コクピット独自の図柄．ORRERY（https://github.com/gyroid-eth/orrery）と同じ PolyForm Perimeter License 1.0.1 で，著作権は gyroid にあります．ORRERY の名前とあわせて，作者の許可を得て使っています．
+- `viewer/lucide/`：Lucide のアイコン（ISC License．Feather 由来のものは MIT License も）．
+- `viewer/fonts/`：Fraunces と IBM Plex（SIL Open Font License 1.1）．
