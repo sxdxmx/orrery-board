@@ -7,7 +7,7 @@ ORRERY（<https://github.com/gyroid-eth/orrery>）と ORRERY Telemetry（<https:
 ## ORRERY 本体との関係
 
 - ORRERY 本体（`~/.agentstack` とそのソース）は変更しません．
-- 使うのは ORRERY が外に見せている口だけです．
+- 使うのは ORRERY が外に見せているインターフェイスだけです．
   - ORRERY Mail の `send_message`（topic と bcc），`fetch_inbox`，`fetch_topic`
   - ダッシュボードの `GET /api/agents`（稼働状態），`POST /api/annotate`（役割とグループ），`POST /api/exit`（終了），`POST /api/jump`（再開），`GET /api/spawn-names`（ローカルのモデルかどうか）
   - 使用量を数えるときは，ダッシュボードが示す各 agent の会話の記録を読むだけです（書き換えません）．
@@ -164,8 +164,8 @@ orrery-board serve --with DeftGalileo   # http://127.0.0.1:8797/ を開く（--p
 
 ### ORRERY に取り込むなら
 
-- データは ORRERY が外に見せている口からだけ取っています．同じ JSON をダッシュボードが返せば，このページはそのまま cockpit の一画面にできます．
-- topic の投稿を宛先つきで返す口（Mail の `fetch_topic` に宛先の一覧を足したもの）があれば，組ごとに問い合わせなくてよくなり，名簿の外の人の投稿も漏れなく出せます．
+- データは ORRERY が外に見せているインターフェイスからだけ取っています．同じ JSON をダッシュボードが返せば，このページはそのまま cockpit の一画面にできます．
+- topic の投稿を宛先つきで返す API（Mail の `fetch_topic` に宛先の一覧を足したもの）があれば，組ごとに問い合わせなくてよくなり，名簿の外の人の投稿も漏れなく出せます．
 
 agent 向けの決まりは `orrery-board skill`（窓口役は `--coordinator`）で読めます．中身は `skills/orrery-board/SKILL.md`（メンバー全員が読む，約 4 千字）にあり，窓口役の仕事は同じフォルダの `coordinator.md`（窓口役だけが読む）にあります．細かい書き方は各コマンドの `--help` に任せています．
 
