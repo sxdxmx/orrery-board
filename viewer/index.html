@@ -628,7 +628,7 @@ const T = {
   f_log_pending: "its run log is not there yet (a new run, or output still in a buffer)",
   f_run_maybe_ended: "its run log reads like an end and has been still for {minutes} min: the run may be over", logEnds: "log ends:",
   roundsEvery: "Rounds every {n} min", roundsStopped: "Rounds stopped", roundsLast: "last {t}", roundsOverdue: "overdue",
-  roundsTitle: "The coordinator's rounds (orrery-board rounds). Overdue: no round for two intervals, so its schedule may be gone",
+  roundsNever: "none since set", roundsTitle: "The coordinator's rounds (orrery-board rounds). Overdue: no round for two intervals (or none at all since they were set), so its schedule may be gone",
   closed: "closed", closedFact: "Closed {t} by {who}",
   closedTitle: "The team no longer uses this board; members mail each other directly. It stays as a record (orrery-board reopen opens it again)",
   forYou: "for you", forYouTitle: "Posts for the owner you have not opened here (click to see them)",
@@ -864,7 +864,7 @@ function roundsFact(r) {
   if (!r) return "";
   const parts = [r.stopped ? T.roundsStopped : T.roundsEvery.replace("{n}", Number(r.every))];
   if (r.last && !r.stopped) parts.push(T.roundsLast.replace("{t}", stamp(r.last)));
-  if (r.overdue) parts.push(T.roundsOverdue);
+  if (r.overdue) parts.push(r.never ? T.roundsNever : T.roundsOverdue);
   return `<span class="fact${r.overdue ? " warn" : ""}" title="${esc(T.roundsTitle)}">${icon("refresh")}<span>${parts.join(" · ")}</span></span>`;
 }
 

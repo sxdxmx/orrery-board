@@ -80,6 +80,7 @@ PLAN_SUBJECT = re.compile(r"\[plan\] v(\d+)")
 ORRERY_NOTICE = re.compile(r"^(?P<name>\S+) (の端末入力欄に未送信の Mail 通知が残っています|の Mail 通知が入力欄に収まらず届いていません"
                            r"|の Mail 通知が届いたか確かめられません|が.+で停止|が人の操作待ち（.+）)$")
 RUN_KEYS = ("running", "log", "running_since", "log_every", "pid", "pid_started", "for", "job", "cpu_seen", "end_logged")
+MAIL_ARGS = ("topic", "to", "bcc", "subject", "body_md")  # a whole post as printed: send_message's arguments, no more
 # A closed board is a record: these commands post to it, change it or act on its team, so they stop there.
 CLOSED_REFUSES = ("add", "set", "members", "decide", "adopt", "handover", "brief", "pause", "resume", "restart")
 PLAN_CHANGES = ("goal", "thread", "task", "apply", "link")
@@ -678,10 +679,9 @@ def recipients(name, board, members, sender, to, force_wake=False):
     message = {"topic": board["topic"], "subject_prefix": board["subject_prefix"], "to": wake, "bcc": copy}
     if not wake and sender and needs_to(sender, live):
         # Its tool refuses an empty to, so the poster goes there: ORRERY then notifies it of its own post and holds its
-        # next notices until that post is read, which the poster does at once.
+        # next notices until that post is read, which the poster does at once. The note stays out of the JSON, which
+        # that same tool would refuse for an argument it does not know.
         message["to"] = [sender]
-        message["after_send"] = ("mark this post read at once (acknowledge_message, or mark_message_read, with the id "
-                                 "send_message returns): to is the poster only because its tool refuses an empty to")
         print("note: to is you alone (nobody else is woken, every member gets a copy), since your ORRERY Mail tool "
               "refuses an empty to. Right after sending, mark your own post read with acknowledge_message (or "
               "mark_message_read) and the id send_message returns; until then ORRERY holds your next notices",
@@ -710,6 +710,18 @@ def with_body(message, body, no_reply=False):
     body = (body or "").rstrip()
     message["body_md"] = (body + "\n\n" if body else "") + "返事は要りません。" if no_reply else body
     return message
+
+
+def mail_json(message):
+    """A post as printed for send_message. With its subject, only the arguments send_message takes (MAIL_ARGS): an
+    ORRERY Mail tool may refuse any other, so the board's own remarks go to stderr as notes. Without one, the prefix
+    the poster's subject starts with ([owner] included in a post for the owner) as well."""
+    if message.get("subject"):
+        return json.dumps({key: message[key] for key in MAIL_ARGS if key in message}, ensure_ascii=False)
+    shown = {key: message[key] for key in ("topic", "subject_prefix", "to", "bcc", "body_md") if key in message}
+    if message.get("for_owner"):
+        shown["subject_prefix"] += " [owner]"
+    return json.dumps(shown, ensure_ascii=False)
 
 
 def filled(text):
@@ -744,7 +756,7 @@ def cmd_members(args):
         if newest and ahead:
             print("note: the body names %s, but the newest mail is #%d: check the number (a post not sent yet has none)"
                   % (", ".join("#%d" % number for number in ahead), newest), file=sys.stderr)
-    print(json.dumps(message, ensure_ascii=False))
+    print(mail_json(message))
 
 
 def ready_tasks(plan, agent):
@@ -886,21 +898,31 @@ def unanswered_map(members, posts, now_ts=None, history=(), since=None, acked=()
     with ``since`` (when a closed board was opened again) only the posts from then on.
     ``history`` is the plan's: a member's own change to its tasks answers a post as well as a post would. The roster's
     times do not tell, since a coordinator's plan change moves its owners' status too. So does the coordinator's own
-    round (``rounds``, the board's): woken by reports, it often reads them and waits, and a round looks over the board."""
+    round (``rounds``, the board's) that read the posts: woken by reports, it often reads them and waits, and a round
+    looks over the board."""
     now_ts = now_ts or time.time()
     team = [post for post in posts if post.get("sender") in members["members"] and (post.get("ts_unix") or 0) >= (since or 0)]
-    went_round = epoch((rounds or {}).get("last") or "")
+    looked, looker = looked_over(rounds or {})
     result = {}
     for agent in current_members(members):
         acted = [stamp for stamp in (epoch(entry.get("at")) for entry in history if entry.get("by") == agent) if stamp]
-        if went_round and (rounds or {}).get("last_by") == agent:
-            acted.append(went_round)
+        if looked and looker == agent:
+            acted.append(looked)
         post = unanswered_post(agent, team, now_ts, acted, acked)
         if post is not None:  # the subject, without the board's prefix, tells at a glance whether it asked anything
             subject = re.sub(r"^\[[^\]]*\]\s*", "", post.get("subject") or "")
             result[agent] = {"id": post["id"], "minutes": int((now_ts - post["ts_unix"]) // 60),
                              "subject": subject[:77] + "..." if len(subject) > 80 else subject}
     return result
+
+
+def looked_over(rounds):
+    """When a round last read the board's posts and who went round then, as (seconds, name), else (None, None). A round
+    that could not read them (the dashboard did not answer) saw none of them, so it does not count; rounds from before
+    this was kept say only when the last round was."""
+    if "posts_read_at" in rounds:
+        return epoch(rounds["posts_read_at"] or ""), rounds.get("posts_read_by")
+    return epoch(rounds.get("last") or ""), rounds.get("last_by")
 
 
 def mail_blocked():
@@ -1385,9 +1407,10 @@ def flag_text(flag):
 
 def member_rows(name, directory, board, members, plan):
     """Each member's state and warnings, for status and rounds; the mail between members outside the board that
-    nobody has handled; and the dashboard's rows (None when it is unreachable)."""
+    nobody has handled; the dashboard's rows (None when it is unreachable); and whether the board's posts could be
+    read (if not, posts left unanswered and mail outside the board are unconfirmed, not absent)."""
     live = live_states()
-    now_ts, missed, outside, quiet, last_posts = time.time(), {}, [], {}, {}
+    now_ts, missed, outside, quiet, last_posts, read = time.time(), {}, [], {}, {}, False
     closed = bool(board.get("closed"))  # a closed board is a record: its warnings ask nothing any more
     blocked = mail_blocked() if live is not None and not closed else set()
     history = read_history(directory)
@@ -1400,6 +1423,7 @@ def member_rows(name, directory, board, members, plan):
             quiet = woken_quiet(members, outside)
             for post in mail["posts"]:  # newest first
                 last_posts.setdefault(post.get("sender"), post)
+            read = True
         except (urllib.error.URLError, OSError, ValueError):
             missed = {}
     rows = []
@@ -1427,7 +1451,7 @@ def member_rows(name, directory, board, members, plan):
                      "running": record.get("running"), "log": record.get("log"), "log_minutes": log_minutes(record, now_ts),
                      "log_every": record.get("log_every"), "pid": record.get("pid"), "runs": run_rows(record, now_ts),
                      "turn": bool(item and item.get("running") and item.get("act_state") == "work")})
-    return rows, outside, live
+    return rows, outside, live, read
 
 
 def unmarked_done(plan, agent, post, history, now_ts):
@@ -1453,22 +1477,30 @@ def read_rounds(directory):
 
 
 def rounds_state(directory, now_ts=None):
-    """The rounds for status and the viewer (None before the first one); overdue when the last round is more than
-    two intervals old, which says the coordinator's schedule may be gone."""
+    """The rounds for status and the viewer (None until they are set or one runs); overdue when the last round is more
+    than two intervals old, which says the coordinator's schedule may be gone, or, before the first round, when they
+    were set that long ago (``never``: the schedule may never have been made)."""
     rounds = read_rounds(directory)
     if not rounds:
         return None
     every = rounds.get("every") or ROUNDS_MINUTES
     last = epoch(rounds["last"]) if rounds.get("last") else None
-    overdue = not rounds.get("stopped") and last is not None and (now_ts or time.time()) - last > 2 * every * 60
+    since = last if last is not None else epoch(rounds.get("set_at") or "")
+    overdue = not rounds.get("stopped") and since is not None and (now_ts or time.time()) - since > 2 * every * 60
     return {"every": every, "stopped": bool(rounds.get("stopped")), "last": rounds.get("last"),
-            "last_by": rounds.get("last_by"), "set_by": rounds.get("set_by"), "set_at": rounds.get("set_at"), "overdue": overdue}
+            "last_by": rounds.get("last_by"), "set_by": rounds.get("set_by"), "set_at": rounds.get("set_at"), "overdue": overdue,
+            "never": overdue and last is None}
 
 
 def rounds_line(rounds):
     if rounds["stopped"]:
         return "rounds: stopped (by %s)" % (rounds.get("set_by") or "-")
-    last = shown_time(rounds["last"]) if rounds.get("last") else "-"
+    if not rounds.get("last"):
+        if rounds["overdue"]:
+            return ("! rounds never ran: set to every %d min at %s by %s, and no round since; the coordinator's rounds "
+                    "schedule may never have been made" % (rounds["every"], shown_time(rounds["set_at"]), rounds.get("set_by") or "-"))
+        return "rounds: every %d min, none yet (set by %s)" % (rounds["every"], rounds.get("set_by") or "-")
+    last = shown_time(rounds["last"])
     if rounds["overdue"]:
         return ("! rounds overdue: the last was at %s (every %d min); the coordinator's rounds schedule may be gone "
                 "(a session schedule ends when the session restarts)" % (last, rounds["every"]))
@@ -1478,10 +1510,11 @@ def rounds_line(rounds):
 def cmd_status(args):
     directory, board, members, plan = load(args.name)
     plan = normal_plan(plan)
-    rows, outside, live = member_rows(args.name, directory, board, members, plan)
+    rows, outside, live, read = member_rows(args.name, directory, board, members, plan)
     found, rounds = overlaps(members), rounds_state(directory)
     if args.json:
         print(json.dumps({"board": board, "goal": plan["goal"], "plan": plan, "members": rows, "overlaps": found, "rounds": rounds,
+                          "posts_read": read,
                           "outside": [{key: item.get(key) for key in ("id", "ts", "sender", "recipients", "subject", "topic")}
                                       for item in outside]}, ensure_ascii=False, indent=2))
         return
@@ -1501,6 +1534,8 @@ def cmd_status(args):
         print(rounds_line(rounds))
     if live is None:
         print("(dashboard unreachable: live state unknown)")
+    elif not read and not board.get("closed"):
+        print("(the posts could not be read: posts left unanswered and mail outside the board are unconfirmed)")
     for row in rows:
         print("- %-20s %-12s live=%-14s status=%-8s %s" % (row["agent"], row["role"], row["live"], row["status"],
                                                          "" if row["desired"] == "active" else "[%s]" % row["desired"]))
@@ -1666,24 +1701,31 @@ def cmd_rounds(args):
               % (args.name, rounds.get("set_by") or "-"))
         return
     logged = note_runs(directory)  # runs whose process has gone go into the run history; the roster still flags them
-    rows, outside, live = member_rows(args.name, directory, board, members, normal_plan(plan))
+    rows, outside, live, read = member_rows(args.name, directory, board, members, normal_plan(plan))
     items = round_items(args.name, actor, members, rows, outside, set(rounds.get("seen") or []))
     with locked(directory):
         rounds = read_rounds(directory)
         rounds.update(last=stamp, last_by=actor, seen=[item["key"] for item in items])
+        if read:  # what posts left unanswered go by (looked_over): a round that could not read them saw none
+            rounds.update(posts_read_at=stamp, posts_read_by=actor)
+        else:
+            rounds.setdefault("posts_read_at", None)
         rounds.setdefault("every", ROUNDS_MINUTES)
         write_json(directory / "rounds.json", rounds)
     if args.json:
-        print(json.dumps({"board": args.name, "at": stamp, "every": rounds["every"], "live": live is not None, "items": items,
-                          "run_history": logged}, ensure_ascii=False, indent=2))
+        print(json.dumps({"board": args.name, "at": stamp, "every": rounds["every"], "live": live is not None,
+                          "posts_read": read, "items": items, "run_history": logged}, ensure_ascii=False, indent=2))
         return
     for entry in logged:
         print("run history: %s" % history_line(entry))
     head = "rounds %s (every %d min)" % (shown_time(stamp), rounds["every"])
     if live is None:
-        print("%s: the dashboard is unreachable, so live states and most flags are unknown" % head)
+        print("%s: the dashboard is unreachable, so live states, posts and most flags are unknown" % head)
+    elif not read:
+        print("%s: the posts could not be read, so posts left unanswered and mail outside the board are unconfirmed "
+              "(a later round that reads them finds what this one missed)" % head)
     if not items:
-        print("%s: nothing to look at" % head)
+        print("%s: nothing to look at%s" % (head, "" if read else " in what could be read"))
         return
     print("%s: %d to look at" % (head, len(items)))
     for item in items:
@@ -1741,7 +1783,7 @@ def cmd_close(args):
         if not board.get("closed"):
             sys.exit("board %s is not closed" % args.name)
         message = closing_post(args.name, board, members, directory, board["closed"], args.to or "", args.force_wake)
-        print(json.dumps(message, ensure_ascii=False))
+        print(mail_json(message))
         return
     if board.get("closed"):
         sys.exit("%s already; its closing post again: orrery-board close %s --print" % (closed_note(board), args.name))
@@ -1759,7 +1801,7 @@ def cmd_close(args):
             if rounds:
                 rounds = dict(read_rounds(directory), stopped=True, set_by=actor or "?", set_at=record["at"])
                 write_json(directory / "rounds.json", rounds)
-    print(json.dumps(message, ensure_ascii=False))
+    print(mail_json(message))
     if args.dry_run:
         print("dry run: the board stays open", file=sys.stderr)
         return
@@ -1778,8 +1820,8 @@ def reopening_post(name, board, members, record, to="", force_wake=False, extra=
     message["subject"] = "%s [reopened] 掲示板をまた使います%s" % (board["subject_prefix"], "：" + why if why else "")
     text = ("掲示板 %s をまた使います（%s、%s）。%s\n\n" % (name, actor, shown_time(record.get("reopened_at")), "理由：" + why if why else "")
             + "これからはまた掲示板の決まりに従ってください。決まりを `orrery-board skill` で読み直し、送るときは返事も含めて毎回 "
-              "`orrery-board members %s --from <自分> --to <相手>` を実行して、出力の topic・to・bcc をそのまま send_message に"
-              "使います。\n" % name
+              "`orrery-board members %s --from <自分> --to <相手> --subject \"…\" --body-file <本文>` を実行して、出力の JSON を"
+              "そのまま send_message の引数にします。\n" % name
             + "閉じていた間に直接送り合ったことで掲示板に残したいものは、窓口役（%s）に知らせてください。" % (board.get("coordinator") or "-"))
     return with_body(message, (extra + "\n\n" if extra else "") + text, no_reply=True)
 
@@ -1794,8 +1836,7 @@ def cmd_reopen(args):
     if args.print:  # the post of the last reopening again, for whoever sends it (a person cannot), nothing written
         if board.get("closed") or not board.get("closings"):
             sys.exit("board %s has not been opened again since it was closed" % args.name)
-        print(json.dumps(reopening_post(args.name, board, members, board["closings"][-1], args.to or "", args.force_wake),
-                         ensure_ascii=False))
+        print(mail_json(reopening_post(args.name, board, members, board["closings"][-1], args.to or "", args.force_wake)))
         return
     if not board.get("closed"):
         sys.exit("board %s is open" % args.name)
@@ -1806,7 +1847,7 @@ def cmd_reopen(args):
         current.setdefault("closings", []).append(record)
         write_json(directory / "board.json", current)
     extra = filled(text_from(args.body_file)).rstrip() if args.body_file else ""
-    print(json.dumps(reopening_post(args.name, current, members, record, args.to or "", args.force_wake, extra), ensure_ascii=False))
+    print(mail_json(reopening_post(args.name, current, members, record, args.to or "", args.force_wake, extra)))
     who = actor if actor and actor != OWNER else "<the coordinator>"
     print("board %s is open again: send the post above with send_message (a person cannot: ask the coordinator to send "
           "it, orrery-board reopen %s --print). Mail the members sent each other while it was closed does not count as "
@@ -2111,10 +2152,23 @@ def brief_text(name, agent, reason=None):
                                           record.get("updated_at") or "-"),
         "- 掲示板は ORRERY Mail の topic %s です。%s" % (board["topic"], history),
         "- 掲示板 %s のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。" % name,
-        "- 掲示板に送るときは、返事も含めて毎回 `orrery-board members %s --from <自分> --to <相手>` を実行し、"
-        "出力の topic・to・bcc をそのまま send_message に使ってください。" % name,
+        "- 掲示板に送るときは、返事も含めて毎回 `orrery-board members %s --from <自分> --to <相手> --subject \"…\" "
+        "--body-file <本文>` を実行し、出力の JSON（topic・to・bcc・subject・body_md）をそのまま send_message の引数に使って"
+        "ください。" % name,
         "- 続ける前に、作業フォルダの状態（git status など）を確かめてください。",
     ]
+    runs = member_runs(record)
+    if runs:  # their processes go on: handover moves them to the new member
+        lines.append("- 前の担当が流している計算（引き継ぐと、名簿ではあなたのものになります。様子は `orrery-board runs %s`）：" % name)
+        for run_name, run in runs:
+            began = run_began(run)
+            facts = [fact for fact in ("ログ %s" % run["log"] if run.get("log") else "",
+                                       "pid %s" % run["pid"] if run.get("pid") else "",
+                                       "job %s" % run["job"] if run.get("job") else "",
+                                       "作業 %s" % run["for"] if run.get("for") else "",
+                                       "%s から" % shown_time(began)[5:16] if began else "") if fact]
+            lines.append("  - %s%s（%s）" % ("[%s] " % run_name if run_name else "", run.get("running") or "-",
+                                            "、".join(facts) or "-"))
     if brief_file(directory, agent).exists():
         lines.append("- 前の担当が最初に受け取った依頼：%s" % brief_file(directory, agent))
     if plan["threads"] or plan["tasks"]:
@@ -2207,7 +2261,7 @@ def cmd_decide(args):
     note = args.note or record.get("note")
     with_body(message, "%s の決定（%s、%s）:\n\n%s%s" % (by, record["id"], shown_time(record["at"]), quoted,
                                                         "\n\n" + note if note else ""), args.no_reply)
-    print(json.dumps(message, ensure_ascii=False))
+    print(mail_json(message))
     print("decision %s %s; plan changes it led to can name the post's number with --post"
           % (record["id"], "not kept (dry run)" if args.dry_run else "kept"), file=sys.stderr)
 
@@ -2231,7 +2285,7 @@ def amend_decision(args, directory, board, members, sender):
     quoted = "\n".join("> " + line for line in record["quote"].splitlines())
     with_body(message, "%s（%s の決定、%s）の訂正：%s\n\n%s" % (record["id"], record.get("by") or OWNER,
                                                             shown_time(record["at"]), args.note, quoted), args.no_reply)
-    print(json.dumps(message, ensure_ascii=False))
+    print(mail_json(message))
     print("correction to %s %s; decide --print %s gives it with the correction" % (
         record["id"], "not kept (dry run)" if args.dry_run else "kept", record["id"]), file=sys.stderr)
 
@@ -2252,7 +2306,7 @@ def cmd_adopt(args):
     with_body(message, "#%s（%s → %s、%s、掲示板の外）の写しです。\n\n%s" % (item["id"], item.get("sender"), whom,
                                                                     shown_time(item.get("ts_unix") or item.get("ts")),
                                                                     (item.get("body") or "").rstrip()), not args.to)
-    print(json.dumps(message, ensure_ascii=False))
+    print(mail_json(message))
     mark_outside(directory, [item["id"]], "adopted", sender)
     print("#%s marked adopted: it no longer counts as mail outside the board" % item["id"], file=sys.stderr)
 
@@ -2298,6 +2352,7 @@ def cmd_handover(args):
         after = roster["members"].get(new) or {"added_at": now()}
         after.update(role=role, owns=list(before.get("owns") or []), status="todo", desired="active", handed_from=old,
                      task=args.task or "%s の引き継ぎ：%s" % (old, before.get("task") or "-"), updated_at=now())
+        runs = hand_runs(before, after, old)
         roster["members"][new] = after
         before.update(desired="left", last_task=before.get("task", ""), task="%s に引き継ぎ" % new, handed_to=new,
                       updated_at=now())
@@ -2328,9 +2383,35 @@ def cmd_handover(args):
     kept = save_brief(directory, new, text) if read_brief(directory, new) is None else None
     if not args.no_annotate:
         annotate(new, role, args.name)
-    print("%s took over %s on board %s: role %s, files %s%s" % (new, old, args.name, role, ", ".join(after["owns"]) or "-",
-                                                               "; plan tasks %s" % ", ".join(moved) if moved else ""))
+    print("%s took over %s on board %s: role %s, files %s%s%s" % (
+        new, old, args.name, role, ", ".join(after["owns"]) or "-", "; plan tasks %s" % ", ".join(moved) if moved else "",
+        "; runs %s (orrery-board runs %s)" % (", ".join(name or "(unnamed)" for name in runs), args.name) if runs else ""))
     print("%s is now left; %s" % (old, "the brief is kept in %s" % kept if kept else "%s already had a brief" % new))
+
+
+def hand_runs(before, after, old):
+    """Move a member's long runs to the member taking over its work (handover): their processes go on, so the runs
+    go on the new member's record with what runs, its log, process and start, task and jobs, the CPU time seen, and
+    whether the end is in the history already (it goes there once). The unnamed run stays unnamed unless the new
+    member has one, and then it goes by the old member's name, as does a named run whose name the new member uses.
+    Returns the names the runs go by now ('' for the unnamed one)."""
+    taken, moved = dict(after.get("runs") or {}), []
+    for name, run in member_runs(before):
+        fields = {key: run[key] for key in RUN_KEYS if key in run}
+        if not name and not after.get("running"):
+            after.update(fields)
+            moved.append("")
+            continue
+        name = name or old
+        while name in taken:
+            name = "%s-%s" % (name, old)
+        taken[name] = fields
+        moved.append(name)
+    if len(taken) > len(after.get("runs") or {}):
+        after["runs"] = taken
+    for key in RUN_KEYS + ("runs",):
+        before.pop(key, None)
+    return moved
 
 
 def shown_time(stamp):
@@ -2822,7 +2903,7 @@ def announce(name, board, members, directory, group, actor, body_file, to=None, 
     request = filled(text_from(body_file)).rstrip() if body_file else ""
     with_body(message, (request + "\n\n" if request else "") + "plan v%s%s:\n" % (version, " (%s)" % entry["why"] if entry.get("why") else "")
               + "\n".join(diff))
-    print(json.dumps(message, ensure_ascii=False))
+    print(mail_json(message))
     print("send it with send_message, then tie its number to the version: orrery-board plan %s link --post <number>" % name,
           file=sys.stderr)
 
@@ -2842,7 +2923,7 @@ def announce_updates(name, board, members, plan, entry, actor, body_file, to=Non
     request = filled(text_from(body_file)).rstrip() if body_file else ""
     with_body(message, (request + "\n\n" if request else "") + "plan v%s+ (updates, no new version):\n" % plan["version"]
               + "\n".join("~ " + describe_edit(edit) for edit in edits))
-    print(json.dumps(message, ensure_ascii=False))
+    print(mail_json(message))
     print("these changes make no new version (the plan stays v%s), so there is nothing to link afterwards" % plan["version"],
           file=sys.stderr)
 
@@ -3655,7 +3736,8 @@ def main(argv=None):
     p.add_argument("--brief-file", help="keep this file as the member's first task text")
     p.set_defaults(func=cmd_set)
 
-    p = sub.add_parser("members", help="print the topic and the to/bcc lists for a post")
+    p = sub.add_parser("members", help="print a post's send_message arguments: topic, to and bcc (with --subject and "
+                                       "--body-file, the whole post, as it is to send)")
     p.add_argument("name")
     p.add_argument("--from", dest="sender", help="the poster (left out of both lists)")
     p.add_argument("--to", help="comma-separated agents to wake, or 'all' (bcc-only members and members at a prompt stay in bcc); "

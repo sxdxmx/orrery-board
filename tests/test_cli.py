@@ -62,6 +62,7 @@ class FakeDashboard:
         self.health = {"status": "green", "stuck_recipients": [], "blocked_recipients": [], "stalled_recipients": []}
         self.calls = []
         self.agent_lists = 0  # how often /api/agents was asked
+        self.edge_down = False  # /api/edge-messages fails while its agents still answer
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -91,6 +92,8 @@ class FakeDashboard:
                     self.reply(200, fake.health)
                 elif url.path.startswith("/assets/"):
                     self.reply(200, b"<svg>mark</svg>", "image/svg+xml")
+                elif url.path == "/api/edge-messages" and fake.edge_down:
+                    self.reply(503, {"ok": False, "error": "busy"})
                 elif url.path == "/api/edge-messages":
                     query = urllib.parse.parse_qs(url.query)
                     self.reply(200, {"ok": True, "messages": fake.edge(query["a"][0], query["b"][0], int(query["limit"][0]))})
@@ -637,6 +640,7 @@ def test_members_spares_tight_members_and_prompts_and_gives_the_whole_message(en
     body.write_text("see fem/x.py\n")
     whole = members(env, "--from", "CoolChief", "--to", "BoldBeta", "--subject", "@BoldBeta check", "--body-file", str(body), "--no-reply")
     assert whole["subject"] == "[demo] @BoldBeta check" and whole["body_md"] == "see fem/x.py\n\n返事は要りません。"
+    assert set(whole) == {"topic", "to", "bcc", "subject", "body_md"}  # send_message's arguments, as they are to send
     rows = {row["agent"]: [flag["code"] for flag in row["flags"]] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
     assert rows["AceAlpha"] == ["on_prompt"]
     board(env, "set", "demo", "TightGemma", "--wake", "normal")
@@ -793,7 +797,9 @@ def test_owner_posts_quiet_announcements_decisions_again_and_handled_outside_mai
     work, fake = team(env, tmp_path)
     folder = work / ".orrery-board" / "demo"
     mine = members(env, "--from", "CoolChief", "--to", "owner", "--subject", "report")
-    assert mine["to"] == [] and mine["for_owner"] and mine["subject"] == "[demo] [owner] report" and mine["bcc"] == ["AceAlpha", "BoldBeta"]
+    assert mine["to"] == [] and mine["subject"] == "[demo] [owner] report" and mine["bcc"] == ["AceAlpha", "BoldBeta"]
+    assert set(mine) == {"topic", "to", "bcc", "subject"}
+    assert members(env, "--from", "CoolChief", "--to", "owner")["subject_prefix"] == "[demo] [owner]"  # for a subject of its own
     assert members(env, "--from", "CoolChief", "--to", "owner,AceAlpha")["to"] == ["AceAlpha"]
 
     board(env, "plan", "demo", "task", "b1", "--title", "beta work", "--owner", "BoldBeta", "--from", "CoolChief")
@@ -1413,15 +1419,16 @@ def test_a_tool_that_refuses_an_empty_to_gets_its_poster_there_and_a_reminder_to
     _work, _fake = team(env, tmp_path, live("CoolChief", program="antigravity"), live("AceAlpha"), live("BoldBeta"))
     result = board(env, "members", "demo", "--from", "CoolChief", "--to", "owner", "--subject", "started")
     post = json.loads(result.stdout)
-    assert post["to"] == ["CoolChief"] and post["bcc"] == ["AceAlpha", "BoldBeta"] and "acknowledge_message" in post["after_send"]
-    assert "to is you alone" in result.stderr and "never named" not in result.stderr
+    assert post["to"] == ["CoolChief"] and post["bcc"] == ["AceAlpha", "BoldBeta"]
+    assert set(post) == {"topic", "to", "bcc", "subject"}  # that tool refuses arguments it does not know
+    assert "to is you alone" in result.stderr and "acknowledge_message" in result.stderr and "never named" not in result.stderr
     result = board(env, "members", "demo", "--from", "AceAlpha", "--to", "owner", "--subject", "x")
     assert json.loads(result.stdout)["to"] == [] and "--self-to" in result.stderr
     assert json.loads(board(env, "members", "demo", "--from", "AceAlpha", "--self-to").stdout)["to"] == ["AceAlpha"]
     result = board(env, "members", "demo", "--from", "AceAlpha", "--to", "AceAlpha,BoldBeta")
     assert json.loads(result.stdout)["to"] == ["BoldBeta"] and "you are left out of to" in result.stderr
     closing = json.loads(board(env, "close", "demo", "--why", "done", "--from", "CoolChief", "--dry-run").stdout)
-    assert closing["to"] == ["CoolChief"] and "after_send" in closing
+    assert closing["to"] == ["CoolChief"] and set(closing) == {"topic", "to", "bcc", "subject", "body_md"}
 
 
 def test_done_posts_remind_of_the_plan_and_rounds_notice_a_plan_left_behind(env, tmp_path):
@@ -1519,3 +1526,84 @@ def test_a_coordinators_round_after_a_post_counts_as_having_looked(env, tmp_path
     fake.messages += post_rows(9801, "CoolChief", {"BoldBeta": "to"}, "[demo] @BoldBeta please check", "y", 40)
     board(env, "rounds", "demo", "--from", "CoolChief")
     assert "unanswered" in codes("BoldBeta")  # a member's flag is not the coordinator's round's to take off
+
+
+def test_a_round_that_could_not_read_the_posts_leaves_them_for_a_later_one(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    history = work / ".orrery-board" / "demo" / "plan-history.jsonl"  # the board began well before the post
+    long_ago = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=2)).isoformat(timespec="seconds")
+    history.write_text("".join(json.dumps(dict(json.loads(line), at=long_ago)) + "\n" for line in history.read_text().splitlines()))
+    fake.messages = post_rows(9800, "AceAlpha", {"CoolChief": "to", "BoldBeta": "bcc"}, "[demo] @CoolChief which grid?", "x", 40)
+    codes = lambda agent: [flag["code"] for flag in next(row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+                                                       if row["agent"] == agent)]
+    fake.edge_down = True  # the dashboard lists its agents but cannot give the posts
+    text = board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "the posts could not be read" in text and "unconfirmed" in text and "nothing to look at in what could be read" in text
+    assert json.loads(board(env, "rounds", "demo", "--from", "CoolChief", "--json").stdout)["posts_read"] is False
+    assert "the posts could not be read" in board(env, "status", "demo").stdout
+    fake.edge_down = False
+    assert "unanswered" in codes("CoolChief")  # the rounds that could not read the post did not look at it
+    assert "read #9800" in board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "unanswered" not in codes("CoolChief")  # this one did
+
+
+def test_rounds_set_but_never_run_are_overdue_after_two_intervals(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    state = lambda: json.loads(board(env, "status", "demo", "--json").stdout)["rounds"]
+    board(env, "rounds", "demo", "--every", "30m", "--from", "CoolChief")
+    assert not state()["overdue"] and "rounds: every 30 min, none yet" in board(env, "status", "demo").stdout
+    rounds = json.loads((folder / "rounds.json").read_text())
+    rounds["set_at"] = (datetime.datetime.now().astimezone() - datetime.timedelta(minutes=61)).isoformat(timespec="seconds")
+    (folder / "rounds.json").write_text(json.dumps(rounds))
+    assert state()["overdue"] and state()["never"]
+    assert "! rounds never ran" in board(env, "status", "demo").stdout
+    board(env, "rounds", "demo", "--from", "CoolChief")
+    assert not state()["overdue"] and not state()["never"]
+
+
+def test_handover_takes_the_runs_along_and_their_end_is_kept_once(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+    history = lambda: [json.loads(line) for line in (folder / "runs.jsonl").read_text().splitlines()] if (folder / "runs.jsonl").exists() else []
+    runs = lambda: json.loads(board(env, "runs", "demo", "--json").stdout)["now"]
+    board(env, "plan", "demo", "task", "t1", "--title", "solve", "--owner", "AceAlpha", *chief)
+    log = tmp_path / "solve.log"
+    log.write_text("step 1\n")
+    solve = subprocess.Popen(["sleep", "60"])
+    try:
+        board(env, "set", "demo", "AceAlpha", "--running", "solve", "--log", str(log), "--pid", str(solve.pid), "--for", "t1",
+              "--job", "3890")
+        board(env, "set", "demo", "AceAlpha", "--run", "plots", "--running", "plots", "--log", str(tmp_path / "plots.log"))
+        board(env, "set", "demo", "BoldBeta", "--running", "its own")
+        before = {row.get("run", ""): row for row in runs() if row["agent"] == "AceAlpha"}
+        assert set(before) == {"", "plots"}
+        brief = board(env, "brief", "demo", "AceAlpha").stdout
+        assert "前の担当が流している計算" in brief and "pid %d" % solve.pid in brief and "job 3890" in brief and "[plots] plots" in brief
+        assert "runs (unnamed), plots" in board(env, "handover", "demo", "AceAlpha", "NewNova", "--no-annotate", *chief).stdout
+        after = [row for row in runs() if row["agent"] != "BoldBeta"]
+        assert len(after) == 2 and {row["agent"] for row in after} == {"NewNova"}  # the same runs, once each
+        moved = next(row for row in after if not row.get("run"))
+        assert [moved.get(key) for key in ("pid", "began", "log", "for", "job", "alive")] == [
+            before[""].get(key) for key in ("pid", "began", "log", "for", "job", "alive")]
+        saved = json.loads((folder / "members.json").read_text())["members"]
+        assert "running" not in saved["AceAlpha"] and "runs" not in saved["AceAlpha"]
+
+        # Its process ends: the history keeps it once, under the member it went to.
+        solve.kill()
+        solve.wait()
+        assert "run history: " in board(env, "rounds", "demo", *chief).stdout
+        board(env, "rounds", "demo", *chief)
+        done = history()
+        assert len(done) == 1 and (done[0]["agent"], done[0]["how"], done[0]["for"], done[0]["job"]) == ("NewNova", "gone", "t1", "3890")
+
+        # Handed to a member with an unnamed run of its own, the unnamed run goes by the old member's name.
+        board(env, "handover", "demo", "NewNova", "BoldBeta", "--no-annotate", *chief)
+        saved = json.loads((folder / "members.json").read_text())["members"]
+        assert saved["BoldBeta"]["running"] == "its own" and set(saved["BoldBeta"]["runs"]) == {"NewNova", "plots"}
+        board(env, "rounds", "demo", *chief)
+        assert len(history()) == 1  # its end was in the history already
+    finally:
+        if solve.poll() is None:
+            solve.kill()
