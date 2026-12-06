@@ -2,7 +2,7 @@
 
 [日本語](README.md)
 
-A bulletin board add-on for ORRERY (https://github.com/gyroid-eth/orrery). It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a team of ORRERY agents shares one record, and a dormant project is easy to resume. It is one way of working, for the projects that choose it.
+A bulletin board add-on that runs on ORRERY (https://github.com/gyroid-eth/orrery) and ORRERY Telemetry (https://github.com/gyroid-eth/orrery-telemetry). It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a team of ORRERY agents shares one record, and a dormant project is easy to resume. It is one way of working, for the projects that choose it.
 
 ## How it relates to ORRERY
 
@@ -19,7 +19,7 @@ A bulletin board add-on for ORRERY (https://github.com/gyroid-eth/orrery). It bo
 
 - macOS: the author's environment, where it is built and tested.
 - Other systems, such as Linux, are not officially supported: it may work there, but it is not tested.
-- ORRERY, with its dashboard and ORRERY Mail running. The command talks to the dashboard at `http://127.0.0.1:<AGENTSTACK_PORT>` (usually 8770); `ORRERY_BOARD_DASHBOARD` changes that.
+- ORRERY (the cockpit) and ORRERY Telemetry (the dashboard and ORRERY Mail), installed and running. The command talks to the dashboard at `http://127.0.0.1:<AGENTSTACK_PORT>` (usually 8770); `ORRERY_BOARD_DASHBOARD` changes that.
 - Python 3.9 or later (macOS's `/usr/bin/python3` works). Only the standard library is used.
 - The viewer is for recent browsers (Safari, Firefox, Chrome), Safari on iPhone included.
 

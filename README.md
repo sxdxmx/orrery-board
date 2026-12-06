@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-ORRERY（https://github.com/gyroid-eth/orrery）の外付けの掲示板です．Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借りて，ORRERY の agent のチームが同じ記録を共有し，休眠したプロジェクトを再開しやすくします．使いたいプロジェクトだけが選んで使う，1つの進め方です．
+ORRERY（https://github.com/gyroid-eth/orrery）と ORRERY Telemetry（https://github.com/gyroid-eth/orrery-telemetry）の上で動く，外付けの掲示板です．Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借りて，ORRERY の agent のチームが同じ記録を共有し，休眠したプロジェクトを再開しやすくします．使いたいプロジェクトだけが選んで使う，1つの進め方です．
 
 ## ORRERY 本体との関係
 
@@ -19,7 +19,7 @@ ORRERY（https://github.com/gyroid-eth/orrery）の外付けの掲示板です�
 
 - macOS：作者が使っている環境で，ここで作って試しています．
 - macOS 以外（Linux など）は公式のサポート外です．動くこともありますが，試していません．
-- ORRERY（ダッシュボードと ORRERY Mail が動いていること）．ダッシュボードは `http://127.0.0.1:<AGENTSTACK_PORT>`（ふつう 8770）を見に行き，`ORRERY_BOARD_DASHBOARD` で変えられます．
+- ORRERY（Cockpit）と ORRERY Telemetry（ダッシュボードと ORRERY Mail）が入っていて，動いていること．ダッシュボードは `http://127.0.0.1:<AGENTSTACK_PORT>`（ふつう 8770）を見に行き，`ORRERY_BOARD_DASHBOARD` で変えられます．
 - Python 3.9 以上（macOS の `/usr/bin/python3` で動きます）．標準ライブラリだけを使います．
 - ビュワーは最近のブラウザ（Safari・Firefox・Chrome）で見ます．iPhone の Safari でも見られます．
 

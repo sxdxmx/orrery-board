@@ -19,7 +19,7 @@
 
 ## 1. 用意するもの
 
-- ORRERY（ダッシュボードと ORRERY Mail が動いていること）と orrery-board（リポジトリの `./install.sh`）．
+- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること），orrery-board（リポジトリの `./install.sh`）．
 - 窓口役にする agent 1 体．**定期実行（cron）を使える agent が望ましい**です（Claude Code の CronCreate，Antigravity の定期実行など）．窓口役は 30 分ごとに見回り（`orrery-board rounds`）をして，終わった計算，返事のないメンバー，届かない通知を拾います．定期実行を使えない agent（たとえば Codex）では，見回りは起きている間と報告を受けたときだけになり，止まったまま気づかないことがあります．
 - ワーカー 2 体ぶんのモデル．ORRERY の子として作れるものなら，ローカルのモデルでも Claude や Codex でもかまいません．
 - Python 3 と ffmpeg（libx264 つき）．
