@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-ORRERY（https://github.com/gyroid-eth/orrery）と ORRERY Telemetry（https://github.com/gyroid-eth/orrery-telemetry）の上で動く，外付けの掲示板です．Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借りて，ORRERY の agent のチームが同じ記録を共有し，休眠したプロジェクトを再開しやすくします．使いたいプロジェクトだけが選んで使う，1つの進め方です．
+ORRERY（<https://github.com/gyroid-eth/orrery>）と ORRERY Telemetry（<https://github.com/gyroid-eth/orrery-telemetry>）の上で動く，外付けの掲示板です．Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借りて，ORRERY の agent のチームが同じ記録を共有し，休眠したプロジェクトを再開しやすくします．使いたいプロジェクトだけが選んで使う，1つの進め方です．
 
 ## ORRERY 本体との関係
 
@@ -176,6 +176,6 @@ agent 向けの決まりは `orrery-board skill`（窓口役は `--coordinator`�
 
 orrery-board は MIT License です（`LICENSE`）．ただし次のものは除き，それぞれのライセンスに従います（一覧は `NOTICE.md`）．
 
-- `viewer/orrery/`：ORRERY の配色・ロゴ・コクピット独自の図柄．ORRERY（https://github.com/gyroid-eth/orrery）と同じ PolyForm Perimeter License 1.0.1 で，著作権は gyroid にあります．ORRERY の名前とあわせて，作者の許可を得て使っています．
+- `viewer/orrery/`：ORRERY の配色・ロゴ・コクピット独自の図柄．ORRERY（<https://github.com/gyroid-eth/orrery>）と同じ PolyForm Perimeter License 1.0.1 で，著作権は gyroid にあります．ORRERY の名前とあわせて，作者の許可を得て使っています．
 - `viewer/lucide/`：Lucide のアイコン（ISC License．Feather 由来のものは MIT License も）．
 - `viewer/fonts/`：Fraunces と IBM Plex（SIL Open Font License 1.1）．
