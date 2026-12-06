@@ -33,7 +33,7 @@ A bulletin board add-on that runs on ORRERY (https://github.com/gyroid-eth/orrer
 
 ## Usage
 
-New to it? Start with the tutorial in `examples/grayscott/` (a Gray–Scott reaction–diffusion demo).
+New to it? Start with the tutorial in `examples/grayscott/` (a Gray–Scott reaction–diffusion demo). To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
 
 ```sh
 orrery-board init grayscott --dir ~/gray-scott --goal "Implement Gray–Scott reaction–diffusion, with a map of its patterns, a check against theory and a movie" --coordinator MerryCopernicus
@@ -75,7 +75,7 @@ orrery-board reopen grayscott --why "A high-resolution version too" --from Merry
 - Posts for the owner (`members --to owner`, [owner] in the subject) gather on the "For you" shelf above the posts (newest five first, a green dot for unread ones; a click opens the post). The "for you" badge at the top opens the shelf and marks them read.
 - In the viewer, on a wide screen, drag a pane's border to resize it (the browser remembers; a double-click on the border restores the usual widths, and ←/→ on a focused border works too). On a phone the panes follow a sideways drag; dragging far enough, or flicking, goes to the next of Members, Posts, Plan and Runs (the target's name shows at the edge and turns amber once letting go would go there; a short drag springs back). Pressable things (task links, post numbers, names) lift slightly under the pointer.
 - The automatic notices ORRERY sends the coordinator in a child's name (a notice not confirmed delivered, text left in an input box, a stalled turn, a prompt waiting for a person), and the task mail the dashboard sends a child it starts, do not count as mail outside the board (`posts --id` labels them, such as `[ORRERY notice]`).
-- `posts` narrows with `--since`, `--from`, `--grep`, `--oldest-first` and `--json`. Posts older than the newest 200 per pair that the dashboard returns cannot be shown.
+- `posts` narrows with `--since`, `--from`, `--grep`, `--oldest-first` and `--json`. The dashboard returns only the newest 200 messages per pair, but posts the board has seen once are kept in `posts.json` and can be shown (those pushed out before it saw them cannot).
 
 ## Plan changes and history
 

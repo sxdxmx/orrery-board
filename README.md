@@ -33,7 +33,7 @@ ORRERY（<https://github.com/gyroid-eth/orrery>）と ORRERY Telemetry（<https:
 
 ## 使い方
 
-初めてなら，`examples/grayscott/` のチュートリアル（Gray–Scott 反応拡散のデモ）から試せます．
+初めてなら，`examples/grayscott/` のチュートリアル（Gray–Scott 反応拡散のデモ）から試せます．ORRERY で進めているプロジェクトを途中から掲示板に移す（合わなければ戻す）手順は，[docs/move-to-board.md](docs/move-to-board.md) にあります．
 
 ```sh
 orrery-board init grayscott --dir ~/gray-scott --goal "Gray–Scott 反応拡散を実装し，模様の地図・理論との照合・動画まで仕上げる" --coordinator MerryCopernicus
@@ -75,7 +75,7 @@ orrery-board reopen grayscott --why "高解像度版も作る" --from MerryCoper
 - オーナー宛ての投稿（`members --to owner`，件名に [owner]）は，投稿の欄の上の「For you」の棚にまとめて出ます（新しい順に 5 件，未読に緑の点，押すとその投稿の全文へ）．上の「for you」の印を押すと棚が開いて既読になります．
 - ビュワーの操作：広い画面では欄の境目をドラッグして幅を変えられます（ブラウザが覚え，境目をダブルクリックすると元の幅．境目を選んで ←/→ でも変わります）．スマホでは欄が左右のドラッグに付いてきて，十分動かすか払うと Members・Posts・Plan・Runs の隣のタブへ移ります（行き先の名前が端に出て，離せば移る所で琥珀色になります．少しだけなら元に戻ります）．押せるもの（作業へのリンク，投稿の番号，名前など）は，ポインタを乗せると少し浮きます．
 - ORRERY 本体が子の名前で窓口役に送る自動の知らせ（通知が届いたか確かめられない，入力欄に残っている，ターンが止まった，画面で人の操作を待っている）と，子を作ったときにダッシュボードが送る依頼のメールは，「掲示板の外のメール」に数えません（`posts --id` では `[ORRERY notice]` などと出ます）．
-- `posts` は `--since`，`--from`，`--grep`，`--oldest-first`，`--json` で絞れます．ダッシュボードが組ごとに返す新しい 200 件より古い投稿は出せません．
+- `posts` は `--since`，`--from`，`--grep`，`--oldest-first`，`--json` で絞れます．ダッシュボードは組ごとに新しい 200 件までしか返しませんが，掲示板が一度見た投稿は `posts.json` にたまっているので出せます（ためる前にあふれた分は出せません）．
 
 ## 計画の変更と履歴
 
