@@ -181,6 +181,7 @@ orrery-board resume grayscott                         # bring back the members t
 orrery-board brief nlfem LushGoodall                # the text for a new agent's task (--reason says why)
 # create the new agent (/delegate)
 orrery-board handover nlfem LushGoodall RainyPasteur --from GentleVesalius   # move the role, the files, the plan tasks and the runs, and retire the old member
+orrery-board handover nlfem LushGoodall LushLavoisier --role "material and elements" --from GentleVesalius   # to someone already on the roster: roles and files are added together (--role sets the role)
 ```
 
 - The brief includes the old member's record, the plan, and the bodies of the posts its record names as `#<number>` (up to five), since the new agent's inbox does not hold them.

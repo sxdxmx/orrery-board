@@ -181,6 +181,7 @@ orrery-board resume grayscott                         # 動いていないメン
 orrery-board brief nlfem LushGoodall                # 新しい agent の task にする文面（--reason で理由を書ける）
 # 新しい agent を作る（/delegate）
 orrery-board handover nlfem LushGoodall RainyPasteur --from GentleVesalius   # 役割・担当ファイル・計画の作業・走っている計算を移し，前の人を退役にする
+orrery-board handover nlfem LushGoodall LushLavoisier --role "材料と要素" --from GentleVesalius   # もう名簿にいる人へ：役割と担当ファイルは足し合わせ（--role で役割を決められる）
 ```
 
 - 引き継ぎ文には，前の人の記録，計画，記録が `#<番号>` で指している投稿の本文（最大 5 件）が入ります．新しい agent の受信箱には前の投稿がないためです．

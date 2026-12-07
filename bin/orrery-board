@@ -393,6 +393,9 @@ def sync_status(directory, plan, agents):
                 continue
             if implied == "todo" and record.get("status") in ("standby", "waiting") and waits_on_others(plan, agent):
                 continue
+            if implied in ("todo", "waiting") and record.get("status") == "working" and any(
+                    (task.get("status") or "todo") in ("working", "review") for task in helping(plan, agent)):
+                continue  # at work on a task it helps with: a task of its own that has not started does not stop that
             changed[agent] = (record.get("status"), implied)
             record.update(status=implied, updated_at=now())
         if changed:
@@ -2436,13 +2439,29 @@ def cmd_handover(args):
     if not may_change_plan(board, actor):
         refuse_plan_change(board)
     text, member = brief_text(args.name, old, args.reason)
-    role = member.get("role") or "member"
+    taken_role, note = member.get("role") or "member", ""
     with locked(directory):
         roster = read_json(directory / "members.json", {"members": {}})
         before = roster["members"][old]
         after = roster["members"].get(new) or {"added_at": now()}
-        after.update(role=role, owns=list(before.get("owns") or []), status="todo", desired="active", handed_from=old,
-                     task=args.task or "%s の引き継ぎ：%s" % (old, before.get("task") or "-"), updated_at=now())
+        taking = "%s の引き継ぎ：%s" % (old, before.get("task") or "-")
+        if after.get("desired", "left") != "left":  # already at work on the board: it keeps its role, files and work
+            own_role = after.get("role") or ""
+            role = args.role or (own_role if taken_role in ("member", own_role) else taken_role if own_role in ("", "member")
+                                 else "%s + %s" % (own_role, taken_role))
+            note = (" (role %s replaced %s)" % (role, own_role) if args.role and own_role and args.role != own_role else
+                    " (kept its own role, files and status, and added %s's)" % old)
+            after.update(role=role, owns=list(dict.fromkeys(list(after.get("owns") or []) + list(before.get("owns") or []))),
+                         desired="active", handed_from=old, updated_at=now(),
+                         task=args.task or ("%s；%s" % (after["task"], taking) if after.get("task") else taking))
+            excepted = list(dict.fromkeys(list(after.get("not_owns") or []) + list(before.get("not_owns") or [])))
+        else:
+            role = args.role or taken_role
+            after.update(role=role, owns=list(before.get("owns") or []), status="todo", desired="active", handed_from=old,
+                         task=args.task or taking, updated_at=now())
+            excepted = list(before.get("not_owns") or [])
+        if excepted:
+            after["not_owns"] = excepted
         runs = hand_runs(before, after, old)
         roster["members"][new] = after
         before.update(desired="left", last_task=before.get("task", ""), task="%s に引き継ぎ" % new, handed_to=new,
@@ -2474,9 +2493,9 @@ def cmd_handover(args):
     kept = save_brief(directory, new, text) if read_brief(directory, new) is None else None
     if not args.no_annotate:
         annotate(new, role, args.name)
-    print("%s took over %s on board %s: role %s, files %s%s%s" % (
+    print("%s took over %s on board %s: role %s, files %s%s%s%s" % (
         new, old, args.name, role, ", ".join(after["owns"]) or "-", "; plan tasks %s" % ", ".join(moved) if moved else "",
-        "; runs %s (orrery-board runs %s)" % (", ".join(name or "(unnamed)" for name in runs), args.name) if runs else ""))
+        "; runs %s (orrery-board runs %s)" % (", ".join(name or "(unnamed)" for name in runs), args.name) if runs else "", note))
     print("%s is now left; %s" % (old, "the brief is kept in %s" % kept if kept else "%s already had a brief" % new))
 
 
@@ -3909,6 +3928,7 @@ def main(argv=None):
     p.add_argument("old")
     p.add_argument("new")
     p.add_argument("--task", help="the new member's task in one line (default: taking over the old one's)")
+    p.add_argument("--role", help="the new member's role (default: the old one's, added to its own when it is already a member)")
     p.add_argument("--reason", help="why the work moved, for the kept brief")
     p.add_argument("--from", dest="sender", help="who runs it: the coordinator, or 'owner' (default: $AGENT_NAME)")
     p.add_argument("--no-annotate", action="store_true")

@@ -1729,3 +1729,36 @@ def test_version_posts_beyond_the_limit_and_a_refused_ps(env, tmp_path):
         assert "run_ended" not in codes and "run_just_ended" not in codes
     finally:
         solve.kill()
+
+
+def test_helpers_stay_at_work_and_a_handover_adds_to_a_member_already_on_the_board(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+    saved = lambda: json.loads((folder / "members.json").read_text())["members"]
+    codes = lambda agent: [flag["code"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+                           if row["agent"] == agent for flag in row["flags"]]
+    board(env, "add", "demo", "AceAlpha", "--role", "slides", "--owns", "decks/ch01", "--task", "第1章を直す", "--no-annotate")
+    board(env, "add", "demo", "BoldBeta", "--role", "review", "--owns", "notes/review", "--task", "見直し", "--no-annotate")
+    # A helper at work on another's task keeps working when a task of its own, waiting for that one, is added.
+    board(env, "plan", "demo", "task", "t1", "--title", "draft ch01", "--owner", "AceAlpha", "--status", "working", *chief)
+    board(env, "plan", "demo", "task", "t1", "--helpers", "BoldBeta", "--from", "AceAlpha")
+    board(env, "set", "demo", "BoldBeta", "--status", "working")
+    result = board(env, "plan", "demo", "task", "t2", "--title", "check ch01", "--owner", "BoldBeta", "--after", "t1", *chief)
+    assert "BoldBeta status working" not in result.stderr and saved()["BoldBeta"]["status"] == "working"
+    assert "status_mismatch" not in codes("BoldBeta")
+    result = board(env, "plan", "demo", "task", "t1", "--status", "todo", *chief)  # the task it helps with stops
+    assert "roster: BoldBeta status working -> todo" in result.stderr  # then its own tasks say what it does
+    # Handed to a member already on the board: its role and files are added to, not written over.
+    result = board(env, "handover", "demo", "AceAlpha", "BoldBeta", "--no-annotate", *chief)
+    assert "kept its own role, files and status, and added AceAlpha's" in result.stdout
+    bold = saved()["BoldBeta"]
+    assert bold["role"] == "review + slides" and bold["owns"] == ["notes/review", "decks/ch01"]
+    assert bold["task"] == "見直し；AceAlpha の引き継ぎ：第1章を直す"
+    board(env, "add", "demo", "CalmGamma", "--role", "review + slides", "--owns", "notes/index", "--no-annotate")
+    board(env, "handover", "demo", "BoldBeta", "CalmGamma", "--no-annotate", *chief)
+    calm = saved()["CalmGamma"]
+    assert calm["role"] == "review + slides" and calm["owns"] == ["notes/index", "notes/review", "decks/ch01"]
+    result = board(env, "handover", "demo", "CalmGamma", "NewNova", "--role", "lead", "--no-annotate", *chief)
+    assert saved()["NewNova"]["role"] == "lead" and saved()["NewNova"]["owns"] == ["notes/index", "notes/review", "decks/ch01"]
+    assert "kept its own" not in result.stdout
