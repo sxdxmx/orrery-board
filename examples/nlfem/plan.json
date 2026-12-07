@@ -1,0 +1,15 @@
+{
+  "goal": "NumPy と SciPy だけで、仮想の応力ひずみ曲線を入力にする CPU 版の非線形 FEM（2D J2 弾塑性）を作る",
+  "threads": [
+    {"id": "r1", "title": "第1ラウンド：部品", "goal": "仕様、材料、要素とメッシュ"},
+    {"id": "r2", "title": "第2ラウンド：solver と例題", "goal": "Newton の solver、例題、図、README"}
+  ],
+  "tasks": [
+    {"id": "spec", "title": "docs/SPEC.md：モジュールごとの関数の名前・引数・戻り値と担当ファイル", "owner": "COORDINATOR", "thread": "r1"},
+    {"id": "material", "title": "fem/material.py（曲線の読み込み・J2 弾塑性・整合接線）、inputs/ の曲線 2 つと試験", "owner": "WorkerA", "thread": "r1", "after": ["spec"]},
+    {"id": "element-mesh", "title": "fem/element.py（Q4・B 行列・2×2 Gauss）、fem/mesh.py（矩形・穴あき板 1/4）と試験", "owner": "WorkerB", "thread": "r1", "after": ["spec"]},
+    {"id": "solver", "title": "fem/solver.py（組み立て・変位制御・Newton-Raphson・残差の履歴）と試験", "owner": "WorkerA", "thread": "r2", "after": ["material", "element-mesh"]},
+    {"id": "examples", "title": "例題（1 要素の一軸引張、穴あき板）、out/ の図、README", "owner": "WorkerB", "thread": "r2", "after": ["solver"]},
+    {"id": "check", "title": "pytest で確かめ、commit し、オーナーへ報告", "owner": "COORDINATOR", "thread": "r2", "after": ["solver", "examples"]}
+  ]
+}
