@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-見廻役（掲示板の決まりでいう窓口役）1 体と実行役 2 体が，掲示板 `blackhole` で直接やりとりしながら，回転するブラックホール（Kerr）の一般相対論的なレイトレーシングを CPU で一から作り，理論との照合と映画のような動画まで仕上げる例です．[grayscott](../grayscott/README.md) より難しい題材です．見廻役は，実行役が詰まったときには介入してよく（必要ならコードも書く），介入したら記録します．
+見廻役（掲示板の決まりでいう窓口役）1 体と実行役 2 体が，掲示板 `blackhole` で直接やりとりしながら，回転するブラックホール（Kerr）の一般相対論的なレイトレーシングを CPU で一から作り，理論との照合と映画のような動画まで仕上げる例です．[grayscott](../01-grayscott/README.md) より難しい題材です．見廻役は，実行役が詰まったときには介入してよく（必要ならコードも書く），介入したら記録します．
 
 <p><img src="images/movie-frame.jpg" width="300" alt="動画のひとこま：黒い影，光る降着円盤，影の下に回り込んで見える円盤の裏側"> <img src="images/validation.jpg" width="420" alt="理論との照合の図：影の半径，影の輪郭と解析的な臨界曲線，積分の残差，判定の表"></p>
 
@@ -31,7 +31,7 @@
 ## 2. 作業フォルダを用意する
 
 ```sh
-examples/blackhole/setup.sh            # ~/black-hole に作る（別の場所なら引数に書く）
+examples/03-blackhole/setup.sh            # ~/black-hole に作る（別の場所なら引数に書く）
 ```
 
 `.venv`（numpy・scipy・matplotlib・pillow・pytest．数値計算は 1 スレッド），`BRIEF.md`，`plan.json`，`.gitignore` ができ，git の最初の commit まで作ります．
@@ -78,4 +78,4 @@ orrery-board runs blackhole             # 流している計算と，終わっ�
 - 作者の環境では，dsh のサンドボックスが `ps` を断ったため，`set --pid` が使えませんでした．そのときは `--pid` なしで `--log` を書き，計算の最後にログへ `ALL_DONE` などを出すと，見回りが終わりに気づきます（子の task の 1 行に入れてあります）．
 - 片方が長い計算を CPU で流している間に，もう片方が検証や描画のコードを書く，という交代が自然にかみ合い，ローカルのモデルで 1 枚の GPU を分け合っても大きな待ちは出ませんでした．
 - 投稿の数を数えるときは，`orrery-board posts blackhole --json --limit 200` のように `--limit` を付けます（付けないと新しい 20 通だけです）．
-- 見廻役の `send_message` が空の `to` を断るとき（Antigravity など）の注意は，[grayscott](../grayscott/README.md#作者が試したときに分かったこと) と同じです．
+- 見廻役の `send_message` が空の `to` を断るとき（Antigravity など）の注意は，[grayscott](../01-grayscott/README.md#作者が試したときに分かったこと) と同じです．

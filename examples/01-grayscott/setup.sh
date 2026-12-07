@@ -1,10 +1,10 @@
 #!/bin/bash
-# Prepare a work folder for the Kerr black hole demo: a Python environment whose numeric libraries use one thread each,
+# Prepare a work folder for the Gray–Scott demo: a Python environment whose numeric libraries use one thread each,
 # the brief and the plan skeleton, and a first git commit.
-# Usage: examples/blackhole/setup.sh [folder]   (default: ~/black-hole; the folder must not exist yet)
+# Usage: examples/01-grayscott/setup.sh [folder]   (default: ~/gray-scott; the folder must not exist yet)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DIR="${1:-$HOME/black-hole}"
+DIR="${1:-$HOME/gray-scott}"
 DIR="${DIR%/}"
 if [ -e "$DIR" ]; then
     echo "$DIR already exists: pick a new folder" >&2
@@ -16,7 +16,7 @@ mkdir -p "$DIR"
 DIR="$(cd "$DIR" && pwd)"
 python3 -m venv "$DIR/.venv"
 "$DIR/.venv/bin/python" -m pip install --quiet --upgrade pip
-"$DIR/.venv/bin/python" -m pip install --quiet numpy scipy matplotlib pillow pytest
+"$DIR/.venv/bin/python" -m pip install --quiet numpy matplotlib pillow pytest
 SITE="$("$DIR/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 cat > "$SITE/sitecustomize.py" <<'PY'
 """Keep numeric libraries to one thread each: the demo's CPU budget is two processes."""
@@ -25,14 +25,14 @@ for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECL
     os.environ.setdefault(name, "1")
 PY
 
-# The brief names ~/black-hole; another folder takes its place there.
+# The brief names ~/gray-scott; another folder takes its place there.
 SHOWN="$DIR"
 case "$DIR" in "$HOME"/*) SHOWN="~${DIR#"$HOME"}" ;; esac
-sed "s#~/black-hole#$SHOWN#g" "$HERE/BRIEF.md" > "$DIR/BRIEF.md"
+sed "s#~/gray-scott#$SHOWN#g" "$HERE/BRIEF.md" > "$DIR/BRIEF.md"
 cp "$HERE/plan.json" "$DIR/plan.json"
 printf '.venv/\n__pycache__/\n.pytest_cache/\nout/\n' > "$DIR/.gitignore"
 if git -C "$DIR" init -q && git -C "$DIR" add BRIEF.md plan.json .gitignore \
-        && git -C "$DIR" commit -q -m "Brief and plan skeleton for the Kerr black hole board demo"; then
+        && git -C "$DIR" commit -q -m "Brief and plan skeleton for the Gray–Scott board demo"; then
     :
 else
     echo "note: no first git commit (set git's user.name and user.email); the folder is ready all the same" >&2

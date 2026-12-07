@@ -35,7 +35,7 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 
 ## Usage
 
-New to it? Start with the tutorial in `examples/grayscott/` (a Gray–Scott reaction–diffusion demo). There are also `examples/blackhole/` (Kerr black hole ray tracing and a movie, where the coordinator steps in only when the workers are stuck, and records it) and `examples/nlfem/` (a nonlinear FEM, where the coordinator writes no code, the owner adds rounds one by one, and the workers are handed over to new ones part-way). To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
+Worked examples are in [examples/](examples/README.en.md), numbered from the easiest (01 Gray–Scott reaction–diffusion, 02 nonlinear FEM, 03 Kerr black hole). New to it? Start with the tutorial in `examples/01-grayscott/`. To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
 
 ### Starting a board and adding members
 

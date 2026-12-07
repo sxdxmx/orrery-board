@@ -27,7 +27,7 @@
 ## 2. 作業フォルダを用意する
 
 ```sh
-examples/grayscott/setup.sh            # ~/gray-scott に作る（別の場所なら引数に書く）
+examples/01-grayscott/setup.sh            # ~/gray-scott に作る（別の場所なら引数に書く）
 ```
 
 `.venv`（numpy・matplotlib・pillow・pytest．数値計算は 1 スレッド），`BRIEF.md`，`plan.json`，`.gitignore` ができ，git の最初の commit まで作ります．

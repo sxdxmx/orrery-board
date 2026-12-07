@@ -27,7 +27,7 @@ When the author tried it, the coordinator was Antigravity (Gemini) and the worke
 ## 2. Prepare the work folder
 
 ```sh
-examples/grayscott/setup.sh            # makes ~/gray-scott (give another folder as the argument)
+examples/01-grayscott/setup.sh            # makes ~/gray-scott (give another folder as the argument)
 ```
 
 It makes `.venv` (numpy, matplotlib, pillow and pytest, numeric libraries on one thread), `BRIEF.md`, `plan.json` and `.gitignore`, and a first git commit.

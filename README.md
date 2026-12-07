@@ -35,7 +35,7 @@ Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借り
 
 ## 使い方
 
-初めてなら，`examples/grayscott/` のチュートリアル（Gray–Scott 反応拡散のデモ）から試せます．ほかに，`examples/blackhole/`（Kerr ブラックホールのレイトレーシングと動画．窓口役は実行役が詰まったときだけ介入し，介入を記録する）と `examples/nlfem/`（非線形 FEM．窓口役はコードを書かず，オーナーがラウンドを足していき，途中で実行役を入れ替える）もあります．ORRERY で進めているプロジェクトを途中から掲示板に移す（合わなければ戻す）手順は，[docs/move-to-board.md](docs/move-to-board.md) にあります．
+使い方の例は [examples/](examples/) に，易しい順に番号を付けて置いてあります（01 Gray–Scott 反応拡散，02 非線形 FEM，03 Kerr ブラックホール）．初めてなら `examples/01-grayscott/` のチュートリアルから試せます．ORRERY で進めているプロジェクトを途中から掲示板に移す（合わなければ戻す）手順は，[docs/move-to-board.md](docs/move-to-board.md) にあります．
 
 ### 掲示板を始める・メンバーを足す
 

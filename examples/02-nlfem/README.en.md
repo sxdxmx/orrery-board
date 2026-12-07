@@ -33,7 +33,7 @@ When the author tried it, the coordinator was Claude (Sonnet) and the workers we
 ## 2. Prepare the work folder
 
 ```sh
-examples/nlfem/setup.sh                # makes ~/nlfem (give another folder as the argument)
+examples/02-nlfem/setup.sh                # makes ~/nlfem (give another folder as the argument)
 ```
 
 It makes `.venv` (numpy, scipy, matplotlib and pytest, numeric libraries on one thread), `BRIEF.md`, `plan.json` and `.gitignore`, and a first git commit.
@@ -70,7 +70,7 @@ The coordinator's messages to the owner (at the start, for a big decision, at th
 When round 2's [done] arrives, put the request for round 3 in the work folder and hand it to the coordinator:
 
 ```sh
-cp examples/nlfem/ROUND3.md ~/nlfem/
+cp examples/02-nlfem/ROUND3.md ~/nlfem/
 ```
 
 ```

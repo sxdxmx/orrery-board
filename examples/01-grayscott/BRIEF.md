@@ -1,4 +1,4 @@
-<!-- orrery-board の例です。「子を作る」の <provider>・<model>・<harness> を自分の環境に合わせてから、案内役に渡してください（examples/grayscott/README.md）。 -->
+<!-- orrery-board の例です。「子を作る」の <provider>・<model>・<harness> を自分の環境に合わせてから、案内役に渡してください（examples/01-grayscott/README.md）。 -->
 # 反応拡散（Gray–Scott）デモ：案内役への依頼
 
 ## 目的

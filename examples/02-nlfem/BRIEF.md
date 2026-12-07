@@ -1,4 +1,4 @@
-<!-- orrery-board の例です。「子を作る」の <provider>・<model>・<harness> を自分の環境に合わせてから、窓口役に渡してください（examples/nlfem/README.md）。 -->
+<!-- orrery-board の例です。「子を作る」の <provider>・<model>・<harness> を自分の環境に合わせてから、窓口役に渡してください（examples/02-nlfem/README.md）。 -->
 # 非線形 FEM デモ：窓口役への依頼
 
 ## 目的

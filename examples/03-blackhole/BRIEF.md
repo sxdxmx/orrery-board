@@ -1,4 +1,4 @@
-<!-- orrery-board の例です。「子を作る」の <provider>・<model>・<harness> を自分の環境に合わせてから、見廻役に渡してください（examples/blackhole/README.md）。 -->
+<!-- orrery-board の例です。「子を作る」の <provider>・<model>・<harness> を自分の環境に合わせてから、見廻役に渡してください（examples/03-blackhole/README.md）。 -->
 # ブラックホール（Kerr）デモ：見廻役への依頼
 
 ## 目的

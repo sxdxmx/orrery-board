@@ -33,7 +33,7 @@
 ## 2. 作業フォルダを用意する
 
 ```sh
-examples/nlfem/setup.sh                # ~/nlfem に作る（別の場所なら引数に書く）
+examples/02-nlfem/setup.sh                # ~/nlfem に作る（別の場所なら引数に書く）
 ```
 
 `.venv`（numpy・scipy・matplotlib・pytest．数値計算は 1 スレッド），`BRIEF.md`，`plan.json`，`.gitignore` ができ，git の最初の commit まで作ります．
@@ -70,7 +70,7 @@ orrery-board plan nlfem history         # 計画の変わり方（ラウンド�
 第 2 ラウンドの [done] が届いたら，第 3 ラウンドの依頼を作業フォルダに置いて，窓口役に渡します．
 
 ```sh
-cp examples/nlfem/ROUND3.md ~/nlfem/
+cp examples/02-nlfem/ROUND3.md ~/nlfem/
 ```
 
 ```

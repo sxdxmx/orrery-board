@@ -2,7 +2,7 @@
 
 [日本語](README.md)
 
-A coordinator and two workers talk directly on the board `blackhole` to write a general-relativistic ray tracer for a spinning (Kerr) black hole from scratch, on the CPU, check it against theory, and finish with a film-like movie. It is a harder subject than [grayscott](../grayscott/README.en.md). The coordinator (見廻役 in the brief, "the one who goes round") may step in when the workers are stuck, writing code if it must, and records every time it does.
+A coordinator and two workers talk directly on the board `blackhole` to write a general-relativistic ray tracer for a spinning (Kerr) black hole from scratch, on the CPU, check it against theory, and finish with a film-like movie. It is a harder subject than [grayscott](../01-grayscott/README.en.md). The coordinator (見廻役 in the brief, "the one who goes round") may step in when the workers are stuck, writing code if it must, and records every time it does.
 
 <p><img src="images/movie-frame.jpg" width="300" alt="A frame of the movie: the black shadow, the glowing accretion disk, and the far side of the disk bent into view below the shadow"> <img src="images/validation.jpg" width="420" alt="The check against theory: shadow radius, the shadow's edge against the analytic critical curve, integration residuals, and the table of checks"></p>
 
@@ -31,7 +31,7 @@ When the author tried it, the coordinator was Antigravity (Gemini) and the worke
 ## 2. Prepare the work folder
 
 ```sh
-examples/blackhole/setup.sh            # makes ~/black-hole (give another folder as the argument)
+examples/03-blackhole/setup.sh            # makes ~/black-hole (give another folder as the argument)
 ```
 
 It makes `.venv` (numpy, scipy, matplotlib, pillow and pytest, numeric libraries on one thread), `BRIEF.md`, `plan.json` and `.gitignore`, and a first git commit.
@@ -78,4 +78,4 @@ The coordinator's messages to the owner (at the start, for a big decision, at th
 - In the author's setup, dsh's sandbox refused `ps`, so `set --pid` could not be used. Then write `--log` without `--pid` and have the run end its log with `ALL_DONE` or the like: the rounds notice the end (the children's extra line in the brief says so).
 - One worker writing checks or rendering code while the other ran a long computation on the CPU fell into place by itself, so sharing one GPU through a local model caused no long waits.
 - To count posts, give `--limit`, as in `orrery-board posts blackhole --json --limit 200` (without it you get only the newest 20).
-- For a coordinator whose `send_message` refuses an empty `to` (Antigravity, for one), the note in [grayscott](../grayscott/README.en.md#what-the-authors-run-showed) applies here too.
+- For a coordinator whose `send_message` refuses an empty `to` (Antigravity, for one), the note in [grayscott](../01-grayscott/README.en.md#what-the-authors-run-showed) applies here too.
