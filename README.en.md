@@ -208,6 +208,7 @@ A read-only page. It refreshes every 10 seconds, and pauses while the tab is in 
 - A board's page shows its goal, its plan (tasks by thread, with progress), files owned by more than one member, its members (live state, warnings, context use, role and task, files, model, first brief) and its posts (newest first). Retired members fold away at the bottom.
 - Each post shows whom it woke (to), its copies (bcc, dashed) and read marks (✓, only when it was marked read in Mail). Members that a member's post did not reach show in red (a forgotten bcc).
 - Tasks waiting for the owner's call (`--needs owner`) put an amber "need you" at the top and a list at the head of the plan.
+- The plan lists the threads with tasks still open first, open, with their done tasks folded under "N done"; threads whose tasks are all done fold together under "Finished" at the end. What you open or fold by hand stays, per board, in that browser.
 - Posts for the owner (`members --to owner`, [owner] in the subject) gather on the "For you" shelf above the posts (newest five first, a green dot for unread ones; a click opens the post). The "for you" badge at the top opens the shelf and marks them read.
 - The owner's decisions (`decide`) and mail between members outside the board ("outside the board") show too.
 - It shows no token counts or costs, since Codex and Antigravity cannot be counted; see `orrery-board usage`.

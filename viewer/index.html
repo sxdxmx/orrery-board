@@ -337,10 +337,20 @@ details.decisions { margin: 0 0 10px; }
 /* ── plan ── */
 .plan-meta { padding: 2px 6px 10px; font-size: 11.5px; line-height: 1.5; color: var(--ink-dim); }
 .thread { margin-bottom: 10px; padding: 12px 12px 6px; border: 1px solid var(--hair-2); border-radius: 10px; background: var(--card-bg); }
+details.thread:not([open]) { padding-bottom: 10px; }
+details.thread > summary { display: block; padding: 0; border-radius: 0; color: var(--ink); font-size: inherit; }
+details.thread > summary:hover { background: none; }
+details.thread > summary:hover h3 { color: var(--amber); }
 .thread-head { display: flex; align-items: baseline; gap: 8px; }
+.thread-head .i { flex: none; align-self: flex-start; margin-top: 4px; color: var(--ink-dim); }
+details.done-group { border-top: 1px solid var(--hair-2); }
+details.done-group > summary { padding: 6px 2px; }
+details.done-group > .tasks { margin-top: 0; }
+details.finished { margin: 2px 0 10px; }
+details.finished > summary { padding: 6px 4px; font-size: 12.5px; }
 .thread-head h3 { flex: 1; min-width: 0; margin: 0; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
 .frac { font: 500 12px var(--mono); color: var(--ink-dim); font-variant-numeric: tabular-nums; }
-.thread > .meter { width: 100%; height: 3px; margin: 8px 0 2px; }
+.thread-sum > .meter { display: block; width: 100%; height: 3px; margin: 8px 0 2px; }
 .thread-goal { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--ink-dim); }
 .tasks { margin: 8px 0 0; padding: 0; list-style: none; }
 .task { display: grid; grid-template-columns: 13px minmax(0, 1fr); column-gap: 8px; padding: 6px 0; border-top: 1px solid var(--hair-2); }
@@ -622,7 +632,7 @@ const T = {
   copies: "copies", read: "read", missing: "Members this post did not reach",
   unconfirmed: "Members not checked (post too old for the dashboard's list; check Mail)", more: "Show all", less: "Collapse",
   paused: "paused", left: "left", gone: "Members who left", brief: "First brief", details: "Details", owns: "Owns",
-  joined: "Joined", contextTitle: "Context {pct}% of {of}", local: "local", noThread: "No thread",
+  joined: "Joined", contextTitle: "Context {pct}% of {of}", local: "local", noThread: "No thread", doneGroup: "{n} done", droppedGroup: "{n} dropped", finishedThreads: "Finished",
   overlap: "Files owned twice", planEmpty: "No plan yet", doneTasks: "tasks done",
   s_todo: "todo", s_working: "working", s_review: "review", s_waiting: "waiting", s_blocked: "blocked", s_done: "done",
   s_dropped: "dropped", s_standby: "standby", revised: "Last revised", history: "History", why: "why",
@@ -995,19 +1005,31 @@ function renderPlan(data) {
   const open = (tasks) => tasks.filter((t) => t.status !== "dropped");
   const live = plan ? open(plan.tasks) : [], done = live.filter((t) => t.status === "done").length;
   $("planTag").textContent = plan && plan.version ? `v${Number(plan.version)}` + (live.length ? ` · ${done}/${live.length}` : "") : "";
-  const card = (title, goal, tasks) => {
-    const left = open(tasks), finished = left.filter((t) => t.status === "done").length;
-    return `<section class="thread"><div class="thread-head"><h3>${esc(title)}</h3><span class="frac">${finished}/${left.length}</span></div>
-      <span class="meter"><i style="width: ${left.length ? Math.round(finished / left.length * 100) : 0}%"></i></span>${goal ? `<p class="thread-goal">${esc(goal)}</p>` : ""}
-      <ul class="tasks">${tasks.map((task) => taskRow(task, state)).join("")}</ul></section>`;
+  const folds = planFolds(), pending = (t) => !["done", "dropped"].includes(t.status || "todo");
+  const fold = (key, byDefault) => {
+    const shown = key in folds ? folds[key] === 1 : byDefault;
+    return ` data-fold="${esc(key)}" data-open="${shown ? 1 : 0}"${shown ? " open" : ""}`;
   };
-  const cards = [], state = new Map(plan ? plan.tasks.map((task) => [task.id, task.status || "todo"]) : []);
+  const card = (id, title, goal, tasks) => {
+    const left = open(tasks), finished = left.filter((t) => t.status === "done").length;
+    const rows = (list) => list.map((task) => taskRow(task, state)).join("");
+    const ahead = tasks.filter(pending), behind = tasks.filter((t) => !pending(t)), over = tasks.length && !ahead.length;
+    const dropped = behind.filter((t) => t.status === "dropped").length;
+    const label = T.doneGroup.replace("{n}", behind.length - dropped) + (dropped ? " · " + T.droppedGroup.replace("{n}", dropped) : "");
+    const body = over ? `<ul class="tasks">${rows(tasks)}</ul>` : (ahead.length ? `<ul class="tasks">${rows(ahead)}</ul>` : "")
+      + (behind.length ? `<details class="done-group"${fold("d:" + id, false)}><summary>${icon("chevron")}<span>${esc(label)}</span></summary><ul class="tasks">${rows(behind)}</ul></details>` : "");
+    return `<details class="thread"${fold("t:" + id, !over)}><summary class="thread-sum"><div class="thread-head">${icon("chevron")}<h3>${esc(title)}</h3><span class="frac">${finished}/${left.length}</span></div>
+      <span class="meter"><i style="width: ${left.length ? Math.round(finished / left.length * 100) : 0}%"></i></span></summary>${goal ? `<p class="thread-goal">${esc(goal)}</p>` : ""}${body}</details>`;
+  };
+  const going = [], ended = [], state = new Map(plan ? plan.tasks.map((task) => [task.id, task.status || "todo"]) : []);
   if (plan) {
     const ids = new Set(plan.threads.map((t) => t.id));
-    plan.threads.forEach((th) => cards.push(card(th.title || th.id, th.goal, plan.tasks.filter((t) => t.thread === th.id))));
+    const groups = plan.threads.map((th) => [th.id, th.title || th.id, th.goal, plan.tasks.filter((t) => t.thread === th.id)]);
     const loose = plan.tasks.filter((t) => !ids.has(t.thread));
-    if (loose.length) cards.push(card(T.noThread, "", loose));
+    if (loose.length) groups.push(["-", T.noThread, "", loose]);
+    groups.forEach(([id, title, goal, tasks]) => (tasks.length && !tasks.some(pending) ? ended : going).push(card(id, title, goal, tasks)));
   }
+  const cards = going.join("") + (ended.length ? `<details class="finished"${fold("finished", false)}><summary>${icon("chevron")}<span>${esc(T.finishedThreads)}</span><span class="tag">${ended.length}</span></summary>${ended.join("")}</details>` : "");
   const asked = plan ? plan.tasks.filter((task) => task.needs && !["done", "dropped"].includes(task.status || "todo")) : [];
   const forOwner = asked.filter((task) => task.needs === "owner").length;
   $("needYou").hidden = !forOwner;
@@ -1018,9 +1040,27 @@ function renderPlan(data) {
   const log = history.map((e) => `<li class="${e.bumped || e.joined ? "" : "minor"}">${e.bumped || e.joined ? `<span class="v">v${Number(e.version)}</span>` : ""}<span class="at">${stamp(e.at)}</span>${esc(e.by || "?")} — ${describeEntry(e)}${e.why ? ` <span class="why">(${T.why}: ${esc(e.why)})</span>` : ""}${e.post ? ` <button type="button" class="ref" data-post="${Number(e.post)}">#${Number(e.post)}</button>` : ""}</li>`).join("");
   const decided = (data.decisions || []).map((d) => `<div class="decision">${esc(d.quote).replace(/\n/g, "<br>")}${d.note ? `<span class="dnote">${esc(d.note)}${d.amended_at ? ` · ${esc(T.corrected)} ${stamp(d.amended_at)}` : ""}</span>` : ""}<span class="who">${esc(d.by || "")} · ${esc(d.id || "")} · ${stamp(d.at)}</span></div>`).join("");
   const decisions = decided ? details("decisions", "decisions", `${T.decisions} <span class="tag">${data.decisions.length}</span>`, decided) : "";
-  $("plan").innerHTML = asks + decisions + (cards.length ? revised + cards.join("") : `<div class="empty">${T.planEmpty}</div>`)
+  $("plan").innerHTML = asks + decisions + (cards ? revised + cards : `<div class="empty">${T.planEmpty}</div>`)
     + (log ? details("plan-history", "history", `${T.history} <span class="tag">${history.length}</span>`, `<ul class="log">${log}</ul>`) : "");
   watchDetails($("plan"));
+  watchFolds($("plan"));
+}
+
+// The plan's folds opened or closed by hand, per board (in this browser); the others follow the plan: a thread with
+// open tasks is open, a finished one is folded at the end, and done tasks fold under their thread's open ones.
+function planFolds() {
+  try { return JSON.parse(store.get("plan-fold." + current) || "{}") || {}; } catch (error) { return {}; }
+}
+
+function watchFolds(root) {
+  root.querySelectorAll("details[data-fold]").forEach((d) => d.addEventListener("toggle", () => {
+    const now = d.open ? "1" : "0";
+    if (now === d.dataset.open) return;  // the state it was drawn in, which browsers announce too
+    d.dataset.open = now;
+    const folds = planFolds();
+    folds[d.dataset.fold] = d.open ? 1 : 0;
+    store.set("plan-fold." + current, JSON.stringify(folds));
+  }));
 }
 
 // ── posts ──
@@ -1419,7 +1459,11 @@ document.addEventListener("click", (event) => {
   } else if (data.task) {
     if ($("grid").dataset.view === "runs") showView("plan");
     const row = document.getElementById("task-" + data.task);
-    if (row) { row.scrollIntoView({ block: "center", behavior: "smooth" }); flash(row); }
+    if (row) {
+      for (let fold = row.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+      row.scrollIntoView({ block: "center", behavior: "smooth" });
+      flash(row);
+    }
   } else if (data.board) {
     openMenu(false);
     $("board").focus();
