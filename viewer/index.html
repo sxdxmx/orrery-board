@@ -461,7 +461,7 @@ details.history { margin-top: 4px; }
   .progress { display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; }
   .progress .big { font-size: 22px; }
   .progress .meter { flex: 1; margin: 0; }
-  .grid { display: block; }
+  .grid { display: block; overflow-x: clip; }  /* a pane a swipe carries out must not widen the page (iOS zooms out to fit) */
   .col { display: none; }
   .col + .col { border-left: 0; }
   .grid[data-tab="members"] .col.roster, .grid[data-tab="posts"] .col.posts, .grid[data-tab="plan"] .col.plan,
