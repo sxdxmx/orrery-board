@@ -38,7 +38,7 @@ if (location.hash.length < 2) document.documentElement.classList.add("home");  /
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212, U+FEFF, U+FFFD; }
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; touch-action: manipulation; }  /* no zoom on a double tap; a pinch still zooms */
 body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 13px/1.55 var(--sans);
        -webkit-font-smoothing: antialiased; }
 button, input, select { font: inherit; color: inherit; }
@@ -470,7 +470,7 @@ details.history { margin-top: 4px; }
   .colhead { position: sticky; top: var(--top-h, 48px); z-index: 5; padding: 0 12px; background: var(--sticky-bg);
              -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
   .scroll { padding: 6px 6px 24px; }
-  .search input { width: 100%; }
+  .search input { width: 100%; font-size: 16px; }  /* smaller type makes iOS zoom in when the box takes focus */
   .tabbar { display: flex; }
   .app { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
   .toast { left: 16px; right: 16px; bottom: calc(74px + env(safe-area-inset-bottom)); max-width: none; text-align: center; }
@@ -1300,21 +1300,43 @@ const TABS = ["members", "posts", "plan", "runs"], PANES = { members: ".col.rost
 const stillMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let drag = null;
 const paneOf = (tab) => document.querySelector(PANES[tab]);
+// The page's own width, which a pinch-zoom leaves as it is (innerWidth on iOS shrinks with the zoom).
+const pageWidth = () => document.documentElement.clientWidth || innerWidth;
+// Zoomed in by a pinch: a drag pans the page then, so the panes stay put.
+const zoomed = () => !!window.visualViewport && visualViewport.scale > 1.01;
+// A second finger made it a pinch: the browser's, and the pane, highlight and hint go back where they were.
+function dropDrag() {
+  const held = drag;
+  drag = null;
+  $("swipeHint").style.opacity = 0;
+  if (held && held.axis === "x") {
+    slide(held.pane, 0, 0);
+    pillAt($("grid").dataset.tab, null, 0, false);
+  }
+}
 function slide(pane, x, ms, ease, then) {
   const moving = ms && !stillMotion.matches;
   pane.style.transition = moving ? `transform ${ms}ms ${ease}, opacity ${ms}ms ${ease}` : "none";
   pane.style.transform = x ? `translateX(${x}px)` : "";
-  pane.style.opacity = x ? String(Math.max(.5, 1 - Math.abs(x) / innerWidth * .7)) : "";
+  pane.style.opacity = x ? String(Math.max(.5, 1 - Math.abs(x) / pageWidth() * .7)) : "";
   if (then) setTimeout(then, moving ? ms : 0);
 }
 $("grid").addEventListener("touchstart", (event) => {
+  if (event.touches.length > 1) {
+    dropDrag();
+    return;
+  }
   const touch = event.touches[0];
-  drag = event.touches.length === 1 && matchMedia("(max-width: 819px)").matches && touch.clientX > 24
-    && touch.clientX < innerWidth - 24 && !event.target.closest("pre, code, input, textarea, .menu")
+  drag = matchMedia("(max-width: 819px)").matches && !zoomed() && touch.clientX > 24
+    && touch.clientX < pageWidth() - 24 && !event.target.closest("pre, code, input, textarea, .menu")
     ? { x: touch.clientX, y: touch.clientY, axis: null, pane: paneOf($("grid").dataset.tab), trail: [[Date.now(), touch.clientX]] } : null;
 }, { passive: true });
 $("grid").addEventListener("touchmove", (event) => {
   if (!drag) return;
+  if (event.touches.length > 1 || zoomed()) {
+    dropDrag();
+    return;
+  }
   const touch = event.touches[0], dx = touch.clientX - drag.x, dy = touch.clientY - drag.y;
   if (!drag.axis) {
     if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
@@ -1327,7 +1349,7 @@ $("grid").addEventListener("touchmove", (event) => {
   if (event.cancelable) event.preventDefault();  // the page holds still while the pane follows the finger
   const next = TABS[TABS.indexOf($("grid").dataset.tab) + (dx < 0 ? 1 : -1)];
   slide(drag.pane, next ? dx : dx * .25, 0);
-  pillAt($("grid").dataset.tab, next, Math.min(1, Math.abs(dx) / innerWidth), false);
+  pillAt($("grid").dataset.tab, next, Math.min(1, Math.abs(dx) / pageWidth()), false);
   hint(next, dx);
   drag.trail.push([Date.now(), touch.clientX]);
   if (drag.trail.length > 5) drag.trail.shift();
@@ -1341,8 +1363,8 @@ function hint(next, dx) {
   box.textContent = dx < 0 ? `${T[next]} ›` : `‹ ${T[next]}`;
   box.style.left = dx < 0 ? "" : "14px";
   box.style.right = dx < 0 ? "14px" : "";
-  box.style.opacity = String(Math.min(1, Math.abs(dx) / (innerWidth * .3)));
-  box.classList.toggle("go", Math.abs(dx) > innerWidth * .3);
+  box.style.opacity = String(Math.min(1, Math.abs(dx) / (pageWidth() * .3)));
+  box.classList.toggle("go", Math.abs(dx) > pageWidth() * .3);
 }
 function letGo(event) {
   const held = drag, touch = event.changedTouches && event.changedTouches[0];
@@ -1353,13 +1375,14 @@ function letGo(event) {
   const speed = (touch.clientX - from) / Math.max(1, Date.now() - then);  // px per ms over the last moves
   const next = TABS[TABS.indexOf($("grid").dataset.tab) + (dx < 0 ? 1 : -1)];
   const flick = Math.abs(speed) > .45 && Math.abs(dx) > 30 && Math.sign(speed) === Math.sign(dx);
-  if (!next || !(flick || Math.abs(dx) > innerWidth * .3)) {
+  const width = pageWidth();
+  if (!next || !(flick || Math.abs(dx) > width * .3)) {
     slide(held.pane, 0, 280, "cubic-bezier(.2, .9, .3, 1.2)", () => { held.pane.style.transition = ""; });
     pillAt($("grid").dataset.tab, null, 0, true, "280ms cubic-bezier(.2, .9, .3, 1.2)");
     return;
   }
-  const out = dx < 0 ? -innerWidth : innerWidth;
-  const ms = Math.round(Math.min(220, Math.max(110, (innerWidth - Math.abs(dx)) / Math.max(.6, Math.abs(speed)))));
+  const out = dx < 0 ? -width : width;
+  const ms = Math.round(Math.min(220, Math.max(110, (width - Math.abs(dx)) / Math.max(.6, Math.abs(speed)))));
   // The highlight sets off from where the drag left it at once, and eases into the next tab while the panes change.
   pillAt($("grid").dataset.tab, next, 1, true, `${ms + 260}ms cubic-bezier(.22, .75, .25, 1)`);
   slide(held.pane, out, ms, "cubic-bezier(.3, .4, .6, 1)", () => {
@@ -1403,6 +1426,7 @@ function pillAt(tab, toward = null, share = 0, eased = true, timing = "") {
   pill.style.width = `${width}px`;
 }
 addEventListener("resize", () => pillAt($("grid").dataset.tab, null, 0, false));
+if (window.visualViewport) visualViewport.addEventListener("resize", () => pillAt($("grid").dataset.tab, null, 0, false));
 $("grid").addEventListener("touchcancel", letGo, { passive: true });
 
 // What sticks below the top bar follows its height, which grows a row for the alerts on a phone.
