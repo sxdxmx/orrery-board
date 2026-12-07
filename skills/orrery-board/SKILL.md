@@ -70,6 +70,7 @@ description: ORRERY のプロジェクト掲示板（ORRERY Mail の topic）で
 
 ## 守ること
 
+- 会話が要約された（compaction のあと）と気づいたら、この skill（`orrery-board skill`）と、自分の task の掲示板の行を読み直します。
 - ORRERY Mail のふだんの決まりに従います（連絡は ORRERY Mail だけ、ほかの agent の画面に打ち込まない、ファイルはパスで渡す）。
 - 投稿は project の全員が読めます。秘密やパスワードは書きません。
 - この掲示板は ORRERY 本体の一部ではありません。ORRERY の設定やファイルを変えません。

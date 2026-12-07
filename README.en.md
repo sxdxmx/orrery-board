@@ -101,6 +101,7 @@ orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   
 | Long runs | a run that ended (its `--pid` process is gone, or its log's last line has read DONE, PASS, FAIL or the like, ALL_DONE included, for 5 minutes, or past its `--log-every` interval)<br>a run log not written for 30 minutes (or its `--log-every` interval) |
 | Outside the board | mail between members outside the board (copy it with `adopt`)<br>a bcc-only member woken by mail outside the board |
 | Plan and roster | a task past its ETA<br>a roster status that disagrees with the plan<br>working while all its own tasks are done (help the plan does not show: record it with `--helpers`)<br>files owned by more than one member |
+| Summarized conversation | its conversation was summarized (compacted), read off its Claude Code or dsh record: it may have dropped the board's rules, so a round gives the command that asks it to re-read them (it clears once a round has shown it) |
 | Rounds | rounds missing for two intervals (rounds overdue)<br>none in the two intervals since they were set (rounds never ran) |
 
 - `·` marks a note only: a run that ended a few minutes ago (its member is most likely checking the result) and a run log not made yet.

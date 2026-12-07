@@ -54,6 +54,7 @@ END_WORDS = re.compile(r"(?<![A-Za-z0-9])(DONE|PASS(ED)?|FAIL(ED|URE)?|ERROR|Tra
 JUST_ENDED_MINUTES = 10  # a run whose log was written this recently before its process ended: its member is likely checking it
 NEW_RUN_MINUTES = 5  # a run this new may not have made its log yet
 NOTE_FLAGS = ("run_just_ended", "log_pending")  # flags that only tell: nothing to do yet, so no warning and no round item
+COMPACT_MARKS = {"claude": '"compact_boundary"', "dsh": '"compaction/end"'}  # a summarized conversation, as each record notes it
 DONE_MINUTES = 5  # a [done] post this old with no change to its sender's tasks in the plan around it is worth a reminder
 DONE_BEFORE_MINUTES = 15  # a change this long before the post still counts: marked done first, then reported
 ACTIVE_SECONDS = 30  # a running agent whose record moved this recently is mid-turn, though the dashboard read no state
@@ -1019,7 +1020,8 @@ FLAG_TEXT = {"blocked": "blocked", "not_listed": "not on the dashboard",
              "done_unmarked": "#{id} says [done], but its tasks in the plan have not changed since: {tasks} still open",
              "status_mismatch": "roster says {status}, plan says {plan}",
              "unplanned_work": "roster says {status}, but its plan tasks are done: helping on a task the plan does not "
-                               "show? (that task's owner records it with plan task <ID> --helpers)"}
+                               "show? (that task's owner records it with plan task <ID> --helpers)",
+             "compacted": "its conversation was summarized (compacted) {when}: the board's rules may have dropped out of it"}
 
 
 def log_minutes(record, now_ts):
@@ -1430,6 +1432,10 @@ def member_rows(name, directory, board, members, plan):
     closed = bool(board.get("closed"))  # a closed board is a record: its warnings ask nothing any more
     blocked = mail_blocked() if live is not None and not closed else set()
     history = read_history(directory)
+    round_state = read_rounds(directory)
+    handled = round_state.get("compacted") if isinstance(round_state.get("compacted"), dict) else {}
+    began = max([stamp for stamp in (epoch(board.get("created_at")), reopened_at(board)) if stamp] or [0])
+    last_round = epoch(round_state["last"]) if round_state.get("last") else None
     if live is not None and not closed:
         try:
             mail = board_mail(name)
@@ -1458,6 +1464,11 @@ def member_rows(name, directory, board, members, plan):
         if tasks:
             flags.append({"code": "done_unmarked", "id": last_posts[agent]["id"], "tasks": ", ".join(
                 "%s (%s)" % (task["id"], task.get("status") or "todo") for task in tasks)})
+        since = compacted_since(handled.get(agent), began, last_round)
+        found = [] if closed or record.get("desired") == "left" or not item else compactions(item, since)
+        if found:
+            flags.append({"code": "compacted", "at": found[-1], "since": since, "when": "at %s" % shown_time(found[-1])
+                          if len(found) == 1 else "%d times, the last at %s" % (len(found), shown_time(found[-1]))})
         context = None
         if item and item.get("ctx_used") is not None:
             context = {"used_percent": item["ctx_used"], "window": item.get("ctx_window") or item.get("ctx_window_tokens")}
@@ -1490,6 +1501,46 @@ def read_rounds(directory):
     """The board's rounds: how often the coordinator goes round, whether they are stopped, and the last one."""
     rounds = read_json(directory / "rounds.json", {})
     return rounds if isinstance(rounds, dict) else {}
+
+
+def compacted_since(handled, began, last_round):
+    """From when a member's summarized conversation is news: after the last one a round asked it about; else after the
+    last round (a round run before this flag existed looked at nothing older); else since the board began."""
+    if isinstance(handled, (int, float)):
+        return max(handled, began)
+    return max(last_round or began, began)
+
+
+def compactions(item, since):
+    """When the member's conversation was summarized (compacted) after ``since`` (seconds), oldest first, read off its
+    Claude Code or dsh record on the dashboard; nothing for other programs (Codex records are never read). A summary
+    keeps the gist of a conversation, and the board's rules are among what it can drop."""
+    item = item or {}
+    mark, path = COMPACT_MARKS.get(item.get("harness_kind")), item.get("transcript_path")
+    if not mark or not path:
+        return []
+    found = []
+    try:
+        for line in record_lines(path):
+            if mark not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("subtype") == "compact_boundary":
+                stamp = epoch(entry.get("timestamp"))
+            elif entry.get("type") == "compaction/end" and isinstance(entry.get("time"), (int, float)):
+                stamp = entry["time"] / 1000.0
+            else:
+                continue
+            if stamp is not None and stamp > since:
+                found.append(stamp)
+    except OSError:
+        return []
+    return sorted(found)
 
 
 def rounds_state(directory, now_ts=None):
@@ -1586,6 +1637,8 @@ ROUND_ACTIONS = {  # what a round does about each flag: wake the member, tell th
     "eta_passed": ("wake", "{task} is past its ETA: how does it stand? Put the new ETA in the plan: plan task {task} --eta HH:MM"),
     "done_unmarked": ("wake", "#{id} says [done], but the plan still shows {tasks} open: mark what is finished done "
                               "(plan task <ID> --status done)"),
+    "compacted": ("wake", "your conversation was summarized: re-read `orrery-board skill` and the board lines of your "
+                          "task (posts through members, your files, runs on the roster)"),
     "unanswered": ("read", "read #{id}: if {agent} still owes it an answer, wake it; if not, take the flag off: "
                            "orrery-board rounds {name} --ack {agent} {id}"),
     "quiet": ("look", "look at its screen on the dashboard; ask it if it seems stuck"),
@@ -1630,6 +1683,8 @@ def round_items(name, actor, members, rows, outside, previous):
                     if row["agent"] == actor else \
                     ("owner", "%s sent #%s to itself: ask it in its terminal to mark #%s read (acknowledge_message or "
                               "mark_message_read)" % (row["agent"], number, number))
+            if flag["code"] == "compacted" and row["agent"] == actor:  # its own conversation: nobody to wake
+                kind, action = "look", "your own conversation was summarized: re-read `orrery-board skill --coordinator`"
             if kind == "wake" and row.get("turn"):
                 # A post would only wait for the turn's end, and the member may be seeing to this right now.
                 kind, arrow = "look", "it is in a turn now, so a post would only wait: leave it; the next round lists it again if it still shows"
@@ -1646,10 +1701,13 @@ def round_items(name, actor, members, rows, outside, previous):
                 command = "orrery-board members %s --from %s --to owner --subject %s" % (name, actor, shlex.quote(action))
             elif kind == "read":
                 command = "orrery-board posts %s --id %s" % (name, flag.get("id"))
-            key = ":".join(str(part) for part in (row["agent"], flag["code"], flag.get("id") or flag.get("task") or run or "") if part)
+            key = ":".join(str(part) for part in (row["agent"], flag["code"], flag.get("id") or flag.get("task") or run
+                                                  or int(flag.get("at") or 0) or "") if part)
+            extra = {"arrow": arrow} if arrow else {}
+            if flag["code"] == "compacted":  # asked (or itself told): handled; left for a turn's end: asked again
+                extra.update(at=flag["at"], since=flag["since"], handled=kind == "wake" or row["agent"] == actor)
             items.append(dict({"agent": row["agent"], "code": flag["code"], "flag": flag_text(flag), "kind": kind,
-                               "action": action, "command": command, "key": key, "again": key in previous},
-                              **({"arrow": arrow} if arrow else {})))
+                               "action": action, "command": command, "key": key, "again": key in previous}, **extra))
     if outside:
         ids = " ".join(str(item["id"]) for item in outside[:8])
         items.append({"agent": "", "code": "outside", "kind": "look", "key": "outside:" + ids, "again": "outside:" + ids in previous,
@@ -1722,6 +1780,12 @@ def cmd_rounds(args):
     with locked(directory):
         rounds = read_rounds(directory)
         rounds.update(last=stamp, last_by=actor, seen=[item["key"] for item in items])
+        marks = dict(rounds["compacted"]) if isinstance(rounds.get("compacted"), dict) else {}
+        for item in items:
+            if item["code"] == "compacted":  # the next round looks only for newer summaries, unless this one left it
+                marks[item["agent"]] = item["at"] if item["handled"] else item["since"]
+        if marks:
+            rounds["compacted"] = marks
         if read:  # what posts left unanswered go by (looked_over): a round that could not read them saw none
             rounds.update(posts_read_at=stamp, posts_read_by=actor)
         else:

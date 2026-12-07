@@ -1652,3 +1652,51 @@ def test_handover_takes_the_runs_along_and_their_end_is_kept_once(env, tmp_path)
     finally:
         if solve.poll() is None:
             solve.kill()
+
+
+def test_rounds_ask_a_member_whose_conversation_was_summarized_to_re_read_the_rules(env, tmp_path):
+    records = {name: tmp_path / ("%s.jsonl" % name) for name in ("CoolChief", "AceAlpha", "BoldBeta")}
+    for path in records.values():
+        path.write_text("")
+    _work, fake = team(env, tmp_path, live("CoolChief", harness_kind="claude", transcript_path=str(records["CoolChief"])),
+                       live("AceAlpha", harness_kind="claude", transcript_path=str(records["AceAlpha"])),
+                       live("BoldBeta", harness_kind="dsh", transcript_path=str(records["BoldBeta"])))
+
+    def claude_summary(name, at):  # Claude Code notes a summary as a compact_boundary line
+        stamp = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        with open(str(records[name]), "a") as handle:
+            handle.write(json.dumps({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+                                     "timestamp": stamp, "compactMetadata": {"trigger": "auto", "preTokens": 200000}}) + "\n")
+
+    def dsh_summary(name, at):  # dsh notes start, summary and end (its records are zstd files; a plain one reads the same)
+        with open(str(records[name]), "a") as handle:
+            for kind in ("compaction/start", "compaction/summary", "compaction/end"):
+                handle.write(json.dumps({"type": kind, "seq": 1, "time": int(at * 1000), "data": {"compactionId": "c1"}}) + "\n")
+
+    flagged = lambda: {row["agent"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+                       if any(flag["code"] == "compacted" for flag in row["flags"])}
+    claude_summary("AceAlpha", time.time() - 86400)  # before the board began: not news
+    assert flagged() == set()
+    claude_summary("AceAlpha", time.time())
+    dsh_summary("BoldBeta", time.time())
+    assert flagged() == {"AceAlpha", "BoldBeta"}
+    assert "! its conversation was summarized (compacted) at" in board(env, "status", "demo").stdout
+    text = board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "AceAlpha: its conversation was summarized (compacted) at" in text and "BoldBeta: its conversation" in text
+    assert "orrery-board members demo --from CoolChief --to BoldBeta --subject" in text and "re-read `orrery-board skill`" in text
+    assert flagged() == set()  # the round asked them: not asked again
+    assert "nothing to look at" in board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    claude_summary("CoolChief", time.time())  # the coordinator's own summary: it re-reads its rules itself
+    text = board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "your own conversation was summarized: re-read `orrery-board skill --coordinator`" in text and "--to CoolChief" not in text
+    assert flagged() == set()
+    fake.rows["BoldBeta"]["act_state"] = "work"  # mid-turn: a post would only wait, so the round leaves it for the next
+    dsh_summary("BoldBeta", time.time())
+    assert "it is in a turn now" in board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert flagged() == {"BoldBeta"}
+    fake.rows["BoldBeta"]["act_state"] = "wait"
+    assert "--to BoldBeta" in board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert flagged() == set()
+    claude_summary("AceAlpha", time.time())
+    claude_summary("AceAlpha", time.time() + 1)
+    assert "summarized (compacted) 2 times, the last at" in board(env, "status", "demo").stdout
