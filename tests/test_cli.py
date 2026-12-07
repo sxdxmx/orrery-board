@@ -1700,3 +1700,32 @@ def test_rounds_ask_a_member_whose_conversation_was_summarized_to_re_read_the_ru
     claude_summary("AceAlpha", time.time())
     claude_summary("AceAlpha", time.time() + 1)
     assert "summarized (compacted) 2 times, the last at" in board(env, "status", "demo").stdout
+
+
+def test_version_posts_beyond_the_limit_and_a_refused_ps(env, tmp_path):
+    assert board(env, "--version").stdout.strip() == "orrery-board 0.1.0"
+    work, fake = team(env, tmp_path)
+    for number, minutes in ((9901, 30), (9902, 20), (9903, 10)):
+        fake.messages += post_rows(number, "AceAlpha", {"BoldBeta": "to", "CoolChief": "bcc"}, "[demo] @BoldBeta n%d" % number, "x", minutes)
+    result = board(env, "posts", "demo", "--json", "--limit", "2")
+    assert [post["id"] for post in json.loads(result.stdout)] == [9903, 9902]  # the JSON itself stays whole
+    assert "showing the newest 2 of 3 posts (--limit 3 shows them all)" in result.stderr
+    assert "showing" not in board(env, "posts", "demo", "--json", "--limit", "3").stderr
+    # A sandbox that refuses ps: --pid says why it cannot be checked, and a run noted with ps at hand is not called ended.
+    refused = tmp_path / "refused"
+    refused.mkdir()
+    (refused / "ps").write_text("#!/bin/sh\necho 'ps: Operation not permitted' >&2\nexit 1\n")
+    (refused / "ps").chmod(0o755)
+    sandboxed = dict(env, PATH="%s:%s" % (refused, env["PATH"]))
+    log = tmp_path / "solve.log"
+    log.write_text("step 1\n")
+    result = board(sandboxed, "set", "demo", "AceAlpha", "--running", "solve", "--log", str(log), "--pid", "4242", check=False)
+    assert result.returncode != 0 and "ps could not run here" in result.stderr and "ALL_DONE" in result.stderr
+    solve = subprocess.Popen(["sleep", "60"])
+    try:
+        board(env, "set", "demo", "AceAlpha", "--running", "solve", "--log", str(log), "--pid", str(solve.pid))
+        codes = [flag["code"] for row in json.loads(board(sandboxed, "status", "demo", "--json").stdout)["members"]
+                 if row["agent"] == "AceAlpha" for flag in row["flags"]]
+        assert "run_ended" not in codes and "run_just_ended" not in codes
+    finally:
+        solve.kill()

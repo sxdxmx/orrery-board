@@ -47,6 +47,7 @@ POST_REF = re.compile(r"#(\d{3,})")
 REFERENCED_POSTS = 5  # a brief quotes at most this many of the posts the last record names
 QUIET_MINUTES = 20  # a member working this long without any activity is worth a look
 REPLY_MINUTES = 30  # an idle member woken by a post this long ago that has not posted since may have missed it
+VERSION = "0.1.0"
 LOG_QUIET_MINUTES = 30  # a long run whose log has not been written for this long is worth a look
 END_QUIET_MINUTES = 5  # a run log this still (and past its --log-every) whose last line reads like an end may be over
 END_WORDS = re.compile(r"(?<![A-Za-z0-9])(DONE|PASS(ED)?|FAIL(ED|URE)?|ERROR|Traceback|Killed|Aborted|[Ff]inished|[Cc]ompleted)"
@@ -1041,12 +1042,17 @@ def minutes_of(text, option="--log-every"):
 
 
 def process_start(pid):
-    """When process ``pid`` started, as ps prints it, or "" when this machine has no such process."""
+    """When process ``pid`` started, as ps prints it; "" when this machine has no such process; None when ps could not
+    run here (a sandbox may refuse it), so whether the process lives cannot be told."""
     try:
         result = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except ValueError:
         return ""
-    return result.stdout.strip() if result.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode == 0:
+        return result.stdout.strip()
+    return None if result.stderr.strip() else ""  # no such process: ps only exits 1; a refused ps also says why
 
 
 def pid_fields(text):
@@ -1056,6 +1062,9 @@ def pid_fields(text):
     if not str(text).strip().isdigit():
         sys.exit("--pid takes a process number: %r" % text)
     started = process_start(text)
+    if started is None:
+        sys.exit("ps could not run here (a sandbox may refuse it), so --pid %s cannot be checked: leave --pid out and have "
+                 "the run end its log with a line such as ALL_DONE, which the rounds read as its end" % text)
     if not started:
         sys.exit("no process %s on this machine (--pid is for a run on the machine the board is on)" % text)
     return {"pid": int(text), "pid_started": started}
@@ -1066,6 +1075,8 @@ def run_alive(record):
     if not record.get("pid"):
         return None
     started = process_start(record["pid"])
+    if started is None:  # ps could not run for whoever asks now: the log tells instead
+        return None
     return bool(started) and started == record.get("pid_started", started)
 
 
@@ -3141,6 +3152,9 @@ def cmd_posts(args):
              and (not args.sender or post.get("sender") == args.sender)
              and (not grep or grep in ("%s\n%s" % (post.get("subject") or "", post.get("body") or "")).lower())]
     if not wanted:
+        if len(shown) > args.limit:  # said on stderr, so --json output stays whole
+            print("showing the newest %d of %d posts (--limit %d shows them all)" % (args.limit, len(shown), len(shown)),
+                  file=sys.stderr)
         shown = shown[:args.limit]
     if args.oldest_first:
         shown.reverse()
@@ -3795,6 +3809,7 @@ def cmd_list(_args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="orrery-board", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--version", action="version", version="orrery-board " + VERSION)
     sub = parser.add_subparsers(dest="command", required=True)
     self_to = ("your ORRERY Mail tool refuses an empty to: when the post wakes nobody, put yourself in to (mark your "
                "own post read once its notice has come; automatic for Antigravity and the Codex app)")

@@ -33,6 +33,8 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 ./install.sh --uninstall # remove only its own links
 ```
 
+`orrery-board --version` tells which version is installed.
+
 ## Usage
 
 Worked examples are in [examples/](examples/README.en.md), numbered from the easiest (01 Gray–Scott reaction–diffusion, 02 nonlinear FEM, 03 Kerr black hole). New to it? Start with the tutorial in `examples/01-grayscott/`. To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).

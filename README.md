@@ -33,6 +33,8 @@ Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借り
 ./install.sh --uninstall # 自分のリンクだけを外す
 ```
 
+入っている版は `orrery-board --version` で分かります．
+
 ## 使い方
 
 使い方の例は [examples/](examples/) に，易しい順に番号を付けて置いてあります（01 Gray–Scott 反応拡散，02 非線形 FEM，03 Kerr ブラックホール）．初めてなら `examples/01-grayscott/` のチュートリアルから試せます．ORRERY で進めているプロジェクトを途中から掲示板に移す（合わなければ戻す）手順は，[docs/move-to-board.md](docs/move-to-board.md) にあります．
