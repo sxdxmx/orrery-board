@@ -22,6 +22,11 @@ Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借り
 - macOS：作者が使っている環境で，ここで作って試しています．
 - macOS 以外（Linux など）は公式のサポート外です．動くこともありますが，試していません．
 - ORRERY（cockpit）と ORRERY Telemetry（ダッシュボードと ORRERY Mail）が入っていて，動いていること．ダッシュボードは `http://127.0.0.1:<AGENTSTACK_PORT>`（ふつう 8770）を見に行き，`ORRERY_BOARD_DASHBOARD` で変えられます．
+- 試した ORRERY（作者の Mac，0.1.0 の時点．これより新しい版でも動く見込みですが，確かめてはいません）：
+  - ORRERY Telemetry：master の 389894b1（2026-12-04．リリース 2026.11.30 より後．ダッシュボードの `/api/version` は 2026.11.30・API 72 と名乗ります）．作者の手元の直しが 3 つ入っていますが，Board が使うインターフェースは変えていません．
+  - ORRERY（cockpit）：master の 2dc83f4（2026-12-04．リリースやタグはまだありません）．
+  - Mail は project の方式（`scope_mode=project`．これまでの project key の方式）です．instance の方式（`scope_mode=instance`．ORRERY が移りつつある方式）はまだ試していません．Board は project key を使わないので動く見込みですが，試した報告はまだありません．自分の ORRERY の方式は，ダッシュボードの `/api/version` の `scope_mode` で分かります．
+- ORRERY の新しいメールサーバー（global．まだ既定では使われていません）には対応していません．bcc の写しでも起こしてしまうので，「to の人だけを起こす」が成り立ちません．
 - Python 3.9 以上（macOS の `/usr/bin/python3` で動きます）．標準ライブラリだけを使います．
 - ビュワーは最近のブラウザ（Safari・Firefox・Chrome）で見ます．iPhone の Safari でも見られます．
 
