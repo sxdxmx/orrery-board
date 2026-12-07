@@ -35,7 +35,7 @@ Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借り
 
 ## 使い方
 
-初めてなら，`examples/grayscott/` のチュートリアル（Gray–Scott 反応拡散のデモ）から試せます．ORRERY で進めているプロジェクトを途中から掲示板に移す（合わなければ戻す）手順は，[docs/move-to-board.md](docs/move-to-board.md) にあります．
+初めてなら，`examples/grayscott/` のチュートリアル（Gray–Scott 反応拡散のデモ）から試せます．もっと大きな題材の `examples/blackhole/`（Kerr ブラックホールのレイトレーシングと動画．窓口役は実行役が詰まったときだけ介入し，介入を記録する）もあります．ORRERY で進めているプロジェクトを途中から掲示板に移す（合わなければ戻す）手順は，[docs/move-to-board.md](docs/move-to-board.md) にあります．
 
 ### 掲示板を始める・メンバーを足す
 

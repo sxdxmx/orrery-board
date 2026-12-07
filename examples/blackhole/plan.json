@@ -1,0 +1,19 @@
+{
+  "goal": "Kerr ブラックホールの一般相対論的レイトレーシングを CPU で自作し、理論との照合と映画のような動画まで仕上げる",
+  "threads": [
+    {"id": "core", "title": "光線の計算", "goal": "Kerr の測地線ソルバーと光線マップ"},
+    {"id": "check", "title": "理論との照合", "goal": "影と臨界値を独立した理論値で確かめる"},
+    {"id": "film", "title": "映像", "goal": "マップから映画のような動画と hero.png"},
+    {"id": "close", "title": "仕上げ", "goal": "たすきがけの確かめ、記録、受け入れ"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "座標系・スピン・カメラ・画面座標・終端の分類・npz の中身・単位と符号の約束を 2 人で決める", "owner": "WorkerA", "helpers": ["WorkerB"], "thread": "core"},
+    {"id": "solver", "title": "Kerr 計量・光線の初期化・測地線の積分・終端と円盤の交差・周波数シフト g・マップ生成と pytest", "owner": "WorkerA", "thread": "core", "after": ["interface"]},
+    {"id": "preview", "title": "64〜128 px のプレビューマップ（a=0 と a=0.9）と計算時間を B に渡し、B の依頼で完成用のマップを計算する", "owner": "WorkerA", "thread": "core", "after": ["solver"]},
+    {"id": "theory", "title": "独立した理論値による検証（b_crit、影の円形性、Kerr の臨界曲線）と deliverables/validation.png", "owner": "WorkerB", "thread": "check", "after": ["interface"]},
+    {"id": "movie", "title": "発光分布の時間発展・色とトーン・背景・ショット構成と deliverables/kerr_black_hole.mp4・hero.png（仕上げは完成用のマップで）", "owner": "WorkerB", "thread": "film", "after": ["interface"]},
+    {"id": "review-a", "title": "solver と試験、理論値との一致を確かめる（B が A のものを）", "owner": "WorkerB", "helpers": ["WorkerA"], "thread": "close", "after": ["solver", "theory"]},
+    {"id": "review-b", "title": "発光モデル・g の使い方・マップの参照・動画の物理的な整合と見栄え・再現性を確かめる（A が B のものを）", "owner": "WorkerA", "helpers": ["WorkerB"], "thread": "close", "after": ["movie"]},
+    {"id": "report", "title": "REPORT.md・介入記録 deliverables/INTERVENTIONS.md・成果物の受け入れ・投稿の数・オーナーへ [done]", "owner": "COORDINATOR", "thread": "close", "after": ["preview", "review-a", "review-b"]}
+  ]
+}
