@@ -1466,6 +1466,7 @@ def test_a_tool_that_refuses_an_empty_to_gets_its_poster_there_and_a_reminder_to
     assert post["to"] == ["CoolChief"] and post["bcc"] == ["AceAlpha", "BoldBeta"]
     assert set(post) == {"topic", "to", "bcc", "subject"}  # that tool refuses arguments it does not know
     assert "to is you alone" in result.stderr and "acknowledge_message" in result.stderr and "never named" not in result.stderr
+    assert "once that notice has come" in result.stderr and "Not right after sending" in result.stderr
     result = board(env, "members", "demo", "--from", "AceAlpha", "--to", "owner", "--subject", "x")
     assert json.loads(result.stdout)["to"] == [] and "--self-to" in result.stderr
     assert json.loads(board(env, "members", "demo", "--from", "AceAlpha", "--self-to").stdout)["to"] == ["AceAlpha"]

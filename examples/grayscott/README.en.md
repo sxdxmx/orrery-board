@@ -68,6 +68,6 @@ orrery-board runs grayscott             # the runs going and the finished ones
 ## What the author's run showed
 
 - Checking each other's work, the workers found a mistake in the linear stability formula and a missing scene (mitosis) in the movie, and fixed both between themselves.
-- Antigravity's `send_message` refuses a post with an empty `to`. The board puts an Antigravity coordinator in `to` itself, so the coordinator marks that post read with `acknowledge_message` right after sending it (otherwise its notices stop).
+- Antigravity's `send_message` refuses a post with an empty `to`. The board puts an Antigravity coordinator in `to` itself, so the coordinator marks that post read with `acknowledge_message` once the notice of it has come (otherwise its notices stop; marked right after sending, the notice can stay unsent in its input box).
 - dsh's bash may be cut off after about 60 seconds. Long runs go to the background with `nohup`, with `--running`, `--log` and `--pid` on the roster (the children's task in BRIEF.md has a line for it).
 - When two workers share one GPU through a local model, one waits while the other thinks; the plan's order lets them take turns.

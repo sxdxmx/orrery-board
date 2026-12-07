@@ -58,7 +58,9 @@ DONE_MINUTES = 5  # a [done] post this old with no change to its sender's tasks 
 DONE_BEFORE_MINUTES = 15  # a change this long before the post still counts: marked done first, then reported
 ACTIVE_SECONDS = 30  # a running agent whose record moved this recently is mid-turn, though the dashboard read no state
 SPINNER = re.compile(r"\s*[\u2800-\u28ff]")  # a braille spinner opening the dashboard's live line: a turn under way
-TO_REQUIRED = ("antigravity", "codex-app")  # programs whose ORRERY Mail tool (the bound proxy) refuses an empty to
+# Programs that always run behind ORRERY's bound Mail proxy, which refuses an empty to. Other agents may run behind it
+# too (Claude and Codex children, for one); their program does not tell, so they say so with --self-to.
+TO_REQUIRED = ("antigravity", "codex-app")
 SPAWN_MARK = "> [via dashboard +NEW AGENT]"  # how the task mail the dashboard sends a child it starts begins
 ROUNDS_MINUTES = 30  # the coordinator goes round this often unless the board says otherwise (rounds --every)
 REPORT = re.compile(r"\[(done|paused)\]", re.I)  # reports need no answer
@@ -686,13 +688,15 @@ def recipients(name, board, members, sender, to, force_wake=False):
     message = {"topic": board["topic"], "subject_prefix": board["subject_prefix"], "to": wake, "bcc": copy}
     if not wake and sender and needs_to(sender, live):
         # Its tool refuses an empty to, so the poster goes there: ORRERY then notifies it of its own post and holds its
-        # next notices until that post is read, which the poster does at once. The note stays out of the JSON, which
-        # that same tool would refuse for an argument it does not know.
+        # next notices until that post is read. The poster reads it once that notice has come, not at once: marked read
+        # while ORRERY types the notice into its input, the notice stops short of Enter and stays there unsent, and
+        # every later notice waits behind it. The note stays out of the JSON, which that same tool would refuse for an
+        # argument it does not know.
         message["to"] = [sender]
         print("note: to is you alone (nobody else is woken, every member gets a copy), since your ORRERY Mail tool "
-              "refuses an empty to. Right after sending, mark your own post read with acknowledge_message (or "
-              "mark_message_read) and the id send_message returns; until then ORRERY holds your next notices",
-              file=sys.stderr)
+              "refuses an empty to. ORRERY will notify you of your own post: once that notice has come, mark the post "
+              "read with acknowledge_message (or mark_message_read). Not right after sending: marked while ORRERY types "
+              "the notice into your input, it stays there unsent and holds your later notices", file=sys.stderr)
     elif not wake:  # an agent whose tool seems to want someone in to may put itself there, and that holds its notices
         print("note: to is empty on purpose (nobody woken, every member gets a copy): send it with to empty, and do not "
               "add yourself to to, cc or bcc (ORRERY would notify you of your own post and hold your next notices). "
@@ -3728,8 +3732,8 @@ def cmd_list(_args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="orrery-board", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    self_to = ("your ORRERY Mail tool refuses an empty to: when the post wakes nobody, put yourself in to (then mark "
-               "your own post read; automatic for Antigravity and the Codex app)")
+    self_to = ("your ORRERY Mail tool refuses an empty to: when the post wakes nobody, put yourself in to (mark your "
+               "own post read once its notice has come; automatic for Antigravity and the Codex app)")
 
     p = sub.add_parser("init", help="start a board for a working folder")
     p.add_argument("name")
