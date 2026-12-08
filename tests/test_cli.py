@@ -1805,3 +1805,59 @@ def test_helpers_stay_at_work_and_a_handover_adds_to_a_member_already_on_the_boa
     result = board(env, "handover", "demo", "CalmGamma", "NewNova", "--role", "lead", "--no-annotate", *chief)
     assert saved()["NewNova"]["role"] == "lead" and saved()["NewNova"]["owns"] == ["notes/index", "notes/review", "decks/ch01"]
     assert "kept its own" not in result.stdout
+
+
+def test_init_leaves_nothing_when_the_registry_cannot_be_written_and_registers_an_orphan(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    registry = Path(env["ORRERY_BOARD_HOME"])
+    registry.mkdir(parents=True)
+    registry.chmod(0o500)  # as a sandbox that writes only inside the work folder would refuse
+    try:
+        failed = board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--coordinator", "CoolChief", "--no-annotate",
+                       check=False)
+        assert failed.returncode != 0 and "board demo was not made" in failed.stderr and "sandbox" in failed.stderr
+        assert not (work / ".orrery-board" / "demo").exists()
+    finally:
+        registry.chmod(0o700)
+    # An orphan an older init left (files there, registry without it) is registered again, its files as they were.
+    board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--coordinator", "CoolChief", "--no-annotate")
+    (registry / "boards.json").write_text("{}")
+    again = board(env, "init", "demo", "--dir", str(work), "--goal", "other", "--coordinator", "CoolChief", "--no-annotate")
+    assert "registered it" in again.stdout
+    assert json.loads(board(env, "status", "demo", "--json").stdout)["goal"] == "g"
+    assert board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--no-annotate", check=False).returncode != 0
+
+
+def test_a_dsh_poster_gets_itself_in_to_when_nobody_is_woken(env, tmp_path):
+    work, _fake = team(env, tmp_path, live("CoolChief", program="dsh", harness_kind="dsh"), live("AceAlpha"), live("BoldBeta"))
+    result = board(env, "members", "demo", "--from", "CoolChief", "--to", "owner", "--subject", "started")
+    message = json.loads(result.stdout)
+    assert message["to"] == ["CoolChief"] and sorted(message["bcc"]) == ["AceAlpha", "BoldBeta"]
+    assert "[owner]" in message["subject"] and "once that notice has come" in result.stderr
+
+
+def test_launch_starts_a_run_that_ends_its_log_and_goes_on_the_roster(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    log = tmp_path / "out" / "solve.log"
+    started = board(env, "launch", "demo", "AceAlpha", "--log", str(log), "--running", "solve", "--",
+                    "sh", "-c", "echo step 1; exit 3")
+    assert "started process" in started.stdout and "ALL_DONE" in started.stdout
+    record = json.loads((work / ".orrery-board" / "demo" / "members.json").read_text())["members"]["AceAlpha"]
+    assert record["running"] == "solve" and record["log"] == str(log) and str(record["pid"]).isdigit()
+    for _ in range(50):
+        if log.exists() and "ALL_DONE" in log.read_text():
+            break
+        time.sleep(0.1)
+    assert log.read_text().splitlines() == ["step 1", "ALL_DONE exit=3"]
+    assert board(env, "launch", "demo", "AceAlpha", "--log", str(log), check=False).returncode != 0  # no command after --
+
+
+def test_rounds_ask_the_poster_of_a_post_that_missed_a_member(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    time.sleep(1)  # the post comes after the board's start
+    fake.messages = post_rows(1500, "AceAlpha", {"CoolChief": "to"}, "[demo] @CoolChief H600 added", "added", 0)
+    time.sleep(1.1)  # a round's time is kept to the second: the next round then starts after the post
+    out = board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "post #1500 did not reach BoldBeta" in out and "orrery-board members demo --from CoolChief --to AceAlpha" in out
+    assert "#1500 did not reach BoldBeta" not in board(env, "rounds", "demo", "--from", "CoolChief").stdout  # once

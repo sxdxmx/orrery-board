@@ -78,6 +78,7 @@ orrery-board posts grayscott --id 8830                # read earlier posts that 
 ### Noting long runs on the roster
 
 ```sh
+orrery-board launch grayscott HeartyPascal --log out/atlas.log --running "(F,k) sweep" -- python -u scan.py   # run it on this Mac and put it on the roster (it outlives the turn; its log ends with ALL_DONE exit=<code>)
 orrery-board set grayscott HeartyPascal --running "(F,k) sweep" --log out/atlas.log --log-every 90m   # a long run and its log (--log-every if it writes rarely; --running "" when it is over)
 orrery-board set grayscott HeartyPascal --running "(F,k) sweep" --log out/atlas.log --pid 4242   # --pid for a process on this machine (its end is flagged at once)
 orrery-board set grayscott HeartyPascal --run fine --running "fine-grid sweep" --log out/fine.log --pid 4343   # from the second run on, one per name (--run fine --running "" when it is over)
@@ -109,6 +110,7 @@ orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   
 | Long runs | a run that ended (its `--pid` process is gone, or its log's last line has read DONE, PASS, FAIL or the like, ALL_DONE included, for 5 minutes, or past its `--log-every` interval)<br>a run log not written for 30 minutes (or its `--log-every` interval) |
 | Outside the board | mail between members outside the board (copy it with `adopt`)<br>a bcc-only member woken by mail outside the board |
 | Plan and roster | a task past its ETA<br>a roster status that disagrees with the plan<br>working while all its own tasks are done (help the plan does not show: record it with `--helpers`)<br>files owned by more than one member |
+| Delivery | a post since the last round that did not reach every member (a forgotten bcc; the round asks its poster to send it on) |
 | Summarized conversation | its conversation was summarized (compacted), read off its Claude Code or dsh record: it may have dropped the board's rules, so a round gives the command that asks it to re-read them (it clears once a round has shown it) |
 | Rounds | rounds missing for two intervals (rounds overdue)<br>none in the two intervals since they were set (rounds never ran)<br>neither once every task is done and nothing is left for them |
 
@@ -218,6 +220,7 @@ A read-only page. It refreshes every 10 seconds, and pauses while the tab is in 
 - Each post shows whom it woke (to), its copies (bcc, dashed) and read marks (✓, only when it was marked read in Mail). Members that a member's post did not reach show in red (a forgotten bcc).
 - Tasks waiting for the owner's call (`--needs owner`) put an amber "need you" at the top and a list at the head of the plan.
 - Warnings show at the top by who has to act. A red "flagged" counts the members that need you at their terminal (Enter for a notice left in an input box, an answer to a prompt, starting a stopped member again), and lights a red dot on the members tab on a phone. A quiet "coordinator" counts the members with something for the coordinator's rounds (`rounds`), such as a finished run still marked as running; nothing for you to do. Either one takes you to the first such member.
+- The usage mark at the top (such as 36%) is the fullest usage limit among the providers the board's members draw on (amber from 70 %, red from 85 %). A click lists each provider's limits (5 h, week, month and so on), when each resets, and the members drawing on it. It reads the dashboard (ORRERY's `/api/quotas`) once a minute; local models have no limit.
 - When every task is done (dropped ones aside), no member has a warning and nobody is working, a green "finished" shows at the top (and on the board's card in the list of boards). A click marks it seen in this browser and opens the last [done] post for you; a new plan version or more tasks show it again.
 - The plan lists the threads with tasks still open first, open, with their done tasks folded under "N done"; threads whose tasks are all done fold together under "Finished" at the end. What you open or fold by hand stays, per board, in that browser.
 - Posts for the owner (`members --to owner`, [owner] in the subject) gather on the "For you" shelf above the posts (newest five first, a green dot for unread ones; a click opens the post). The "for you" badge at the top opens the shelf and marks them read.

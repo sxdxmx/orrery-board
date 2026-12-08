@@ -62,9 +62,10 @@ ACTIVE_SECONDS = 30  # a running agent whose record moved this recently is mid-t
 SPINNER = re.compile(r"\s*[\u2800-\u28ff]")  # a braille spinner opening the dashboard's live line: a turn under way
 # Programs that always run behind ORRERY's bound Mail proxy, which refuses an empty to. Other agents may run behind it
 # too (Claude and Codex children, for one); their program does not tell, so they say so with --self-to.
-TO_REQUIRED = ("antigravity", "codex-app")
+TO_REQUIRED = ("antigravity", "codex-app", "dsh")
 SPAWN_MARK = "> [via dashboard +NEW AGENT]"  # how the task mail the dashboard sends a child it starts begins
 ROUNDS_MINUTES = 30  # the coordinator goes round this often unless the board says otherwise (rounds --every)
+QUOTA_SECONDS = 60  # the viewer asks the dashboard for usage limits at most this often
 REPORT = re.compile(r"\[(done|paused)\]", re.I)  # reports need no answer
 NO_REPLY = re.compile(r"(返事|返信|返答)は?(要りません|いりません|不要)|no (reply|response|answer) (is )?needed|no need to (reply|answer)",
                       re.I)  # nor do notices that say so in their body
@@ -483,9 +484,17 @@ def cmd_init(args):
     if name in registry and Path(registry[name]["dir"]) != workdir:
         sys.exit("board %s already belongs to %s" % (name, registry[name]["dir"]))
     directory = workdir / ".orrery-board" / name
-    with locked(directory):
-        if (directory / "board.json").exists():
+    if (directory / "board.json").exists():
+        if name in registry:
             sys.exit("board %s already exists in %s" % (name, directory))
+        # Its files are there but the registry lacks it: an earlier init could not write the registry. Register it.
+        register(registry, name, workdir, "board %s is in %s but was not registered, and still is not" % (name, directory))
+        print("board %s was in %s but not registered (an earlier init could not write the registry): registered it; "
+              "its files are as they were" % (name, directory))
+        return
+    # The registry first: when it cannot be written (a sandbox that writes only inside the work folder), nothing is left.
+    register(registry, name, workdir, "board %s was not made" % name)
+    with locked(directory):
         board = {"name": name, "topic": "board-" + name, "subject_prefix": "[%s]" % name,
                  "dir": str(workdir), "created_at": now(), "coordinator": args.coordinator}
         write_json(directory / "board.json", board)
@@ -495,11 +504,20 @@ def cmd_init(args):
         keep_git_rules(directory)
         log_change(directory, plan, {"kind": "init", "by": args.coordinator or "?", "bumped": True, "why": None,
                                      "edits": [{"kind": "goal", "action": "add", "before": None, "after": {"goal": args.goal}}]})
-    registry[name] = {"dir": str(workdir)}
-    write_json(registry_path(), registry)
     if args.coordinator:
         add_member(name, check_agent(args.coordinator), "coordinator", [], "", not args.no_annotate)
     print("board %s: topic %s, files in %s" % (name, board["topic"], directory))
+
+
+def register(registry, name, workdir, failed):
+    """Put the board in the registry, or stop and say why it could not be written and what to do."""
+    registry[name] = {"dir": str(workdir)}
+    try:
+        write_json(registry_path(), registry)
+    except OSError as error:
+        sys.exit("%s: the board registry %s could not be written (%s). In a sandbox that lets a command write only "
+                 "inside the work folder (dsh, Codex), run this init with permission to write outside it, such as dsh's "
+                 "sandbox_permissions \"danger-full-access\" with a justification" % (failed, registry_path(), error))
 
 
 def add_member(name, agent, role, owns, task, do_annotate, brief=None, not_owns=None):
@@ -583,6 +601,33 @@ def cmd_set(args):
         print("note: %s" % note, file=sys.stderr)
     if finished:
         print("run history: %s" % history_line(finished), file=sys.stderr)
+
+
+def cmd_launch(args):
+    """Start a long run that outlives the turn: in a session of its own (a harness that ends a turn's processes would
+    otherwise take a nohup'd run along), its output in its log and ALL_DONE with the exit code as the log's last line.
+    Then it goes on the roster as set --running --log --pid would put it."""
+    _, _, members, _ = load(args.name)
+    agent = check_agent(args.agent)
+    if agent not in members["members"]:
+        sys.exit("%s is not a member of board %s" % (agent, args.name))
+    command = args.run_command
+    if not command:
+        sys.exit("launch takes the command after --, such as: orrery-board launch %s %s --log out/run.log -- "
+                 "python -u run.py" % (args.name, agent))
+    log = Path(os.path.abspath(os.path.expanduser(args.log)))
+    log.parent.mkdir(parents=True, exist_ok=True)
+    wrapped = ["/bin/sh", "-c", '"$@"; code=$?; echo "ALL_DONE exit=$code"; exit $code', "orrery-board-launch"] + command
+    with open(log, "ab") as out:
+        process = subprocess.Popen(wrapped, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+    shown = " ".join(shlex.quote(part) for part in command)
+    print("started process %d in a session of its own: %s (log %s; its last line will be ALL_DONE exit=<code>)"
+          % (process.pid, shown, log))
+    cmd_set(SimpleNamespace(name=args.name, agent=agent, status=None, task=None, owns=None, not_owns=None, wake=None,
+                            running=args.running or shown[:160], log=str(log), log_every=args.log_every,
+                            pid=str(process.pid), run_name=args.run_name, for_task=args.for_task, job=args.job,
+                            desired=None, brief_file=None))
 
 
 def run_defaults(new, record, name, plan, agent):
@@ -1023,6 +1068,7 @@ FLAG_TEXT = {"blocked": "blocked", "not_listed": "not on the dashboard",
              "log_pending": "its run log {log} is not there yet (a new run, or output still in a buffer: python -u writes at once)",
              "done_unmarked": "#{id} says [done], but its tasks in the plan have not changed since: {tasks} still open",
              "status_mismatch": "roster says {status}, plan says {plan}",
+             "post_missed": "its post #{id} did not reach {missing}: no copy went there",
              "unplanned_work": "roster says {status}, but its plan tasks are done: helping on a task the plan does not "
                                "show? (that task's owner records it with plan task <ID> --helpers)",
              "compacted": "its conversation was summarized (compacted) {when}: the board's rules may have dropped out of it"}
@@ -1442,7 +1488,7 @@ def member_rows(name, directory, board, members, plan):
     nobody has handled; the dashboard's rows (None when it is unreachable); and whether the board's posts could be
     read (if not, posts left unanswered and mail outside the board are unconfirmed, not absent)."""
     live = live_states()
-    now_ts, missed, outside, quiet, last_posts, read = time.time(), {}, [], {}, {}, False
+    now_ts, missed, outside, quiet, last_posts, short, read = time.time(), {}, [], {}, {}, {}, False
     closed = bool(board.get("closed"))  # a closed board is a record: its warnings ask nothing any more
     blocked = mail_blocked() if live is not None and not closed else set()
     history = read_history(directory)
@@ -1459,6 +1505,9 @@ def member_rows(name, directory, board, members, plan):
             quiet = woken_quiet(members, outside)
             for post in mail["posts"]:  # newest first
                 last_posts.setdefault(post.get("sender"), post)
+                # A post since the last round that did not reach every member (a copy left out): its poster sends it on.
+                if post.get("missing") and (post.get("ts_unix") or 0) > max(last_round or 0, began):
+                    short.setdefault(post.get("sender"), post)
             read = True
         except (urllib.error.URLError, OSError, ValueError):
             missed = {}
@@ -1473,6 +1522,8 @@ def member_rows(name, directory, board, members, plan):
             flags.append(dict(quiet[agent], code="woken_quiet"))
         if agent in missed and item and item.get("running") and item.get("act_state") == "wait":
             flags.append(dict(missed[agent], code="unanswered"))
+        if agent in short and not closed:
+            flags.append({"code": "post_missed", "id": short[agent]["id"], "missing": ", ".join(short[agent]["missing"])})
         tasks = [] if closed or record.get("desired") == "left" else unmarked_done(plan, agent, last_posts.get(agent),
                                                                                      history, now_ts)
         if tasks:
@@ -1680,7 +1731,10 @@ ROUND_ACTIONS = {  # what a round does about each flag: wake the member, tell th
     "quiet": ("look", "look at its screen on the dashboard; ask it if it seems stuck"),
     "blocked": ("look", "see what blocks it; ask the owner if it needs a decision"),
     "woken_quiet": ("look", "ask {sender} to post on the board instead of mailing {agent} directly"),
-    "status_mismatch": ("look", "fix the roster (set --status) or the plan"),
+    "status_mismatch": ("look", "make them agree: if the plan is behind, orrery-board plan {name} task <ID> --status <status> "
+                                "(it sets the roster too); if the roster is behind, orrery-board set {name} {agent} --status {plan}"),
+    "post_missed": ("wake", "your post #{id} did not reach {missing} (no copy went there): send it to them again "
+                            "(members --to {missing}), or put its gist in your next post"),
     "unplanned_work": ("look", "find the task {agent} helps with (its posts), and record it without a new version: "
                                "orrery-board plan {name} task <ID> --helpers {agent},<the others>"),
     "mail_blocked": ("owner", "{agent}: a notice is not confirmed delivered; press Enter in its terminal if text is left in its input box"),
@@ -3087,6 +3141,9 @@ def suggest_post(name, board, members, group, actor, to=None, force_wake=False):
           file=sys.stderr)
     print("  subject: %s [plan] v%s: %s" % (board.get("subject_prefix") or "[%s]" % name, entry["version"],
                                          entry.get("why") or edits_summary(edits)), file=sys.stderr)
+    print("Then tie the post to the version: orrery-board plan %s link --post <its number> (a post with another subject "
+          "needs --force). In one go next time: the same command with --announce --body-file <your request> prints the "
+          "post, already tied" % name, file=sys.stderr)
 
 
 def version_of(directory, number):
@@ -3753,9 +3810,26 @@ def cmd_serve(args):
                                                                             since=reopened_at(board), acked=read_acks(directory),
                                                                             rounds=read_rounds(directory))}
 
+    quotas = {"data": None, "at": 0.0}
+
+    def usage_quotas():
+        """The dashboard's usage limits (its /api/quotas, which reads each provider's account), asked at most once a
+        QUOTA_SECONDS: the viewer shows the limits of the providers a board's members use."""
+        with lock:
+            if quotas["at"] and time.time() - quotas["at"] < QUOTA_SECONDS:
+                return quotas["data"]
+        try:
+            data = dashboard("/api/quotas")
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            data = {"error": "dashboard unreachable: %s" % error}
+        with lock:
+            quotas.update(data=data, at=time.time())
+        return data
+
     routes = {"/api/boards": lambda query: {"boards": board_list(live_rows())},
               "/api/board": lambda query: board_members(query.get("name"), live_rows),
-              "/api/posts": lambda query: posts(query.get("name"))}
+              "/api/posts": lambda query: posts(query.get("name")),
+              "/api/quotas": lambda query: usage_quotas()}
 
     class Viewer(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -3912,6 +3986,18 @@ def main(argv=None):
     p.add_argument("--desired", choices=DESIRED)
     p.add_argument("--brief-file", help="keep this file as the member's first task text")
     p.set_defaults(func=cmd_set)
+
+    p = sub.add_parser("launch", help="start a long run that outlives your turn (a session of its own, output to its log, "
+                                      "ALL_DONE exit=<code> at the end) and put it on the roster as set --running would")
+    p.add_argument("name")
+    p.add_argument("agent", help="the member whose run it is (usually you)")
+    p.add_argument("--log", required=True, help="the file its output goes to (appended)")
+    p.add_argument("--running", help="what the run does, in a few words (default: the command)")
+    p.add_argument("--run", dest="run_name", help="a name for it, when the member has several runs")
+    p.add_argument("--for", dest="for_task", help="the plan task it is for")
+    p.add_argument("--log-every", help="how often it writes its log, such as 90m, when that is rarer than 30 min")
+    p.add_argument("--job", help="the Slurm job number(s), when it waits on jobs")
+    p.set_defaults(func=cmd_launch)  # the command comes after -- (main keeps it away from the parser)
 
     p = sub.add_parser("members", help="print a post's send_message arguments: topic, to and bcc (with --subject and "
                                        "--body-file, the whole post, as it is to send)")
@@ -4165,7 +4251,12 @@ def main(argv=None):
     p = sub.add_parser("list", help="all boards on this machine")
     p.set_defaults(func=cmd_list)
 
+    argv, run_command = list(sys.argv[1:] if argv is None else argv), []
+    if argv[:1] == ["launch"] and "--" in argv:  # what launch starts goes after --, untouched by the parser
+        cut = argv.index("--")
+        argv, run_command = argv[:cut], argv[cut + 1:]
     args = parser.parse_args(argv)
+    args.run_command = run_command
     if getattr(args, "self_to", False):  # recipients() reads it, whichever command builds the post
         os.environ["ORRERY_BOARD_SELF_TO"] = "1"
     refuse_when_closed(args)

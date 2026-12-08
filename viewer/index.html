@@ -231,6 +231,20 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .meter { display: block; width: 40px; height: 4px; overflow: hidden; border-radius: 3px; background: rgb(var(--amber-rgb) / .18); }
 .meter i { display: block; height: 100%; border-radius: 3px; background: var(--line); }
 .meter.hot i { background: var(--alert); }
+/* Usage limits: a chip with the highest limit the board's members draw on, and a panel with every limit */
+.stat.usage { padding: 2px 9px 2px 7px; border: 1px solid var(--hair); border-radius: 999px; background: none; font: inherit;
+              font-size: 13px; color: var(--ink-dim); cursor: pointer; }
+.stat.usage:hover { background: var(--hover); color: var(--ink); }
+.stat.usage .i { width: 13px; height: 13px; }
+.stat.usage.hot { border-color: rgb(var(--amber-rgb) / .6); } .stat.usage.hot b { color: var(--amber); }
+.stat.usage.crit { border-color: rgb(var(--alert-rgb) / .6); } .stat.usage.crit b { color: var(--alert); }
+.u-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px 44px; gap: 10px; align-items: center; margin-top: 6px; }
+.u-row .meter { width: 100%; }
+.u-row .meter.warm i { background: var(--amber); }
+.u-pct { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+.u-sub { font-size: 11px; color: var(--ink-faint); }
+.k-head.u-head { grid-template-columns: minmax(0, 1fr) auto; }
+
 .flags { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
 .run { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11.5px; color: var(--ink-dim); }
 .run b { flex: none; font: 500 9.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--line); }
@@ -317,6 +331,7 @@ html.karte-open { overflow: hidden; }  /* the page under the karte holds still *
   .karte::before { content: ""; display: block; width: 36px; height: 4px; margin: 0 auto 10px; border-radius: 2px; background: var(--hair); }
 }
 @media (prefers-reduced-motion: reduce) { .karte { animation: none; } }
+@media (max-width: 389px) { .stat.usage .i { display: none; } }  /* the narrowest phones: the number alone keeps the bar on one line */
 .dot-state { position: absolute; right: 9px; top: 22px; width: 7px; height: 7px; border: 1px solid var(--ink-dim); border-radius: 50%; }
 .agent.work .dot-state { background: var(--line); border-color: var(--line); box-shadow: 0 0 8px rgb(var(--amber-rgb) / .5); }
 .agent.stop .dot-state { background: var(--ink-faint); border-color: var(--ink-faint); }
@@ -524,6 +539,7 @@ details.history { margin-top: 4px; }
   .alerts .need { flex: none; padding: 3px 10px 3px 9px; }
   .alerts .need .lbl { display: inline; }
   .stats { gap: 10px; }
+  .stat.usage { padding: 0; border: 0; gap: 4px; }  /* on a phone the bar has no room for a bordered chip */
   .actions .icon-btn { width: 30px; height: 30px; }
   .strip { grid-template-columns: minmax(0, 1fr); padding: 14px 16px 13px; }
   .pick-name { font-size: 22px; }
@@ -638,6 +654,7 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
       <span class="stat" id="workStat"><span class="pulse idle" id="pulse"></span><b id="nWork">0</b><span class="lbl" id="workLabel"></span></span>
       <span class="stat" id="waitStat"><svg class="i" aria-hidden="true"><use href="orrery/sprite.svg?v=2#i-clock"/></svg><b id="nWait">0</b><span class="lbl" id="waitLabel"></span></span>
       <span class="stat" id="stopStat" hidden><span class="idle-dot"></span><b id="nStop">0</b><span class="lbl" id="stopLabel"></span></span>
+      <button class="stat usage" id="usageChip" type="button" hidden><svg class="i" aria-hidden="true"><use href="lucide/icons.svg#i-activity"/></svg><b id="usagePct"></b><span class="lbl" id="usageLabel"></span></button>
     </div>
     <span class="clock" id="updated">––:––:––</span>
     <div class="actions">
@@ -690,6 +707,7 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="karte-back" id="karteBack" hidden><div class="karte" id="karte" role="dialog" aria-modal="true" aria-labelledby="karteName" tabindex="-1"></div></div>
+<div class="karte-back" id="usageBack" hidden><div class="karte" id="usagePanel" role="dialog" aria-modal="true" aria-labelledby="usageTitle" tabindex="-1"></div></div>
 <div class="swipe-hint" id="swipeHint" aria-hidden="true"></div>
 <script>
 "use strict";
@@ -707,6 +725,11 @@ const T = {
   noPosts: "No posts yet", noMatch: "No matching posts", working: "working", waiting: "waiting", stopped: "stopped",
   resumable: "resumable", unknown: "unknown", need: "flagged", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
   needCo: "coordinator", needCoTitle: "Members with something for the coordinator's rounds; nothing for you to do (click to go to the first)",
+  usage: "usage", usageTitle: "The usage limits of the providers this board's members draw on, the fullest first (click for all)",
+  u_title: "Usage limits", u_members: "{n} members", u_member: "1 member", u_resets: "resets {t}", u_unavailable: "no reading",
+  u_none: "None of this board's members draws on a provider with a usage limit the dashboard reads (local models have none).",
+  u_note: "From the dashboard (ORRERY's /api/quotas), read again every minute. 70 % turns amber, 85 % red.",
+  u_seen: "read {t}", u_error: "The dashboard did not answer: {e}",
   finished: "finished", finishedTitle: "Every task is done, nothing is left for the coordinator and nobody is working: have a look (a click marks it seen in this browser and opens the last [done] post for you)",
   copies: "copies", read: "read", missing: "Members this post did not reach",
   unconfirmed: "Members not checked (post too old for the dashboard's list; check Mail)", more: "Show all", less: "Collapse",
@@ -743,6 +766,7 @@ const T = {
   f_provider_stall: "provider stalled: {detail}", f_quiet: "working, but no activity for {minutes} min",
   f_unanswered: "woken by #{id} {minutes} min ago; idle, with no post, task, run or roster change of its own since",
   f_status_mismatch: "roster says {status}, plan says {plan}",
+  f_post_missed: "its post #{id} did not reach {missing}: no copy went there",
   f_unplanned_work: "roster says {status}, but its plan tasks are done: helping on a task the plan does not show? (that task's owner can add helpers)",
   untied: "no longer tied to", fld_helpers: "helpers", helpersTitle: "Helping the owner (plan task --helpers)", writtenAgo: "written {n} min ago",
   f_mail_blocked: "notice not confirmed delivered: if text is left in its input box, press Enter in its terminal (clears once it reads that mail)",
@@ -764,7 +788,8 @@ const T = {
   k_partners: "Talks most with", k_itsPosts: "Show its posts", k_copyName: "Copy name", k_copyBrief: "Copy brief path",
   k_model: "Model", k_runsOn: "Runs on", k_joined: "Joined", k_tookOver: "Took over from", k_handedTo: "Handed to", k_active: "Last active",
   fx_unanswered: "Read the post: if it still owes an answer, wake it; if not, the coordinator takes the mark off:",
-  fx_status_mismatch: "Fix the roster (set --status) or the plan; after a handover, its plan tasks move to the new member.",
+  fx_status_mismatch: "Make them agree: plan task <ID> --status sets the roster too; set --status fixes the roster alone. After a handover, its plan tasks move to the new member.",
+  fx_post_missed: "It sends the post to them again (members --to), or puts its gist in its next post; the coordinator's round asks it to.",
   fx_unplanned_work: "Find the task it helps with (its posts); that task's owner adds it as a helper.",
   fx_done_unmarked: "If those tasks are finished, they are marked done in the plan (plan task <ID> --status done).",
   fx_compacted: "It should re-read `orrery-board skill` and the board lines of its task; the coordinator's round reminds it.",
@@ -1120,6 +1145,87 @@ function closeKarte() {
   document.documentElement.classList.remove("karte-open");
   if (karteReturn && karteReturn.isConnected) karteReturn.focus({ preventScroll: true });
   karteReturn = null;
+}
+
+// ── usage limits ──
+// The dashboard reads each provider's usage limits (its /api/quotas). A member draws on the one its live row names; local
+// models, and providers the dashboard does not read, have none.
+let quotaData = null, quotaAt = 0;
+const QUOTA_LABEL = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", "opencode-go": "OpenCode Go", dsh: "DeepSeek" };
+function quotaOf(live) {
+  if (!live) return null;
+  const program = live.program || "", harness = live.harness_kind || "";
+  if (live.provider === "opencode-go") return "opencode-go";
+  if (program === "claude-code" || harness === "claude") return "claude";
+  if (program.startsWith("codex") || harness === "codex") return "codex";
+  if (program === "antigravity" || harness === "antigravity") return "antigravity";
+  if (harness === "dsh" && live.provider === "deepseek") return "dsh";
+  return null;
+}
+function boardQuotas() {  // the providers this board's members draw on, each with its limits, the fullest first
+  if (!lastBoard || !quotaData || !Array.isArray(quotaData.providers)) return [];
+  const users = {};
+  lastBoard.members.filter((m) => m.desired !== "left").forEach((m) => {
+    const q = quotaOf(m.live);
+    if (q) (users[q] = users[q] || []).push(m.agent);
+  });
+  const fullest = (q) => (q.buckets[0] || {}).used_percent || 0;
+  return quotaData.providers.filter((q) => users[q.provider]).map((q) => ({
+    label: QUOTA_LABEL[q.provider] || q.provider, users: users[q.provider],
+    buckets: (q.buckets || []).filter((b) => typeof b.used_percent === "number").sort((a, b) => b.used_percent - a.used_percent)
+  })).sort((a, b) => fullest(b) - fullest(a));
+}
+function resetIn(seconds) {
+  if (!seconds) return "–";
+  const minutes = Math.round((seconds * 1000 - Date.now()) / 60000);
+  if (minutes <= 0) return T.justNow;
+  if (minutes < 60) return `in ${minutes} min`;
+  if (minutes < 60 * 24) return `in ${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
+  const d = new Date(seconds * 1000);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+function usageHtml(list) {
+  const head = `<div class="k-head u-head"><div><div class="k-name" id="usageTitle">${esc(T.u_title)}</div><div class="k-sub">${esc(current || "")}</div></div>
+    <button type="button" class="k-close" data-usage-close aria-label="${esc(T.k_close)}" title="${esc(T.k_close)}">${CLOSE_GLYPH}</button></div>`;
+  if (quotaData && quotaData.error) return head + `<section class="k-sec"><p class="k-dim">${esc(T.u_error.replace("{e}", quotaData.error))}</p></section>`;
+  if (!list.length) return head + `<section class="k-sec"><p class="k-dim">${esc(T.u_none)}</p></section>`;
+  return head + list.map((q) => `<section class="k-sec"><h4>${esc(q.label)} · ${esc(q.users.length === 1 ? T.u_member : T.u_members.replace("{n}", q.users.length))}</h4>`
+    + (q.buckets.length ? q.buckets.map((b) => {
+      const pct = Math.round(b.used_percent);
+      return `<div class="u-row"><div><div>${esc(b.label || b.id)}</div><div class="u-sub">${esc(T.u_resets.replace("{t}", resetIn(b.resets_at)))}</div></div>`
+        + `<span class="meter${pct >= 85 ? " hot" : pct >= 70 ? " warm" : ""}"><i style="width: ${Math.min(100, pct)}%"></i></span><span class="u-pct">${pct}%</span></div>`;
+    }).join("") : `<p class="k-dim">${esc(T.u_unavailable)}</p>`)
+    + `<div class="u-sub" style="margin-top: 6px">${esc(q.users.join(", "))}</div></section>`).join("")
+    + `<p class="k-note">${esc(T.u_note)}</p>`;
+}
+function renderUsage() {
+  const list = current ? boardQuotas() : [], top = list.length ? list[0].buckets[0] : null, chip = $("usageChip");
+  chip.hidden = !list.length;
+  const pct = top ? Math.round(top.used_percent) : null;
+  $("usagePct").textContent = pct === null ? "–" : pct + "%";
+  chip.classList.toggle("hot", pct !== null && pct >= 70 && pct < 85);
+  chip.classList.toggle("crit", pct !== null && pct >= 85);
+  chip.title = top ? `${T.usageTitle} · ${list[0].label} ${top.label || top.id} ${pct}%` : T.usageTitle;
+  if (!$("usageBack").hidden) $("usagePanel").innerHTML = usageHtml(list);
+}
+function refreshQuotas() {  // the board server asks the dashboard at most once a minute; so does the page
+  if (Date.now() - quotaAt < 60000) { renderUsage(); return; }
+  quotaAt = Date.now();
+  get("/api/quotas").then((data) => { quotaData = data; renderUsage(); })
+    .catch((error) => { quotaData = { error: String((error && error.message) || error) }; renderUsage(); });
+}
+function openUsage() {
+  $("usagePanel").innerHTML = usageHtml(boardQuotas());
+  $("usageBack").hidden = false;
+  document.documentElement.classList.add("karte-open");
+  $("usagePanel").focus({ preventScroll: true });
+}
+function closeUsage() {
+  if ($("usageBack").hidden) return;
+  $("usageBack").hidden = true;
+  document.documentElement.classList.remove("karte-open");
+  const card = $("usagePanel");
+  card.style.transition = card.style.transform = card.style.opacity = "";
 }
 
 // ── board heading ──
@@ -1822,48 +1928,58 @@ $("karteBack").addEventListener("click", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && karteFor) { event.stopPropagation(); closeKarte(); }
+  else if (event.key === "Escape" && !$("usageBack").hidden) { event.stopPropagation(); closeUsage(); }
 }, true);
-// A finger can also swipe the karte away to the left. The card follows it, and goes once it has moved a fifth of its width
-// (or on a quick flick); otherwise it springs back. A mostly vertical move scrolls the card as before.
-let swipe = null;
-$("karte").addEventListener("pointerdown", (event) => {
-  if (event.pointerType === "touch" && event.isPrimary)
-    swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, t: event.timeStamp, dx: 0, sideways: null };
+$("usageChip").addEventListener("click", openUsage);
+$("usageBack").addEventListener("click", (event) => {
+  if (Date.now() < quietClickUntil) return;
+  if (event.target === $("usageBack") || event.target.closest("[data-usage-close]")) closeUsage();
 });
-$("karte").addEventListener("pointermove", (event) => {
-  if (!swipe || event.pointerId !== swipe.id) return;
-  const card = $("karte"), dx = event.clientX - swipe.x, dy = event.clientY - swipe.y;
-  if (swipe.sideways === null) {
-    if (Math.hypot(dx, dy) < 10) return;
-    swipe.sideways = dx < 0 && Math.abs(dx) > 1.5 * Math.abs(dy);
-    if (!swipe.sideways) { swipe = null; return; }
-    card.style.transition = "none";
-  }
-  swipe.dx = Math.min(0, dx);
-  card.style.transform = `translateX(${swipe.dx}px)`;
-  card.style.opacity = String(Math.max(.5, 1 + swipe.dx / (1.5 * card.offsetWidth)));
-});
-function endSwipe(event) {
-  if (!swipe || event.pointerId !== swipe.id) return;
-  const card = $("karte"), { dx, t, sideways } = swipe;
-  swipe = null;
-  if (!sideways) return;
-  quietClickUntil = Date.now() + 400;  // the lifted finger does not also press what it was on
-  const flick = dx < -40 && dx / Math.max(1, event.timeStamp - t) < -.5;
-  if (event.type === "pointerup" && (dx < -card.offsetWidth / 5 || flick)) {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { closeKarte(); return; }
-    card.style.transition = "transform .18s ease-in, opacity .18s ease-in";
-    card.style.transform = "translateX(-110%)";
-    card.style.opacity = "0";
-    const who = karteFor;
-    setTimeout(() => { if (karteFor === who) closeKarte(); }, 180);
-  } else {
-    card.style.transition = "transform .2s ease-out, opacity .2s ease-out";
-    card.style.transform = card.style.opacity = "";
-  }
+// A finger can also swipe a card (the karte, the usage limits) away to the left. The card follows it, and goes once it has
+// moved a fifth of its width (or on a quick flick); otherwise it springs back. A mostly vertical move scrolls it as before.
+function swipeAway(card, close, opened) {
+  let swipe = null;
+  card.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "touch" && event.isPrimary)
+      swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, t: event.timeStamp, dx: 0, sideways: null };
+  });
+  card.addEventListener("pointermove", (event) => {
+    if (!swipe || event.pointerId !== swipe.id) return;
+    const dx = event.clientX - swipe.x, dy = event.clientY - swipe.y;
+    if (swipe.sideways === null) {
+      if (Math.hypot(dx, dy) < 10) return;
+      swipe.sideways = dx < 0 && Math.abs(dx) > 1.5 * Math.abs(dy);
+      if (!swipe.sideways) { swipe = null; return; }
+      card.style.transition = "none";
+    }
+    swipe.dx = Math.min(0, dx);
+    card.style.transform = `translateX(${swipe.dx}px)`;
+    card.style.opacity = String(Math.max(.5, 1 + swipe.dx / (1.5 * card.offsetWidth)));
+  });
+  const end = (event) => {
+    if (!swipe || event.pointerId !== swipe.id) return;
+    const { dx, t, sideways } = swipe;
+    swipe = null;
+    if (!sideways) return;
+    quietClickUntil = Date.now() + 400;  // the lifted finger does not also press what it was on
+    const flick = dx < -40 && dx / Math.max(1, event.timeStamp - t) < -.5;
+    if (event.type === "pointerup" && (dx < -card.offsetWidth / 5 || flick)) {
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) { close(); return; }
+      card.style.transition = "transform .18s ease-in, opacity .18s ease-in";
+      card.style.transform = "translateX(-110%)";
+      card.style.opacity = "0";
+      const what = opened();
+      setTimeout(() => { if (opened() === what) close(); }, 180);
+    } else {
+      card.style.transition = "transform .2s ease-out, opacity .2s ease-out";
+      card.style.transform = card.style.opacity = "";
+    }
+  };
+  card.addEventListener("pointerup", end);
+  card.addEventListener("pointercancel", end);
 }
-$("karte").addEventListener("pointerup", endSwipe);
-$("karte").addEventListener("pointercancel", endSwipe);
+swipeAway($("karte"), closeKarte, () => karteFor);
+swipeAway($("usagePanel"), closeUsage, () => !$("usageBack").hidden && current);
 
 // A portrait the dashboard lacks: drop the picture and keep the initials.
 document.addEventListener("error", (event) => {
@@ -1958,6 +2074,7 @@ async function refreshOnce() {
   try {
     if (current) await refreshBoard();
     else renderIndex(boards = sortBoards((await get("/api/boards")).boards));
+    renderUsage();  // the chip goes with the page of boards; a board's page reads the limits below
     clock.textContent = new Date().toTimeString().slice(0, 8);
     clock.classList.remove("err");
     clock.title = T.updated;
@@ -1985,6 +2102,7 @@ async function refreshBoard() {
   paintForYou();
   renderForYou();
   renderKarte();
+  refreshQuotas();
 }
 
 // ── the page of boards ──
@@ -2058,6 +2176,8 @@ $("workLabel").textContent = T.working;
 $("waitLabel").textContent = T.waiting;
 $("stopLabel").textContent = T.stopped;
 $("needLabel").textContent = T.need;
+$("usageLabel").textContent = T.usage;
+$("usageChip").title = T.usageTitle;
 $("finishedLabel").textContent = T.finished;
 $("finished").title = T.finishedTitle;
 $("needCoLabel").textContent = T.needCo;
