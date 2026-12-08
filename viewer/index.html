@@ -1166,17 +1166,26 @@ function leftOf(bucket) {  // what is left of a limit, in percent
   const left = typeof bucket.remaining_percent === "number" ? bucket.remaining_percent : 100 - bucket.used_percent;
   return Math.max(0, Math.min(100, Math.round(left)));
 }
+// Antigravity keeps one limit per model family (Gemini; Claude and GPT): a family's limit shows only when a member runs it.
+const THIRD_PARTY = /claude|gpt|sonnet|opus|haiku/i;
+function bucketWanted(provider, bucket, models) {
+  if (provider !== "antigravity") return true;
+  return /^3p/.test(bucket.id || "") ? models.some((m) => THIRD_PARTY.test(m)) : models.some((m) => !THIRD_PARTY.test(m));
+}
 function boardQuotas() {  // the providers this board's members draw on, each with its limits, the least left first
   if (!lastBoard || !quotaData || !Array.isArray(quotaData.providers)) return [];
-  const users = {};
+  const users = {}, models = {};
   lastBoard.members.filter((m) => m.desired !== "left").forEach((m) => {
     const q = quotaOf(m.live);
-    if (q) (users[q] = users[q] || []).push(m.agent);
+    if (!q) return;
+    (users[q] = users[q] || []).push(m.agent);
+    (models[q] = models[q] || []).push([m.live.model, m.live.model_id, m.live.model_raw].filter(Boolean).join(" "));
   });
   const least = (q) => (q.buckets.length ? leftOf(q.buckets[0]) : 101);
   return quotaData.providers.filter((q) => users[q.provider]).map((q) => ({
     label: QUOTA_LABEL[q.provider] || q.provider, users: users[q.provider],
-    buckets: (q.buckets || []).filter((b) => typeof b.used_percent === "number" || typeof b.remaining_percent === "number")
+    buckets: (q.buckets || []).filter((b) => (typeof b.used_percent === "number" || typeof b.remaining_percent === "number")
+                                             && bucketWanted(q.provider, b, models[q.provider]))
       .sort((a, b) => leftOf(a) - leftOf(b))
   })).sort((a, b) => least(a) - least(b));
 }
