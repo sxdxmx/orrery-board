@@ -1949,7 +1949,7 @@ $("usageBack").addEventListener("click", (event) => {
   if (Date.now() < quietClickUntil) return;
   if (event.target === $("usageBack") || event.target.closest("[data-usage-close]")) closeUsage();
 });
-// A finger can also swipe a card (the karte, the usage limits) away to the left. The card follows it, and goes once it has
+// A finger can also swipe a card (the karte, the usage limits) away to either side. The card follows it, and goes once it has
 // moved a fifth of its width (or on a quick flick); otherwise it springs back. A mostly vertical move scrolls it as before.
 function swipeAway(card, close, opened) {
   let swipe = null;
@@ -1962,13 +1962,13 @@ function swipeAway(card, close, opened) {
     const dx = event.clientX - swipe.x, dy = event.clientY - swipe.y;
     if (swipe.sideways === null) {
       if (Math.hypot(dx, dy) < 10) return;
-      swipe.sideways = dx < 0 && Math.abs(dx) > 1.5 * Math.abs(dy);
+      swipe.sideways = Math.abs(dx) > 1.5 * Math.abs(dy);
       if (!swipe.sideways) { swipe = null; return; }
       card.style.transition = "none";
     }
-    swipe.dx = Math.min(0, dx);
-    card.style.transform = `translateX(${swipe.dx}px)`;
-    card.style.opacity = String(Math.max(.5, 1 + swipe.dx / (1.5 * card.offsetWidth)));
+    swipe.dx = dx;
+    card.style.transform = `translateX(${dx}px)`;
+    card.style.opacity = String(Math.max(.5, 1 - Math.abs(dx) / (1.5 * card.offsetWidth)));
   });
   const end = (event) => {
     if (!swipe || event.pointerId !== swipe.id) return;
@@ -1976,11 +1976,11 @@ function swipeAway(card, close, opened) {
     swipe = null;
     if (!sideways) return;
     quietClickUntil = Date.now() + 400;  // the lifted finger does not also press what it was on
-    const flick = dx < -40 && dx / Math.max(1, event.timeStamp - t) < -.5;
-    if (event.type === "pointerup" && (dx < -card.offsetWidth / 5 || flick)) {
+    const flick = Math.abs(dx) > 40 && Math.abs(dx) / Math.max(1, event.timeStamp - t) > .5;
+    if (event.type === "pointerup" && (Math.abs(dx) > card.offsetWidth / 5 || flick)) {
       if (matchMedia("(prefers-reduced-motion: reduce)").matches) { close(); return; }
       card.style.transition = "transform .18s ease-in, opacity .18s ease-in";
-      card.style.transform = "translateX(-110%)";
+      card.style.transform = `translateX(${Math.sign(dx) * 110}%)`;
       card.style.opacity = "0";
       const what = opened();
       setTimeout(() => { if (opened() === what) close(); }, 180);
