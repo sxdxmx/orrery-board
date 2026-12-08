@@ -725,10 +725,10 @@ const T = {
   noPosts: "No posts yet", noMatch: "No matching posts", working: "working", waiting: "waiting", stopped: "stopped",
   resumable: "resumable", unknown: "unknown", need: "flagged", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
   needCo: "coordinator", needCoTitle: "Members with something for the coordinator's rounds; nothing for you to do (click to go to the first)",
-  usage: "usage", usageTitle: "The usage limits of the providers this board's members draw on, the fullest first (click for all)",
+  usage: "left", usageTitle: "What is left of the usage limits this board's members draw on, the least first (click for all)",
   u_title: "Usage limits", u_members: "{n} members", u_member: "1 member", u_resets: "resets {t}", u_unavailable: "no reading",
   u_none: "None of this board's members draws on a provider with a usage limit the dashboard reads (local models have none).",
-  u_note: "From the dashboard (ORRERY's /api/quotas), read again every minute. 70 % turns amber, 85 % red.",
+  u_note: "What is left of each limit, from the dashboard (ORRERY's /api/quotas), read again every minute. 30 % left turns amber, 15 % red.",
   u_seen: "read {t}", u_error: "The dashboard did not answer: {e}",
   finished: "finished", finishedTitle: "Every task is done, nothing is left for the coordinator and nobody is working: have a look (a click marks it seen in this browser and opens the last [done] post for you)",
   copies: "copies", read: "read", missing: "Members this post did not reach",
@@ -1162,18 +1162,23 @@ function quotaOf(live) {
   if (harness === "dsh" && live.provider === "deepseek") return "dsh";
   return null;
 }
-function boardQuotas() {  // the providers this board's members draw on, each with its limits, the fullest first
+function leftOf(bucket) {  // what is left of a limit, in percent
+  const left = typeof bucket.remaining_percent === "number" ? bucket.remaining_percent : 100 - bucket.used_percent;
+  return Math.max(0, Math.min(100, Math.round(left)));
+}
+function boardQuotas() {  // the providers this board's members draw on, each with its limits, the least left first
   if (!lastBoard || !quotaData || !Array.isArray(quotaData.providers)) return [];
   const users = {};
   lastBoard.members.filter((m) => m.desired !== "left").forEach((m) => {
     const q = quotaOf(m.live);
     if (q) (users[q] = users[q] || []).push(m.agent);
   });
-  const fullest = (q) => (q.buckets[0] || {}).used_percent || 0;
+  const least = (q) => (q.buckets.length ? leftOf(q.buckets[0]) : 101);
   return quotaData.providers.filter((q) => users[q.provider]).map((q) => ({
     label: QUOTA_LABEL[q.provider] || q.provider, users: users[q.provider],
-    buckets: (q.buckets || []).filter((b) => typeof b.used_percent === "number").sort((a, b) => b.used_percent - a.used_percent)
-  })).sort((a, b) => fullest(b) - fullest(a));
+    buckets: (q.buckets || []).filter((b) => typeof b.used_percent === "number" || typeof b.remaining_percent === "number")
+      .sort((a, b) => leftOf(a) - leftOf(b))
+  })).sort((a, b) => least(a) - least(b));
 }
 function resetIn(seconds) {
   if (!seconds) return "–";
@@ -1191,9 +1196,9 @@ function usageHtml(list) {
   if (!list.length) return head + `<section class="k-sec"><p class="k-dim">${esc(T.u_none)}</p></section>`;
   return head + list.map((q) => `<section class="k-sec"><h4>${esc(q.label)} · ${esc(q.users.length === 1 ? T.u_member : T.u_members.replace("{n}", q.users.length))}</h4>`
     + (q.buckets.length ? q.buckets.map((b) => {
-      const pct = Math.round(b.used_percent);
+      const left = leftOf(b);
       return `<div class="u-row"><div><div>${esc(b.label || b.id)}</div><div class="u-sub">${esc(T.u_resets.replace("{t}", resetIn(b.resets_at)))}</div></div>`
-        + `<span class="meter${pct >= 85 ? " hot" : pct >= 70 ? " warm" : ""}"><i style="width: ${Math.min(100, pct)}%"></i></span><span class="u-pct">${pct}%</span></div>`;
+        + `<span class="meter${left <= 15 ? " hot" : left <= 30 ? " warm" : ""}"><i style="width: ${left}%"></i></span><span class="u-pct">${left}%</span></div>`;
     }).join("") : `<p class="k-dim">${esc(T.u_unavailable)}</p>`)
     + `<div class="u-sub" style="margin-top: 6px">${esc(q.users.join(", "))}</div></section>`).join("")
     + `<p class="k-note">${esc(T.u_note)}</p>`;
@@ -1201,11 +1206,11 @@ function usageHtml(list) {
 function renderUsage() {
   const list = current ? boardQuotas() : [], top = list.length ? list[0].buckets[0] : null, chip = $("usageChip");
   chip.hidden = !list.length;
-  const pct = top ? Math.round(top.used_percent) : null;
-  $("usagePct").textContent = pct === null ? "–" : pct + "%";
-  chip.classList.toggle("hot", pct !== null && pct >= 70 && pct < 85);
-  chip.classList.toggle("crit", pct !== null && pct >= 85);
-  chip.title = top ? `${T.usageTitle} · ${list[0].label} ${top.label || top.id} ${pct}%` : T.usageTitle;
+  const left = top ? leftOf(top) : null;
+  $("usagePct").textContent = left === null ? "–" : left + "%";
+  chip.classList.toggle("hot", left !== null && left <= 30 && left > 15);
+  chip.classList.toggle("crit", left !== null && left <= 15);
+  chip.title = top ? `${T.usageTitle} · ${list[0].label} ${top.label || top.id}: ${left}% ${T.usage}` : T.usageTitle;
   if (!$("usageBack").hidden) $("usagePanel").innerHTML = usageHtml(list);
 }
 function refreshQuotas() {  // the board server asks the dashboard at most once a minute; so does the page
