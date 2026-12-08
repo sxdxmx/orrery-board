@@ -184,10 +184,10 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .face::after { content: ""; position: absolute; inset: 0; mix-blend-mode: soft-light;
   background: radial-gradient(circle at 30% 25%, rgb(255 255 255 / .35), transparent 45%), radial-gradient(circle at 70% 85%, rgb(0 0 0 / .3), transparent 50%); }
 .ring { position: absolute; inset: -3px; border: 1.5px solid transparent; border-radius: 50%; pointer-events: none; }
-.agent.work .ring { border-top-color: var(--line); border-right-color: var(--line); animation: spin 2.8s linear infinite;
+.agent.work .ring, .k-head.work .ring { border-top-color: var(--line); border-right-color: var(--line); animation: spin 2.8s linear infinite;
                     box-shadow: 0 0 0 1px rgb(var(--amber-rgb) / .1); }
-.agent.unknown .ring { border: 1px dashed var(--ink-faint); }
-.agent.stop .face { opacity: .55; }
+.agent.unknown .ring, .k-head.unknown .ring { border: 1px dashed var(--ink-faint); }
+.agent.stop .face, .k-head.stop .face { opacity: .55; }
 .agent.flag-hard .face { box-shadow: 0 0 0 1.5px rgb(var(--alert-rgb) / .75); }
 .coin { position: absolute; right: -5px; bottom: -5px; z-index: 2; display: grid; place-items: center; width: 19px; height: 19px;
         border-radius: 50%; background: var(--coin); border: 1px solid var(--coin-edge); }
@@ -246,6 +246,66 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .extra dd + dt { margin-top: 7px; }
 .extra dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .extra .files { font: 11px/1.6 var(--mono); }
+/* The karte: one member at a glance. A click on the name opens it; on a phone, holding the name (a tap still copies). */
+.cname { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.karte-back { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / .42); }
+.karte-back[hidden] { display: none; }
+.karte { position: relative; width: min(460px, 100%); max-height: min(680px, calc(100vh - 32px)); overflow-y: auto; overscroll-behavior: contain;
+         padding: 16px 18px 18px; border: 1px solid var(--hair); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow);
+         font-size: 13px; line-height: 1.5; color: var(--ink); outline: none; }
+.k-head { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.k-head .medal { width: 44px; height: 44px; margin: 0; }
+.k-name { font: 500 19px/1.2 var(--serif); letter-spacing: .01em; overflow-wrap: anywhere; }
+.k-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; margin-top: 3px; font-size: 11.5px; color: var(--ink-dim); }
+.k-sub .role { margin: 0; }
+.k-close { display: grid; place-items: center; align-self: start; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px;
+           background: none; color: var(--ink-dim); cursor: pointer; }
+.k-close:hover { background: var(--hover); color: var(--ink); }
+.k-close svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.k-sec { margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--hair-2); }
+.k-sec h4 { margin: 0 0 5px; font: 500 9.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ink-faint); }
+.k-dim { color: var(--ink-dim); font-size: 12px; }
+.k-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; margin-top: 3px; }
+.k-text { min-width: 0; overflow-wrap: anywhere; }
+.k-task { display: flex; align-items: baseline; gap: 7px; width: 100%; padding: 3px 0; border: 0; background: none; color: inherit;
+          font: inherit; text-align: left; cursor: pointer; }
+.k-task:hover .k-text { color: var(--amber); }
+.k-post { display: block; width: 100%; margin-top: 5px; padding: 7px 9px; border: 1px solid var(--hair-2); border-radius: 8px;
+          background: var(--panel-2); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.k-post:hover { border-color: var(--hair); }
+.k-top { display: flex; align-items: baseline; gap: 8px; }
+.k-when { flex: none; margin-left: auto; font: 11px var(--mono); color: var(--ink-faint); }
+.k-subj { display: block; margin-top: 2px; font-weight: 500; overflow-wrap: anywhere; }
+.k-gist { display: block; margin-top: 2px; font-size: 12px; color: var(--ink-dim); overflow-wrap: anywhere; }
+.k-note { display: block; margin-top: 4px; font-size: 11.5px; color: var(--ink-dim); }
+.k-note.warn { color: var(--amber); }
+.k-people { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; }
+.k-pair { display: inline-flex; align-items: center; gap: 5px; }
+.k-fix { margin: 2px 0 0 18px; font-size: 12px; color: var(--ink-dim); }
+.k-cmd { display: block; width: calc(100% - 18px); margin: 4px 0 0 18px; padding: 6px 8px; border: 1px solid var(--hair-2); border-radius: 7px;
+         background: var(--panel-2); color: var(--ink); font: 11px/1.45 var(--mono); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.k-cmd:hover { border-color: rgb(var(--amber-rgb) / .5); }
+.k-cmd.flat { width: 100%; margin-left: 0; }
+.k-tail { margin-top: 2px; font: 11px/1.45 var(--mono); color: var(--ink-dim); overflow-wrap: anywhere; }
+.k-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 0; }
+.k-dl dt { font-size: 11px; color: var(--ink-faint); }
+.k-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.k-dl .files { font: 11.5px/1.55 var(--mono); }
+.k-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.k-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border: 1px solid var(--hair); border-radius: 999px;
+         background: none; color: var(--ink); font-size: 12px; cursor: pointer; }
+.k-btn:hover { background: var(--hover); }
+.k-btn .i { width: 12px; height: 12px; }
+.karte .brief { margin-top: 8px; }
+html.karte-open { overflow: hidden; }  /* the page under the karte holds still */
+@keyframes karte-up { from { transform: translateY(28px); opacity: .5; } }
+@media (max-width: 819px) {  /* a sheet from the bottom, over the tab bar */
+  .karte-back { place-items: end stretch; padding: 0; }
+  .karte { width: 100%; max-height: 84vh; padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); border-bottom: 0;
+           border-radius: 16px 16px 0 0; animation: karte-up .24s cubic-bezier(.22, .75, .25, 1); }
+  .karte::before { content: ""; display: block; width: 36px; height: 4px; margin: 0 auto 10px; border-radius: 2px; background: var(--hair); }
+}
+@media (prefers-reduced-motion: reduce) { .karte { animation: none; } }
 .dot-state { position: absolute; right: 9px; top: 22px; width: 7px; height: 7px; border: 1px solid var(--ink-dim); border-radius: 50%; }
 .agent.work .dot-state { background: var(--line); border-color: var(--line); box-shadow: 0 0 8px rgb(var(--amber-rgb) / .5); }
 .agent.stop .dot-state { background: var(--ink-faint); border-color: var(--ink-faint); }
@@ -423,7 +483,7 @@ details.history { margin-top: 4px; }
             background: rgb(var(--amber-rgb) / .09); pointer-events: none; will-change: transform;
             transition: transform .3s cubic-bezier(.2, .8, .2, 1), width .3s cubic-bezier(.2, .8, .2, 1); }
 .tabbar .alert { position: absolute; top: 4px; left: calc(50% + 7px); width: 7px; height: 7px; border-radius: 50%; background: var(--alert); }
-.toast { position: fixed; right: 20px; bottom: 20px; z-index: 50; max-width: min(430px, calc(100vw - 40px)); padding: 10px 14px;
+.toast { position: fixed; right: 20px; bottom: 20px; z-index: 70; max-width: min(430px, calc(100vw - 40px)); padding: 10px 14px;
          border: 1px solid rgb(var(--ink-rgb) / .1); border-radius: 8px; background: var(--glass); box-shadow: var(--shadow);
          -webkit-backdrop-filter: blur(18px) saturate(1.1); backdrop-filter: blur(18px) saturate(1.1);
          font: 11px/1.45 var(--mono); letter-spacing: .03em; color: var(--ink); overflow-wrap: anywhere;
@@ -613,6 +673,7 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
   </nav>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="karte-back" id="karteBack" hidden><div class="karte" id="karte" role="dialog" aria-modal="true" aria-labelledby="karteName" tabindex="-1"></div></div>
 <div class="swipe-hint" id="swipeHint" aria-hidden="true"></div>
 <script>
 "use strict";
@@ -672,7 +733,32 @@ const T = {
   clipboardSilent: "the clipboard did not answer", clipboardRefused: "the browser refused to copy",
   notLoaded: "#{id} is not in this list", justNow: "just now", minutesAgo: "{n} min ago", hoursAgo: "{n} h ago",
   toLight: "Switch to light", toDark: "Switch to dark", refresh: "Refresh now",
-  notePosts: "Dashed names got a copy (bcc: delivered without waking). ✓ shows only when the recipient marked the post read in Mail (most agents do not). Click a name to copy it."
+  notePosts: "Dashed names got a copy (bcc: delivered without waking). ✓ shows only when the recipient marked the post read in Mail (most agents do not). Click a name to copy it.",
+  f_done_unmarked: "#{id} says [done], but the plan still shows {tasks} open",
+  f_compacted: "its conversation was summarized (compacted) {when}: the board's rules may have dropped out of it",
+  karteTitle: "Click: this member at a glance (on a phone, hold the name; a tap copies it)",
+  k_close: "Close", k_now: "Now", k_flags: "Needs a look", k_posts: "Posts", k_who: "Who",
+  k_updated: "roster updated {t}", k_noOpen: "No open plan tasks", k_doneN: "{n} done", k_helping: "helping",
+  k_waitsOn: "waits for {list}", k_lastRun: "Last run", k_lastPost: "Its last post", k_lastWoke: "Last post that woke it",
+  k_from: "from {who}", k_answered: "it posted after this", k_unanswered: "no post of its own since",
+  k_noPost: "No post of its own yet", k_counts: "{sent} sent · woken {to} times · {bcc} copies", k_loaded: "among the {n} posts loaded",
+  k_partners: "Talks most with", k_itsPosts: "Show its posts", k_copyName: "Copy name", k_copyBrief: "Copy brief path",
+  k_model: "Model", k_runsOn: "Runs on", k_joined: "Joined", k_tookOver: "Took over from", k_handedTo: "Handed to", k_active: "Last active",
+  fx_unanswered: "Read the post: if it still owes an answer, wake it; if not, the coordinator takes the mark off:",
+  fx_status_mismatch: "Fix the roster (set --status) or the plan; after a handover, its plan tasks move to the new member.",
+  fx_unplanned_work: "Find the task it helps with (its posts); that task's owner adds it as a helper.",
+  fx_done_unmarked: "If those tasks are finished, they are marked done in the plan (plan task <ID> --status done).",
+  fx_compacted: "It should re-read `orrery-board skill` and the board lines of its task; the coordinator's round reminds it.",
+  fx_run_ended: "It should check the result, post [done] and clear the run (set --running '').",
+  fx_run_maybe_ended: "If the run is over, it should post [done] and clear it (set --running '').",
+  fx_log_quiet: "Stuck or over? A run that writes rarely says so with set --log-every. Its log's last lines:",
+  fx_log_missing: "The member points set --log at the real log.",
+  fx_eta_passed: "The member puts a new ETA in the plan (plan task <ID> --eta HH:MM).",
+  fx_quiet: "Look at its screen on the dashboard; ask it if it seems stuck.",
+  fx_blocked: "See what blocks it; it may need the owner's decision.",
+  fx_not_running: "Resume it (or mark it paused if it is meant to rest):",
+  fx_not_listed: "The dashboard does not list it: check the name, or whether it was retired.",
+  fx_provider_stall: "Its model provider is not answering; it may come back by itself, or need a restart."
 };
 const HARD = new Set(["blocked", "not_listed", "not_running", "provider_stall", "mail_blocked", "on_prompt"]);  // the rest are worth a look, not an alarm
 const NOTE = new Set(["run_just_ended", "log_pending"]);  // these only tell: no warning sign, not counted as flagged
@@ -812,7 +898,7 @@ function context(live) {
 }
 
 function nameButton(name, cls) {
-  return `<button type="button" class="${cls}" data-copy="${esc(name)}" title="${esc(T.copyName)}">${esc(name)}</button>`;
+  return `<button type="button" class="${cls}" data-copy="${esc(name)}" title="${esc(cls === "cname" ? T.karteTitle : T.copyName)}">${esc(name)}</button>`;
 }
 
 // ── members ──
@@ -873,6 +959,132 @@ function renderStats(active) {
   $("needCount").textContent = need;
   $("need").hidden = !need;
   $("tabAlert").hidden = !need;
+}
+
+// ── the karte: one member at a glance ──
+// A click on a member's name opens it; on a phone, holding the name does (a tap still copies it). It is drawn from what
+// the page already holds (the board and its posts), again with every refresh while it stays open.
+let karteFor = null, karteBoard = null, karteReturn = null;
+const FINISHED = new Set(["done", "dropped"]);
+const FIX_CMD = {  // the command that takes the mark off, for the flags that have exactly one
+  unanswered: (board, m, f) => `orrery-board rounds ${board} --ack ${m.agent} ${f.id}`,
+  not_running: (board, m) => `orrery-board resume ${board} --only ${m.agent}`
+};
+const CLOSE_GLYPH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+
+function karteHtml(m) {
+  const name = m.agent, live = m.live, state = stateOf(live), board = lastBoard.board;
+  const tasks = (lastBoard.plan && lastBoard.plan.tasks) || [], byId = {};
+  tasks.forEach((t) => { byId[t.id] = t; });
+  const statusChip = (s) => `<span class="st st-${esc(s || "todo")}">${esc(T["s_" + (s || "todo")] || s)}</span>`;
+  const head = `<div class="k-head ${state.cls}"><div class="medal">${face(name, "face")}<span class="ring"></span>${coin(live)}</div>
+    <div><div class="k-name" id="karteName">${esc(name)}</div><div class="k-sub">${m.role ? `<span class="role">${esc(m.role === "coordinator" ? T.coordinator : m.role)}</span>` : ""}
+      <span>${esc(state.label)}</span>${live && live.last_active ? `<span>${esc(ago(live.last_active, live.last_active_rel))}</span>` : ""}${context(live)}</div></div>
+    <button type="button" class="k-close" data-karte-close aria-label="${esc(T.k_close)}" title="${esc(T.k_close)}">${CLOSE_GLYPH}</button></div>`;
+
+  // Now: its own line on the roster, its plan tasks still open (and what each waits for), and its runs.
+  const waits = (t) => (t.after || []).filter((id) => byId[id] && !FINISHED.has(byId[id].status));
+  const taskLine = (t, helping) => `<button type="button" class="k-task" data-ktask="${esc(t.id)}">${statusChip(t.status)}<span class="k-text">${esc(t.title || t.id)}`
+    + `<span class="k-dim"> · ${esc(t.id)}${helping ? " · " + esc(T.k_helping) : ""}${waits(t).length ? " · " + esc(T.k_waitsOn.replace("{list}", waits(t).join(", "))) : ""}</span></span></button>`;
+  const mine = tasks.filter((t) => t.owner === name), helps = tasks.filter((t) => t.owner !== name && (t.helpers || []).includes(name));
+  const open = mine.filter((t) => !FINISHED.has(t.status)).concat(helps.filter((t) => !FINISHED.has(t.status)));
+  const finished = mine.filter((t) => t.status === "done").length;
+  const runsNow = (lastBoard.runs_now || []).filter((r) => r.agent === name);
+  const lastRun = runsNow.length ? null : (lastBoard.runs_history || []).filter((r) => r.agent === name)
+    .sort((a, b) => String(b.ended || "").localeCompare(String(a.ended || "")))[0];
+  const runLine = (r, label) => `<div class="k-line"><span class="role">${esc(label)}${r.run ? " " + esc(r.run) : ""}</span><span class="k-text">${esc(r.what || r.running || "")}`
+    + `<span class="k-dim">${r.minutes !== undefined ? " · " + esc(r.ended ? span(r.minutes) : T.soFar.replace("{d}", span(r.minutes))) : ""}${r.ended ? " · " + esc(stamp(r.ended)) : ""}${r.log_minutes !== undefined && r.log_minutes !== null ? " · " + esc(T.logAgo.replace("{n}", r.log_minutes)) : ""}</span></span></div>`
+    + (r.tail ? `<div class="k-tail">${esc(r.tail)}</div>` : "")
+    + (r.log ? `<button type="button" class="k-cmd flat" data-copy="${esc(r.log)}" title="${esc(T.copyText)}">${esc(r.log)}</button>` : "");
+  const now = `<section class="k-sec"><h4>${esc(T.k_now)}</h4>
+    ${m.task || m.status ? `<div class="k-line">${m.status ? statusChip(m.status) : ""}<span class="k-text">${esc(m.task || "")}</span></div>` : ""}
+    ${m.self_updated_at || m.updated_at ? `<div class="k-dim">${esc(T.k_updated.replace("{t}", stamp(m.self_updated_at || m.updated_at)))}</div>` : ""}
+    ${open.length ? open.map((t) => taskLine(t, t.owner !== name)).join("") : `<div class="k-dim">${esc(T.k_noOpen)}</div>`}
+    ${finished ? `<div class="k-dim">${esc(T.k_doneN.replace("{n}", finished))}</div>` : ""}
+    ${runsNow.map((r) => runLine(r, T.running)).join("")}${lastRun ? runLine(lastRun, T.k_lastRun) : ""}</section>`;
+
+  // Needs a look: each mark in words, what takes it off, and the command when there is exactly one.
+  const flags = flagsOf(m);
+  const flagSec = flags.length ? `<section class="k-sec"><h4>${esc(T.k_flags)}</h4>${flags.map((f) => {
+    const cmd = FIX_CMD[f.code] && FIX_CMD[f.code](board.name, m, f), fix = T["fx_" + f.code];
+    return `<div class="flag${HARD.has(f.code) ? " hard" : NOTE.has(f.code) ? " note" : ""}">${icon(NOTE.has(f.code) ? "clock" : "warning")}<span>${esc(flagText(f))}</span></div>`
+      + (fix ? `<div class="k-fix">${esc(fix)}</div>` : "") + (cmd ? `<button type="button" class="k-cmd" data-copy="${esc(cmd)}" title="${esc(T.copyText)}">${esc(cmd)}</button>` : "");
+  }).join("")}</section>` : "";
+
+  // Posts: the last one it sent, the last one that woke it (and whether it posted after), and who it talks with.
+  const onBoard = posts.filter((p) => !p.outside), to = (p) => p.recipients && p.recipients[name];
+  const sent = onBoard.filter((p) => p.sender === name);
+  const woke = onBoard.filter((p) => p.sender !== name && to(p) && to(p).kind !== "bcc");
+  const copies = onBoard.filter((p) => p.sender !== name && to(p) && to(p).kind === "bcc").length;
+  const talk = {};
+  sent.forEach((p) => Object.entries(p.recipients || {}).forEach(([who, r]) => { if (r.kind !== "bcc" && who !== name) talk[who] = (talk[who] || 0) + 1; }));
+  woke.forEach((p) => { if (p.sender) talk[p.sender] = (talk[p.sender] || 0) + 1; });
+  const partners = Object.entries(talk).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const postButton = (p, label, note) => `<button type="button" class="k-post" data-kpost="${Number(p.id)}">
+    <span class="k-top"><span class="k-dim">${esc(label)}</span><span class="k-when">#${Number(p.id)} · ${esc(when(p))}</span></span>
+    <span class="k-subj">${subjectParts(p.subject)}</span><span class="k-gist">${esc(gist(p.body))}</span>${note || ""}</button>`;
+  const lastSent = sent[0], lastWoke = woke[0];
+  const answered = lastWoke && lastSent && (lastSent.ts_unix || 0) > (lastWoke.ts_unix || 0);
+  const wokeNote = lastWoke ? `<span class="k-note${answered ? "" : " warn"}">${esc(answered ? T.k_answered : T.k_unanswered)}</span>` : "";
+  const postSec = `<section class="k-sec"><h4>${esc(T.k_posts)}</h4>
+    ${lastSent ? postButton(lastSent, T.k_lastPost) : `<div class="k-dim">${esc(T.k_noPost)}</div>`}
+    ${lastWoke ? postButton(lastWoke, T.k_lastWoke + " · " + T.k_from.replace("{who}", lastWoke.sender || "?"), wokeNote) : ""}
+    <div class="k-dim" style="margin-top: 7px">${esc(T.k_counts.replace("{sent}", sent.length).replace("{to}", woke.length).replace("{bcc}", copies))} · ${esc(T.k_loaded.replace("{n}", onBoard.length))}</div>
+    ${partners.length ? `<div class="k-people"><span class="k-dim">${esc(T.k_partners)}</span>${partners.map(([who, n]) => `<span class="k-pair">${person(who, "")}<span class="k-dim">${n}</span></span>`).join("")}</div>` : ""}
+    <div class="k-actions"><button type="button" class="k-btn" data-kposts="${esc(name)}">${icon("search")}${esc(T.k_itsPosts)}</button></div></section>`;
+
+  // Who: what it runs on, where it came from, what it owns, and the first brief it got.
+  const model = live && [live.model || live.model_id, live.effort].filter(Boolean).join(" · ");
+  const runsOn = live && [maker(live) && maker(live).label, live.provider, live.harness_kind || live.program].filter(Boolean)
+    .filter((v, i, all) => all.indexOf(v) === i).join(" · ");
+  const facts = [
+    model ? `<dt>${esc(T.k_model)}</dt><dd>${esc(model)}</dd>` : "",
+    runsOn ? `<dt>${esc(T.k_runsOn)}</dt><dd>${esc(runsOn)}</dd>` : "",
+    m.added_at ? `<dt>${esc(T.k_joined)}</dt><dd>${esc(stamp(m.added_at))}</dd>` : "",
+    m.handed_from ? `<dt>${esc(T.k_tookOver)}</dt><dd>${person(m.handed_from, "")}</dd>` : "",
+    m.handed_to ? `<dt>${esc(T.k_handedTo)}</dt><dd>${person(m.handed_to, "")}</dd>` : "",
+    (m.owns || []).length ? `<dt>${esc(T.owns)}</dt><dd class="files">${m.owns.map(esc).join("<br>")}</dd>` : "",
+    (m.not_owns || []).length ? `<dt>${esc(T.except)}</dt><dd class="files">${m.not_owns.map(esc).join("<br>")}</dd>` : ""
+  ].join("");
+  const briefPath = m.brief && board.dir ? `${board.dir}/.orrery-board/${board.name}/briefs/${name}.md` : "";
+  const who = `<section class="k-sec"><h4>${esc(T.k_who)}</h4>${facts ? `<dl class="k-dl">${facts}</dl>` : ""}
+    ${m.brief ? `<details class="brief"><summary>${icon("chevron")}${esc(T.brief)}</summary><div class="body">${markdown(m.brief)}</div></details>` : ""}
+    <div class="k-actions"><button type="button" class="k-btn" data-copy="${esc(name)}">${icon("copy")}${esc(T.k_copyName)}</button>
+      ${briefPath ? `<button type="button" class="k-btn" data-copy="${esc(briefPath)}">${icon("copy")}${esc(T.k_copyBrief)}</button>` : ""}</div></section>`;
+  return head + now + flagSec + postSec + who;
+}
+
+function renderKarte() {
+  if (!karteFor) return;
+  const m = current === karteBoard && lastBoard && lastBoard.members.find((x) => x.agent === karteFor);
+  if (!m) { closeKarte(); return; }
+  const card = $("karte"), top = card.scrollTop, folds = [...card.querySelectorAll("details")].map((d) => d.open);
+  card.innerHTML = karteHtml(m);
+  card.querySelectorAll("details").forEach((d, i) => { d.open = Boolean(folds[i]); });
+  card.scrollTop = top;
+}
+
+function openKarte(agent, from) {
+  if (!lastBoard) return;
+  const fresh = karteFor !== agent;
+  karteFor = agent;
+  karteBoard = current;
+  karteReturn = from || null;
+  $("karteBack").hidden = false;
+  document.documentElement.classList.add("karte-open");
+  if (fresh) $("karte").innerHTML = "";
+  renderKarte();
+  if (fresh) $("karte").scrollTop = 0;
+  $("karte").focus({ preventScroll: true });
+}
+
+function closeKarte() {
+  if (!karteFor) return;
+  karteFor = null;
+  $("karteBack").hidden = true;
+  document.documentElement.classList.remove("karte-open");
+  if (karteReturn && karteReturn.isConnected) karteReturn.focus({ preventScroll: true });
+  karteReturn = null;
 }
 
 // ── board heading ──
@@ -1462,6 +1674,11 @@ document.addEventListener("click", (event) => {
   const target = event.target.closest("[data-copy], [data-toggle], [data-expand], [data-post], [data-tab-btn], [data-view-btn], [data-board], [data-home], [data-task]");
   if (!target) return;
   const data = target.dataset;
+  // A member's name: a mouse or the keyboard opens its karte; a finger's tap copies it (holding it opened the karte).
+  if (target.classList.contains("cname")) {
+    if (Date.now() < quietClickUntil) { event.preventDefault(); return; }
+    if (!(lastPointer === "touch" && event.detail)) { event.preventDefault(); openKarte(data.copy, target); return; }
+  }
   if (data.copy !== undefined) {
     event.preventDefault();
     copyText(data.copy).then(() => toast(`${T.copied} · ${data.copy}`), (error) => toast(`${T.copyFailed} · ${error.message || error}`, true));
@@ -1497,6 +1714,63 @@ document.addEventListener("click", (event) => {
     location.hash = "";
   }
 });
+
+// The karte opens from a name: a click (mouse, keyboard), or on a phone a hold that does not move; a right click too.
+let lastPointer = "", press = null, quietClickUntil = 0;
+document.addEventListener("pointerdown", (event) => { lastPointer = event.pointerType || ""; }, true);
+document.addEventListener("touchstart", (event) => {
+  const name = event.target.closest(".agent .cname");
+  if (press) clearTimeout(press.timer);
+  press = null;
+  if (!name || event.touches.length > 1) return;
+  const touch = event.touches[0];
+  press = { x: touch.clientX, y: touch.clientY, timer: setTimeout(() => {
+    press = null;
+    quietClickUntil = Date.now() + 800;  // the finger's lift must not copy the name as well
+    dropDrag();
+    openKarte(name.dataset.copy, name);
+  }, 480) };
+}, { passive: true });
+document.addEventListener("touchmove", (event) => {
+  if (!press) return;
+  const touch = event.touches[0];
+  if (event.touches.length > 1 || Math.hypot(touch.clientX - press.x, touch.clientY - press.y) > 10) { clearTimeout(press.timer); press = null; }
+}, { passive: true });
+["touchend", "touchcancel"].forEach((type) => document.addEventListener(type, () => {
+  if (press) { clearTimeout(press.timer); press = null; }
+}, { passive: true }));
+document.addEventListener("contextmenu", (event) => {
+  const name = event.target.closest(".agent .cname");
+  if (!name) return;
+  event.preventDefault();
+  openKarte(name.dataset.copy, name);
+});
+$("karteBack").addEventListener("click", (event) => {
+  if (event.target === $("karteBack") || event.target.closest("[data-karte-close]")) { closeKarte(); return; }
+  const act = event.target.closest("[data-ktask], [data-kpost], [data-kposts]");
+  if (!act) return;  // copies and the brief's fold go on as anywhere else
+  const data = act.dataset;
+  closeKarte();
+  if (data.kpost) goToPost(data.kpost);
+  else if (data.kposts) {
+    $("search").value = data.kposts;
+    renderPosts();
+    renderForYou();
+    showTab("posts");
+  } else if (data.ktask) {
+    showTab("plan");
+    showView("plan");
+    const row = document.getElementById("task-" + data.ktask);
+    if (row) {
+      for (let fold = row.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+      row.scrollIntoView({ block: "center", behavior: "smooth" });
+      flash(row);
+    }
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && karteFor) { event.stopPropagation(); closeKarte(); }
+}, true);
 
 // A portrait the dashboard lacks: drop the picture and keep the initials.
 document.addEventListener("error", (event) => {
@@ -1608,6 +1882,7 @@ async function refreshBoard() {
   renderPosts();
   paintForYou();
   renderForYou();
+  renderKarte();
 }
 
 // ── the page of boards ──
@@ -1645,6 +1920,7 @@ function renderIndex(list) {
 }
 
 function goHome() {
+  closeKarte();
   current = null;
   showBoardName();
   Object.keys(drawn).forEach((key) => delete drawn[key]);
@@ -1653,6 +1929,7 @@ function goHome() {
 }
 
 function chooseBoard(name) {
+  closeKarte();
   current = name;
   window.scrollTo(0, 0);
   forYouSince = null;
