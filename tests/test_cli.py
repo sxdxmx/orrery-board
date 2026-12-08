@@ -1607,6 +1607,49 @@ def test_rounds_set_but_never_run_are_overdue_after_two_intervals(env, tmp_path)
     assert not state()["overdue"] and not state()["never"]
 
 
+def test_rounds_stop_once_the_plan_is_finished_and_settled_rounds_are_never_overdue(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+    state = lambda: json.loads(board(env, "status", "demo", "--json").stdout)["rounds"]
+    board(env, "plan", "demo", "task", "t1", "--title", "solve", "--owner", "AceAlpha", *chief)
+    board(env, "rounds", "demo", "--every", "30m", *chief)
+    refused = board(env, "rounds", "demo", "--stop", *chief, check=False)
+    assert refused.returncode != 0 and "not stopping the rounds" in refused.stderr and "t1" in refused.stderr
+    assert not state()["stopped"]
+
+    # The schedule ended an hour and a half ago: overdue while a task is open.
+    rounds = json.loads((folder / "rounds.json").read_text())
+    old = (datetime.datetime.now().astimezone() - datetime.timedelta(minutes=90)).isoformat(timespec="seconds")
+    rounds.update(last=old, set_at=old)
+    (folder / "rounds.json").write_text(json.dumps(rounds))
+    assert state()["overdue"] and "! rounds overdue" in board(env, "status", "demo").stdout
+
+    # Every task done and nothing left for the rounds: not overdue, and the owner can look it over.
+    board(env, "plan", "demo", "task", "t1", "--status", "done", *chief)
+    assert not state()["overdue"] and state()["settled"]
+    out = board(env, "status", "demo").stdout
+    assert "! rounds" not in out and "the plan is finished and nothing is left for them" in out
+    assert "finished: every task is done, nothing is left for the rounds and nobody is working" in out
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = server.stdout.readline().split()[-1].rstrip("/")
+        with urllib.request.urlopen(url + "/api/boards", timeout=10) as response:
+            listed = {row["name"]: row for row in json.loads(response.read())["boards"]}
+        assert listed["demo"]["finished"] is True and listed["demo"]["tasks"] == {"done": 1, "total": 1}
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+    assert "stopped" in board(env, "rounds", "demo", "--stop", *chief).stdout
+
+    # A task added after the stop: start again; --force stops them with work open.
+    board(env, "rounds", "demo", "--start", *chief)
+    board(env, "plan", "demo", "task", "t2", "--title", "more", "--owner", "BoldBeta", *chief)
+    assert board(env, "rounds", "demo", "--stop", *chief, check=False).returncode != 0
+    assert "stopped" in board(env, "rounds", "demo", "--stop", "--force", *chief).stdout and state()["stopped"]
+
+
 def test_handover_takes_the_runs_along_and_their_end_is_kept_once(env, tmp_path):
     work, _fake = team(env, tmp_path)
     folder = work / ".orrery-board" / "demo"

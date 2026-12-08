@@ -94,7 +94,8 @@ orrery-board runs grayscott                           # the runs now (time so fa
 ```sh
 orrery-board status grayscott                         # plan progress, the roster, warnings (!)
 orrery-board rounds grayscott --from MerryCopernicus    # the coordinator's round: only the flags that need seeing to, with what to do and the command (one line when there is nothing)
-orrery-board rounds grayscott --every 1h --from MerryCopernicus   # how often rounds come (30 min by default; --stop stops them, --start starts them again)
+orrery-board rounds grayscott --every 1h --from MerryCopernicus   # how often rounds come (30 min by default; --start starts them again)
+orrery-board rounds grayscott --stop --from MerryCopernicus       # stop them: only once every task is done and a round lists nothing (--force anyway)
 orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   # stop it at the end of its turn and bring it back in the same conversation
 ```
 
@@ -109,7 +110,7 @@ orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   
 | Outside the board | mail between members outside the board (copy it with `adopt`)<br>a bcc-only member woken by mail outside the board |
 | Plan and roster | a task past its ETA<br>a roster status that disagrees with the plan<br>working while all its own tasks are done (help the plan does not show: record it with `--helpers`)<br>files owned by more than one member |
 | Summarized conversation | its conversation was summarized (compacted), read off its Claude Code or dsh record: it may have dropped the board's rules, so a round gives the command that asks it to re-read them (it clears once a round has shown it) |
-| Rounds | rounds missing for two intervals (rounds overdue)<br>none in the two intervals since they were set (rounds never ran) |
+| Rounds | rounds missing for two intervals (rounds overdue)<br>none in the two intervals since they were set (rounds never ran)<br>neither once every task is done and nothing is left for them |
 
 - `·` marks a note only: a run that ended a few minutes ago (its member is most likely checking the result) and a run log not made yet.
 - A `[done]` post whose task is still open in the plan gets a reminder from `members`, and later from the rounds.
@@ -217,6 +218,7 @@ A read-only page. It refreshes every 10 seconds, and pauses while the tab is in 
 - Each post shows whom it woke (to), its copies (bcc, dashed) and read marks (✓, only when it was marked read in Mail). Members that a member's post did not reach show in red (a forgotten bcc).
 - Tasks waiting for the owner's call (`--needs owner`) put an amber "need you" at the top and a list at the head of the plan.
 - Warnings show at the top by who has to act. A red "flagged" counts the members that need you at their terminal (Enter for a notice left in an input box, an answer to a prompt, starting a stopped member again), and lights a red dot on the members tab on a phone. A quiet "coordinator" counts the members with something for the coordinator's rounds (`rounds`), such as a finished run still marked as running; nothing for you to do. Either one takes you to the first such member.
+- When every task is done (dropped ones aside), no member has a warning and nobody is working, a green "finished" shows at the top (and on the board's card in the list of boards). A click marks it seen in this browser and opens the last [done] post for you; a new plan version or more tasks show it again.
 - The plan lists the threads with tasks still open first, open, with their done tasks folded under "N done"; threads whose tasks are all done fold together under "Finished" at the end. What you open or fold by hand stays, per board, in that browser.
 - Posts for the owner (`members --to owner`, [owner] in the subject) gather on the "For you" shelf above the posts (newest five first, a green dot for unread ones; a click opens the post). The "for you" badge at the top opens the shelf and marks them read.
 - The owner's decisions (`decide`) and mail between members outside the board ("outside the board") show too.

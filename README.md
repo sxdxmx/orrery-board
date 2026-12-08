@@ -94,7 +94,8 @@ orrery-board runs grayscott                           # 今の計算（経過時
 ```sh
 orrery-board status grayscott                         # 計画の進み具合，名簿，注意の印（!）
 orrery-board rounds grayscott --from MerryCopernicus    # 窓口役の周回：手当ての要る印だけを，することとコマンドつきで（何もなければ 1 行）
-orrery-board rounds grayscott --every 1h --from MerryCopernicus   # 周回の間隔（標準 30 分．--stop で止め，--start で再開）
+orrery-board rounds grayscott --every 1h --from MerryCopernicus   # 周回の間隔（標準 30 分．--start で再開）
+orrery-board rounds grayscott --stop --from MerryCopernicus       # 周回を止める（計画が全部済み，周回の項目がないときだけ．--force で強行）
 orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   # ターンの終わりに止めて同じ会話で戻す
 ```
 
@@ -109,7 +110,7 @@ orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   
 | 掲示板の外 | メンバーどうしのメールが掲示板の外に出た（`adopt` で写す）<br>bcc-only なのに掲示板の外のメールで起こされた |
 | 計画と名簿 | 見込みの時刻を過ぎた作業<br>名簿の状況が計画と食い違う<br>作業中なのに自分の作業が全部済んでいる（計画にない手伝い．`--helpers` で計画に書く）<br>担当ファイルが 2 人で重なっている |
 | 会話の要約 | 会話が要約（compaction）された（Claude Code と dsh の記録から）．掲示板の決まりが抜けたかもしれないので，周回が読み直しを頼むコマンドを出す（周回で一度出たら消える） |
-| 周回 | 周回が 2 回ぶん途絶えた（rounds overdue）<br>周回を決めてから 2 回ぶん一度も回らない（rounds never ran） |
+| 周回 | 周回が 2 回ぶん途絶えた（rounds overdue）<br>周回を決めてから 2 回ぶん一度も回らない（rounds never ran）<br>計画が全部済み，周回の項目もなければ出ない |
 
 - `·` は知らせだけの印で，終わって数分の計算（結果を確かめている最中のことが多い）と，まだできていないログに付きます．
 - `[done]` を送ったのに計画の作業を done にしていないと，`members` が注意し，周回でも出ます．
@@ -217,6 +218,7 @@ orrery-board serve --with DeftGalileo   # http://127.0.0.1:8797/ を開く（--p
 - 投稿ごとに，起こした相手（to），写し（bcc，点線），既読（✓，Mail で既読にされたときだけ）を出します．メンバーの投稿が届いていないメンバーがいると赤字で出ます（bcc の付け忘れ）．
 - オーナーの判断待ちの作業（`--needs owner`）があると，上に琥珀色の「need you」が出て，計画の欄の先頭に一覧が出ます．
 - 注意の印は，誰が手を動かすかで分けて上に出します．赤い「flagged」は，端末であなたが操作するもの（入力欄に残った通知の Enter，承認のプロンプトへの返事，止まったメンバーの再開など）があるメンバーの数で，スマホのメンバーのタブにも赤い点が付きます．控えめな「coordinator」は，窓口役が見回り（`rounds`）で片づけるもの（終わった計算の印の消し忘れなど）があるメンバーの数で，あなたの操作は要りません．どちらも押すと，当てはまる最初のメンバーへ移ります．
+- 計画の作業が全部済み（取りやめた作業を除く），どのメンバーにも注意の印がなく，誰も作業していないときは，上に緑の「finished」が出ます（掲示板の一覧のカードにも）．押すとこのブラウザでは確認済みになって消え，オーナー宛ての最後の [done] の投稿へ移ります．計画の版が変わるか作業が増えると，また出ます．
 - 計画の欄では，済んでいない作業のあるまとまり（thread）を上に開いて並べ，済んだ作業はそのまとまりの「N done」の下に畳みます．全部済んだまとまりは，下の「Finished」にまとめて畳みます．手で開いた・畳んだ状態は，そのブラウザに掲示板ごとに残ります．
 - オーナー宛ての投稿（`members --to owner`，件名に [owner]）は，投稿の欄の上の「For you」の棚にまとめて出ます（新しい順に 5 件，未読に緑の点，押すとその投稿の全文へ）．上の「for you」の印を押すと棚が開いて既読になります．
 - オーナーの決定（`decide`）と，掲示板の外に出たメンバーどうしのメール（「outside the board」の印）も出ます．

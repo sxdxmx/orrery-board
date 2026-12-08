@@ -1557,25 +1557,40 @@ def compactions(item, since):
     return sorted(found)
 
 
-def rounds_state(directory, now_ts=None):
+def plan_finished(plan):
+    """Whether every task still in the plan is done (dropped ones aside); a plan with no tasks is not finished."""
+    tasks = [task for task in plan.get("tasks") or [] if task.get("status") != "dropped"]
+    return bool(tasks) and all(task.get("status") == "done" for task in tasks)
+
+
+def rounds_left(items):
+    """The round items that are the coordinator's to see to (what only the owner can do, at a terminal, aside)."""
+    return [item for item in items if item["kind"] != "owner"]
+
+
+def rounds_state(directory, now_ts=None, settled=False):
     """The rounds for status and the viewer (None until they are set or one runs); overdue when the last round is more
     than two intervals old, which says the coordinator's schedule may be gone, or, before the first round, when they
-    were set that long ago (``never``: the schedule may never have been made)."""
+    were set that long ago (``never``: the schedule may never have been made). Never overdue once the work is
+    ``settled``: the plan finished and nothing left for the rounds, so a schedule that has ended is no loss."""
     rounds = read_rounds(directory)
     if not rounds:
         return None
     every = rounds.get("every") or ROUNDS_MINUTES
     last = epoch(rounds["last"]) if rounds.get("last") else None
     since = last if last is not None else epoch(rounds.get("set_at") or "")
-    overdue = not rounds.get("stopped") and since is not None and (now_ts or time.time()) - since > 2 * every * 60
+    overdue = (not rounds.get("stopped") and not settled and since is not None
+               and (now_ts or time.time()) - since > 2 * every * 60)
     return {"every": every, "stopped": bool(rounds.get("stopped")), "last": rounds.get("last"),
             "last_by": rounds.get("last_by"), "set_by": rounds.get("set_by"), "set_at": rounds.get("set_at"), "overdue": overdue,
-            "never": overdue and last is None}
+            "never": overdue and last is None, "settled": bool(settled)}
 
 
 def rounds_line(rounds):
     if rounds["stopped"]:
         return "rounds: stopped (by %s)" % (rounds.get("set_by") or "-")
+    if rounds.get("settled"):
+        return "rounds: the plan is finished and nothing is left for them; stop them (rounds --stop) and delete the schedule"
     if not rounds.get("last"):
         if rounds["overdue"]:
             return ("! rounds never ran: set to every %d min at %s by %s, and no round since; the coordinator's rounds "
@@ -1592,7 +1607,11 @@ def cmd_status(args):
     directory, board, members, plan = load(args.name)
     plan = normal_plan(plan)
     rows, outside, live, read = member_rows(args.name, directory, board, members, plan)
-    found, rounds = overlaps(members), rounds_state(directory)
+    left = rounds_left(round_items(args.name, board.get("coordinator") or "<you>", members, rows, outside, set()))
+    settled = not board.get("closed") and plan_finished(plan) and not left
+    found, rounds = overlaps(members), rounds_state(directory, settled=settled)
+    working = [row["agent"] for row in rows
+               if live and (live.get(row["agent"]) or {}).get("running") and (live.get(row["agent"]) or {}).get("act_state") == "work"]
     if args.json:
         print(json.dumps({"board": board, "goal": plan["goal"], "plan": plan, "members": rows, "overlaps": found, "rounds": rounds,
                           "posts_read": read,
@@ -1613,6 +1632,9 @@ def cmd_status(args):
                 print("  ? needs %s: %s %s" % (task["needs"], task["id"], task.get("title") or ""))
     if rounds:
         print(rounds_line(rounds))
+    if settled and live is not None and not any(flag["code"] not in NOTE_FLAGS for row in rows for flag in row["flags"]):
+        print("finished: every task is done, nothing is left for the rounds%s" % (
+            " and nobody is working: the owner can look it over" if not working else "; %s still working" % ", ".join(working)))
     if live is None:
         print("(dashboard unreachable: live state unknown)")
     elif not read and not board.get("closed"):
@@ -1758,6 +1780,18 @@ def cmd_rounds(args):
     if args.every is not None or args.stop or args.start:
         if args.stop and args.start:
             sys.exit("--stop and --start do not go together")
+        if args.stop and not args.force and not board.get("closed"):
+            # The rounds end with the work: every task done, and nothing on the board left for the coordinator.
+            plan = normal_plan(plan)
+            rows, outside, _live, _read = member_rows(args.name, directory, board, members, plan)
+            left = rounds_left(round_items(args.name, actor, members, rows, outside, set()))
+            open_tasks = [task["id"] for task in plan["tasks"] if task.get("status") not in ("done", "dropped")]
+            if open_tasks or left:
+                why = (["%d task(s) still open: %s" % (len(open_tasks), ", ".join(open_tasks[:8]))] if open_tasks else []) + (
+                    ["%d item(s) still for the rounds: %s" % (len(left), "; ".join(
+                        "%s %s" % (item["agent"] or "board", item["code"]) for item in left[:8]))] if left else [])
+                sys.exit("not stopping the rounds on %s yet: %s. Stop them once every task is done and a round lists nothing "
+                         "for you (--force stops them anyway)" % (args.name, "; ".join(why)))
         with locked(directory):
             rounds = read_rounds(directory)
             if args.every is not None:
@@ -3431,8 +3465,9 @@ BOARD_FILES = ("board.json", "members.json", "plan.json", "plan-history.jsonl", 
 def board_list(live=None):
     """Every board, for the viewer's menu and its page of boards: its goal, its members (the coordinator first), how
     far its plan has come, the tasks waiting for the owner's call, when its files last changed and, given the
-    dashboard's rows (``live``), how many of an open board's members work, wait or have stopped."""
-    boards = []
+    dashboard's rows (``live``), how many of an open board's members work, wait or have stopped, and whether it is
+    finished for the owner to look over (every task done, nobody working, no warnings on its members)."""
+    boards, blocked = [], None
     for name in sorted(read_json(registry_path(), {})):
         try:
             directory, board, members, plan = load(name)
@@ -3448,12 +3483,17 @@ def board_list(live=None):
                  "created_at": board.get("created_at"), "closed": board.get("closed"),
                  "tasks": {"done": sum(task.get("status") == "done" for task in tasks), "total": len(tasks)},
                  "owner_calls": sum(task.get("needs") == OWNER and task.get("status") != "done" for task in tasks),
-                 "updated": max(stamps) if stamps else None}
+                 "plan_version": plan.get("version"), "updated": max(stamps) if stamps else None}
         if live is not None and not board.get("closed"):
             rows = [live.get(agent) or {} for agent in current]
             work = sum(bool(row.get("running")) and row.get("act_state") == "work" for row in rows)
             wait = sum(bool(row.get("running")) for row in rows) - work
             entry["live"] = {"work": work, "wait": wait, "stop": len(rows) - work - wait}
+            if not work and plan_finished(plan):  # posts left unanswered are for the board's own page to add
+                blocked = mail_blocked() if blocked is None else blocked
+                now_ts = time.time()
+                entry["finished"] = not any(flag["code"] not in NOTE_FLAGS for agent, record in current.items()
+                                            for flag in member_warnings(agent, record, live.get(agent) or {}, now_ts, plan, blocked))
         boards.append(entry)
     return boards
 
@@ -4045,7 +4085,9 @@ def main(argv=None):
     p.add_argument("name")
     p.add_argument("--from", dest="sender", help="who goes round (usually the coordinator; default $AGENT_NAME)")
     p.add_argument("--every", help="how often the rounds come, such as 30m or 1h (default %dm)" % ROUNDS_MINUTES)
-    p.add_argument("--stop", action="store_true", help="stop the rounds (and delete your rounds schedule)")
+    p.add_argument("--stop", action="store_true", help="stop the rounds (and delete your rounds schedule) once every task is "
+                                                       "done and a round lists nothing for you")
+    p.add_argument("--force", action="store_true", help="with --stop: stop them even with tasks open or items left for them")
     p.add_argument("--start", action="store_true", help="start the rounds again")
     p.add_argument("--ack", nargs=2, metavar=("MEMBER", "POST"), help="the post that woke MEMBER needs nothing more from it "
                                                                         "(it asked nothing, or was answered another way): take off "

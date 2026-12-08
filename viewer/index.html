@@ -81,6 +81,9 @@ button { cursor: pointer; }
 .need.co { color: var(--ink-dim); background: none; border-color: var(--hair); }  /* the coordinator's rounds: shown, not pressing */
 .need.co:hover { background: var(--hover); color: var(--ink); }
 .need.co .dot { background: var(--ink-faint); animation: none; }
+.need.done { background: rgb(var(--green-rgb) / .12); border-color: rgb(var(--green-rgb) / .55); }  /* finished: for the owner to look over */
+.need.done:hover { background: rgb(var(--green-rgb) / .2); }
+.need.done .i { width: 13px; height: 13px; color: var(--green); }
 .need .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--alert); animation: blink 1s steps(1) infinite; }
 .clock { font-size: 13px; font-weight: 500; color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .clock.err { color: var(--alert); }
@@ -565,6 +568,9 @@ details.history { margin-top: 4px; }
 .bc-call { flex: none; display: inline-flex; align-items: center; gap: 5px; align-self: center; padding: 2px 8px; border-radius: 999px;
            border: 1px solid rgb(var(--amber-rgb) / .6); background: rgb(var(--amber-rgb) / .12); font-size: 11px; color: var(--ink); }
 .bc-call .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--line); }
+.bc-done { flex: none; display: inline-flex; align-items: center; gap: 4px; align-self: center; padding: 2px 8px; border-radius: 999px;
+           border: 1px solid rgb(var(--green-rgb) / .55); background: rgb(var(--green-rgb) / .12); font-size: 11px; color: var(--ink); }
+.bc-done .i { width: 11px; height: 11px; color: var(--green); }
 .bc-goal { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
            font-size: 13px; line-height: 1.5; color: var(--ink-dim); overflow-wrap: anywhere; }
 .bc-why { margin: -4px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-faint); }
@@ -622,6 +628,7 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
     </a>
     <div class="spacer"></div>
     <div class="alerts">
+      <button class="need done" id="finished" type="button" hidden><svg class="i" aria-hidden="true"><use href="lucide/icons.svg#i-check"/></svg><span class="lbl" id="finishedLabel"></span></button>
       <button class="need" id="need" type="button" hidden><span class="dot"></span><b id="needCount">0</b><span class="lbl" id="needLabel"></span></button>
       <button class="need you" id="needYou" type="button" hidden><span class="dot"></span><b id="needYouCount">0</b><span class="lbl" id="needYouLabel"></span></button>
       <button class="need mine" id="forYou" type="button" hidden><span class="dot"></span><b id="forYouCount">0</b><span class="lbl" id="forYouLabel"></span></button>
@@ -700,6 +707,7 @@ const T = {
   noPosts: "No posts yet", noMatch: "No matching posts", working: "working", waiting: "waiting", stopped: "stopped",
   resumable: "resumable", unknown: "unknown", need: "flagged", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
   needCo: "coordinator", needCoTitle: "Members with something for the coordinator's rounds; nothing for you to do (click to go to the first)",
+  finished: "finished", finishedTitle: "Every task is done, nothing is left for the coordinator and nobody is working: have a look (a click marks it seen in this browser and opens the last [done] post for you)",
   copies: "copies", read: "read", missing: "Members this post did not reach",
   unconfirmed: "Members not checked (post too old for the dashboard's list; check Mail)", more: "Show all", less: "Collapse",
   paused: "paused", left: "left", gone: "Members who left", brief: "First brief", details: "Details", owns: "Owns",
@@ -714,6 +722,7 @@ const T = {
   f_log_pending: "its run log is not there yet (a new run, or output still in a buffer)",
   f_run_maybe_ended: "its run log reads like an end and has been still for {minutes} min: the run may be over", logEnds: "log ends:",
   roundsEvery: "Rounds every {n} min", roundsStopped: "Rounds stopped", roundsLast: "last {t}", roundsOverdue: "overdue",
+  roundsSettled: "plan finished, nothing left for them",
   roundsNever: "none since set", roundsTitle: "The coordinator's rounds (orrery-board rounds). Overdue: no round for two intervals (or none at all since they were set), so its schedule may be gone",
   closed: "closed", closedFact: "Closed {t} by {who}",
   closedTitle: "The team no longer uses this board; members mail each other directly. It stays as a record (orrery-board reopen opens it again)",
@@ -949,7 +958,7 @@ function memberTile(m, compact) {
 function renderMembers(data) {
   const active = data.members.filter((m) => m.desired !== "left"), gone = data.members.filter((m) => m.desired === "left");
   const sig = JSON.stringify([data.members, unanswered, Math.floor(Date.now() / 60000)]);
-  renderStats(active);
+  renderStats(active, data);
   if (drawn.members === sig) return;
   drawn.members = sig;
   $("memberCount").textContent = active.length || "";
@@ -958,7 +967,7 @@ function renderMembers(data) {
   watchDetails($("members"));
 }
 
-function renderStats(active) {
+function renderStats(active, data) {
   let work = 0, wait = 0, stop = 0, need = 0, rounds = 0;
   active.forEach((m) => {
     const s = stateOf(m.live).cls, flags = flagsOf(m).filter((f) => !NOTE.has(f.code));
@@ -976,6 +985,10 @@ function renderStats(active) {
   $("needCoCount").textContent = rounds;
   $("needCo").hidden = !rounds;
   $("tabAlert").hidden = !need;  // the members tab lights up only for what needs the owner
+  const total = ((data.plan && data.plan.tasks) || []).filter((t) => t.status !== "dropped").length;
+  const finished = planDone(data.plan) && !need && !rounds && !work && active.some((m) => m.live) && !data.board.closed;
+  $("finished").hidden = !finished || store.get("finished-seen." + current) === finishedPrint(data.plan.version, total);
+  $("finished").dataset.print = finishedPrint(data.plan && data.plan.version, total);
 }
 
 // ── the karte: one member at a glance ──
@@ -1110,12 +1123,27 @@ function closeKarte() {
 }
 
 // ── board heading ──
-function roundsFact(r) {
+function roundsFact(r, settled) {
   if (!r) return "";
   const parts = [r.stopped ? T.roundsStopped : T.roundsEvery.replace("{n}", Number(r.every))];
   if (r.last && !r.stopped) parts.push(T.roundsLast.replace("{t}", stamp(r.last)));
-  if (r.overdue) parts.push(r.never ? T.roundsNever : T.roundsOverdue);
-  return `<span class="fact${r.overdue ? " warn" : ""}" title="${esc(T.roundsTitle)}">${icon("refresh")}<span>${parts.join(" · ")}</span></span>`;
+  const overdue = r.overdue && !settled;  // with the plan finished and nothing left for them, a schedule that ended is no loss
+  if (settled && !r.stopped) parts.push(T.roundsSettled);
+  else if (overdue) parts.push(r.never ? T.roundsNever : T.roundsOverdue);
+  return `<span class="fact${overdue ? " warn" : ""}" title="${esc(T.roundsTitle)}">${icon("refresh")}<span>${parts.join(" · ")}</span></span>`;
+}
+
+// The plan is finished when every task (dropped ones aside) is done; the rounds are settled when, besides, no member has
+// a warning for the coordinator. Finished for the owner: settled, no warning of any kind, and nobody working.
+function planDone(plan) {
+  const tasks = ((plan && plan.tasks) || []).filter((t) => t.status !== "dropped");
+  return tasks.length > 0 && tasks.every((t) => t.status === "done");
+}
+function roundsSettled(data) {
+  return planDone(data.plan) && !data.members.some((m) => m.desired !== "left" && flagsOf(m).some((f) => !NOTE.has(f.code) && !HARD.has(f.code)));
+}
+function finishedPrint(version, total) {  // what a "seen" is kept against: a new version or more tasks show it again
+  return `${version || 0}:${total}`;
 }
 
 function closedFact(c) {
@@ -1124,8 +1152,8 @@ function closedFact(c) {
 }
 
 function renderStrip(data) {
-  const b = data.board, plan = data.plan;
-  const sig = JSON.stringify([b, data.goal, data.overlaps, data.rounds, plan && plan.version, plan && plan.tasks.map((t) => t.status)]);
+  const b = data.board, plan = data.plan, settled = roundsSettled(data);
+  const sig = JSON.stringify([b, data.goal, data.overlaps, data.rounds, settled, plan && plan.version, plan && plan.tasks.map((t) => t.status)]);
   if (drawn.strip === sig) return;
   drawn.strip = sig;
   $("goal").textContent = data.goal || "";
@@ -1134,7 +1162,7 @@ function renderStrip(data) {
     b.coordinator ? `<span class="fact"><button type="button" class="person" data-copy="${esc(b.coordinator)}" title="${esc(T.copyName)}">${face(b.coordinator, "mini")}<span>${esc(b.coordinator)}</span></button><span class="lbl">${T.coordinator}</span></span>` : "",
     b.dir ? `<span class="fact">${icon("folder")}<button type="button" class="path" data-copy="${esc(b.dir)}" title="${esc(b.dir)} · ${esc(T.copyText)}">${esc(home)}</button></span>` : "",
     b.topic ? `<span class="fact">${icon("mail")}<button type="button" class="path" data-copy="${esc(b.topic)}" title="topic · ${esc(T.copyText)}">${esc(b.topic)}</button></span>` : "",
-    closedFact(b.closed) || roundsFact(data.rounds)
+    closedFact(b.closed) || roundsFact(data.rounds, settled)
   ].join("");
   const live = plan ? plan.tasks.filter((t) => t.status !== "dropped") : [];
   const done = live.filter((t) => t.status === "done").length;
@@ -1859,6 +1887,13 @@ $("needYou").addEventListener("click", () => {
   const asks = document.getElementById("asks");
   if (asks) { asks.scrollIntoView({ block: "start", behavior: "smooth" }); flash(asks); }
 });
+$("finished").addEventListener("click", () => {  // seen: gone in this browser until the plan changes
+  store.set("finished-seen." + current, $("finished").dataset.print);
+  $("finished").hidden = true;
+  const done = posts.filter((p) => forOwner(p) && /\[done\]/i.test(p.subject || "")).sort((a, b) => Number(b.id) - Number(a.id))[0];
+  if (done) goToPost(done.id);
+  else showTab("plan");
+});
 $("need").addEventListener("click", () => goToMember(".agent.flag-hard"));
 $("needCo").addEventListener("click", () => goToMember(".agent.flag-co"));
 function goToMember(selector) {
@@ -1965,7 +2000,9 @@ function boardCard(b) {
   const state = b.closed
     ? `<span class="bc-shut">${icon("lock")}${esc(T.closedFact.replace("{t}", day(b.closed.at)).replace("{who}", b.closed.by || "?"))}</span>`
     : b.live ? `<span class="bc-live"><span class="pulse${b.live.work ? "" : " idle"}"></span>${esc(live.join(" · ") || "–")}</span>` : "";
-  const calls = b.owner_calls && !b.closed ? `<span class="bc-call" title="${esc(T.needYouTitle)}"><span class="dot"></span>${b.owner_calls} ${esc(T.needYou)}</span>` : "";
+  const calls = b.owner_calls && !b.closed ? `<span class="bc-call" title="${esc(T.needYouTitle)}"><span class="dot"></span>${b.owner_calls} ${esc(T.needYou)}</span>`
+    : b.finished && !b.closed && store.get("finished-seen." + b.name) !== finishedPrint(b.plan_version, tasks.total)
+      ? `<span class="bc-done" title="${esc(T.finishedTitle)}">${icon("check")}${esc(T.finished)}</span>` : "";
   return `<a class="bcard${b.closed ? " shut" : ""}" href="#${encodeURIComponent(b.name)}">
     <div class="bc-top"><span class="bc-name" title="${esc(T.started)} ${esc(day(b.created_at))}">${esc(b.name)}</span>${calls}<span class="bc-ago" title="${esc(T.updatedAgo)}">${esc(ago(b.updated))}</span></div>
     <p class="bc-goal">${esc(b.goal || "")}</p>${b.closed && b.closed.why ? `<p class="bc-why" title="${esc(b.closed.why)}">${esc(b.closed.why)}</p>` : ""}
@@ -2021,6 +2058,8 @@ $("workLabel").textContent = T.working;
 $("waitLabel").textContent = T.waiting;
 $("stopLabel").textContent = T.stopped;
 $("needLabel").textContent = T.need;
+$("finishedLabel").textContent = T.finished;
+$("finished").title = T.finishedTitle;
 $("needCoLabel").textContent = T.needCo;
 $("needCo").title = T.needCoTitle;
 $("needYouLabel").textContent = T.needYou;
