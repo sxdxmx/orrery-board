@@ -256,7 +256,8 @@ button.medal:focus-visible { outline: 2px solid var(--line); outline-offset: 3px
 .karte-back[hidden] { display: none; }
 .karte { position: relative; width: min(640px, 100%); max-height: min(780px, calc(100vh - 48px)); overflow-y: auto; overscroll-behavior: contain;
          padding: 16px 18px 18px; border: 1px solid var(--hair); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow);
-         font-size: 13px; line-height: 1.5; color: var(--ink); outline: none; }
+         font-size: 13px; line-height: 1.5; color: var(--ink); outline: none;
+         touch-action: pan-y pinch-zoom; }  /* a sideways move is the swipe that closes it (below); the card still scrolls */
 .k-head { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; align-items: center; }
 .k-head .medal { width: 44px; height: 44px; margin: 0; }
 .k-name { font: 500 19px/1.2 var(--serif); letter-spacing: .01em; overflow-wrap: anywhere; }
@@ -1086,6 +1087,8 @@ function closeKarte() {
   if (!karteFor) return;
   karteFor = null;
   $("karteBack").hidden = true;
+  const card = $("karte");
+  card.style.transition = card.style.transform = card.style.opacity = "";  // whatever a swipe left on it
   document.documentElement.classList.remove("karte-open");
   if (karteReturn && karteReturn.isConnected) karteReturn.focus({ preventScroll: true });
   karteReturn = null;
@@ -1777,6 +1780,47 @@ $("karteBack").addEventListener("click", (event) => {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && karteFor) { event.stopPropagation(); closeKarte(); }
 }, true);
+// A finger can also swipe the karte away to the left. The card follows it, and goes once it has moved a fifth of its width
+// (or on a quick flick); otherwise it springs back. A mostly vertical move scrolls the card as before.
+let swipe = null;
+$("karte").addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "touch" && event.isPrimary)
+    swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, t: event.timeStamp, dx: 0, sideways: null };
+});
+$("karte").addEventListener("pointermove", (event) => {
+  if (!swipe || event.pointerId !== swipe.id) return;
+  const card = $("karte"), dx = event.clientX - swipe.x, dy = event.clientY - swipe.y;
+  if (swipe.sideways === null) {
+    if (Math.hypot(dx, dy) < 10) return;
+    swipe.sideways = dx < 0 && Math.abs(dx) > 1.5 * Math.abs(dy);
+    if (!swipe.sideways) { swipe = null; return; }
+    card.style.transition = "none";
+  }
+  swipe.dx = Math.min(0, dx);
+  card.style.transform = `translateX(${swipe.dx}px)`;
+  card.style.opacity = String(Math.max(.5, 1 + swipe.dx / (1.5 * card.offsetWidth)));
+});
+function endSwipe(event) {
+  if (!swipe || event.pointerId !== swipe.id) return;
+  const card = $("karte"), { dx, t, sideways } = swipe;
+  swipe = null;
+  if (!sideways) return;
+  quietClickUntil = Date.now() + 400;  // the lifted finger does not also press what it was on
+  const flick = dx < -40 && dx / Math.max(1, event.timeStamp - t) < -.5;
+  if (event.type === "pointerup" && (dx < -card.offsetWidth / 5 || flick)) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { closeKarte(); return; }
+    card.style.transition = "transform .18s ease-in, opacity .18s ease-in";
+    card.style.transform = "translateX(-110%)";
+    card.style.opacity = "0";
+    const who = karteFor;
+    setTimeout(() => { if (karteFor === who) closeKarte(); }, 180);
+  } else {
+    card.style.transition = "transform .2s ease-out, opacity .2s ease-out";
+    card.style.transform = card.style.opacity = "";
+  }
+}
+$("karte").addEventListener("pointerup", endSwipe);
+$("karte").addEventListener("pointercancel", endSwipe);
 
 // A portrait the dashboard lacks: drop the picture and keep the initials.
 document.addEventListener("error", (event) => {
