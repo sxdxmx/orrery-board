@@ -1,0 +1,27 @@
+{
+  "goal": "RISC-V (RV32IMA) CPUエミュレータとSv32対応ミニOS・グラフィックアプリをゼロから自作し、厳密なISA検証と同期可視化動画まで仕上げる",
+  "threads": [
+    {"id": "emu", "title": "エミュレータ", "goal": "RV32IMA+Zicsr、M/S/U、Sv32、CLINT・UART・フレームバッファ・キー入力、テレメトリ"},
+    {"id": "os", "title": "ミニ OS とアプリ", "goal": "カーネル（ページング・タイマで切り替わるマルチタスク・システムコール）と U モードのグラフィックアプリ"},
+    {"id": "check", "title": "検証", "goal": "全命令の試験、特権・MMU・割り込みの試験、独立した参照実装との差動テスト、MIPS"},
+    {"id": "film", "title": "映像", "goal": "逆アセンブラ、レジスタ・トレース・ヒートマップの UI、動画と hero"},
+    {"id": "close", "title": "仕上げ", "goal": "相互レビュー、記録、Board レビュー、受け入れ"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "メモリマップ（RAM・UART・CLINT・フレームバッファ・キー入力）、ELF の読み込み方、システムコールの約束事、テレメトリの形式（フレームのハッシュ、イベント前後のトレースを含む）を 5 人で決める", "owner": "WorkerA", "helpers": ["WorkerB", "WorkerC", "WorkerD", "WorkerE"], "thread": "emu"},
+    {"id": "emulator-core", "title": "RV32IMA+Zicsr の実行エンジン、M/S/U と委譲、Sv32、CLINT（命令数で進む mtime）・UART・フレームバッファ・キー入力、テレメトリの書き出し、単体試験（C）", "owner": "WorkerA", "thread": "emu", "after": ["interface"]},
+    {"id": "toolchain", "title": "ゲストのビルド（Makefile、起動コード、リンカスクリプト、memcpy/memset と 64 ビット割り算の自作、固定小数点の算術）と、C の hello が UART に出るまでの結合", "owner": "WorkerE", "thread": "os", "after": ["interface"]},
+    {"id": "kernel", "title": "ミニ OS カーネル（トラップ処理、Sv32 の初期化、タイマ割り込みによるプリエンプティブなマルチタスク、A 拡張のロック、システムコール、フレームバッファのドライバ）。最初は M モードのカーネル＋U モードのタスク", "owner": "WorkerB", "thread": "os", "after": ["toolchain"]},
+    {"id": "apps", "title": "U モードのグラフィックアプリ 2 種以上（3D ワイヤーフレーム回転、テトリス自動プレイまたはライフゲーム）と、決まった台本のキー入力・結合試験・長時間の試験", "owner": "WorkerE", "helpers": ["WorkerB"], "thread": "os", "after": ["toolchain"]},
+    {"id": "isa-verification", "title": "全命令の試験と端の場合、特権・Sv32・ページフォールト・タイマ割り込み・ecall の試験、Python の独立した参照実装との差動テスト（割り込みの再現を含む）、向きと符号の確かめ、MIPS、deliverables/validation.png", "owner": "WorkerC", "thread": "check", "after": ["interface"]},
+    {"id": "visualizer", "title": "逆アセンブラ（llvm-objdump と照合）、レジスタの発光・命令トレース・メモリのヒートマップ・特権モードとタスクの表示の UI（最初はダミーのテレメトリで）", "owner": "WorkerD", "thread": "film", "after": ["interface"]},
+    {"id": "preview-movie", "title": "本物のテレメトリで動画の端から端までを一度通す（段階 3 まで、720p・30 秒でよい）。左画面がテレメトリのフレームバッファと一致する試験", "owner": "WorkerD", "helpers": ["WorkerE"], "thread": "film", "after": ["visualizer", "kernel", "apps"]},
+    {"id": "final-movie", "title": "deliverables/riscv_os_demo.mp4 と hero.png を仕上げる（ブート、3D、ゲーム、タスク切替、ecall・割り込みの瞬間のスローモーション）", "owner": "WorkerD", "helpers": ["WorkerA", "WorkerE"], "thread": "film", "after": ["preview-movie", "isa-verification"]},
+    {"id": "review-emu", "title": "A のデコーダ・MMU・割り込み・CSR を確かめる（C と B が A のものを）", "owner": "WorkerC", "helpers": ["WorkerB", "WorkerA"], "thread": "close", "after": ["emulator-core"]},
+    {"id": "review-os", "title": "B のページテーブル・コンテキストスイッチ・A 拡張のロックを確かめる（A と C が B のものを）", "owner": "WorkerA", "helpers": ["WorkerC", "WorkerB"], "thread": "close", "after": ["kernel"]},
+    {"id": "review-apps", "title": "E のビルド・アプリ・台本の再現性を確かめる（B が E のものを）", "owner": "WorkerB", "helpers": ["WorkerE"], "thread": "close", "after": ["apps"]},
+    {"id": "review-verify", "title": "C の試験の網羅性・参照実装の独立性・端の場合を確かめる（A と B が C のものを）", "owner": "WorkerA", "helpers": ["WorkerB", "WorkerC"], "thread": "close", "after": ["isa-verification"]},
+    {"id": "review-movie", "title": "D の逆アセンブルの整合性・フレームの同期・読みやすさ・偽造のなさを確かめる（A・B・C が D のものを）", "owner": "WorkerC", "helpers": ["WorkerA", "WorkerB", "WorkerD"], "thread": "close", "after": ["final-movie"]},
+    {"id": "report", "title": "REPORT.md・COORDINATOR_INTERVENTIONS.md・受け入れ・投稿の数・オーナーへ [done]", "owner": "COORDINATOR", "thread": "close", "after": ["final-movie", "review-emu", "review-os", "review-apps", "review-verify", "review-movie"]}
+  ]
+}

@@ -42,7 +42,7 @@ Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借り
 
 ## 使い方
 
-使い方の例は [examples/](examples/) に，番号を付けて置いてあります（01 Gray–Scott 反応拡散，02 非線形 FEM，03 Kerr ブラックホール，04 雪の結晶，05 カルマン渦列．01〜03 は易しい順で，04 と 05 は後から足した例）．初めてなら `examples/01-grayscott/` のチュートリアルから試せます．ORRERY で進めているプロジェクトを途中から掲示板に移す（合わなければ戻す）手順は，[docs/move-to-board.md](docs/move-to-board.md) にあります．
+使い方の例は [examples/](examples/) に，番号を付けて置いてあります（01 Gray–Scott 反応拡散，02 非線形 FEM，03 Kerr ブラックホール，04 雪の結晶，05 カルマン渦列，06 鋼製トラス橋の連鎖崩壊，07 RISC-V エミュレータとミニ OS．01〜03 は易しい順で，04〜07 は後から足した例）．初めてなら `examples/01-grayscott/` のチュートリアルから試せます．ORRERY で進めているプロジェクトを途中から掲示板に移す（合わなければ戻す）手順は，[docs/move-to-board.md](docs/move-to-board.md) にあります．
 
 ### 掲示板を始める・メンバーを足す
 

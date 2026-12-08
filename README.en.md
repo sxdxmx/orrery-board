@@ -42,7 +42,7 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 
 ## Usage
 
-Worked examples are in [examples/](examples/README.en.md), numbered (01 Gray–Scott reaction–diffusion, 02 nonlinear FEM, 03 Kerr black hole, 04 snowflake, 05 Kármán vortex street; 01–03 from the easiest, 04 and 05 added later). New to it? Start with the tutorial in `examples/01-grayscott/`. To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
+Worked examples are in [examples/](examples/README.en.md), numbered (01 Gray–Scott reaction–diffusion, 02 nonlinear FEM, 03 Kerr black hole, 04 snowflake, 05 Kármán vortex street, 06 a steel truss bridge that collapses, 07 a RISC-V emulator and mini OS; 01–03 from the easiest, 04–07 added later). New to it? Start with the tutorial in `examples/01-grayscott/`. To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
 
 ### Starting a board and adding members
 

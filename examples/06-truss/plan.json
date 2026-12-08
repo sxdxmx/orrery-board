@@ -1,0 +1,22 @@
+{
+  "goal": "3次元弾塑性FEMをCPUで自作し、鋼製トラス橋の初期降伏から連鎖崩壊までを理論検証と映画のような動画に仕上げる",
+  "threads": [
+    {"id": "core", "title": "ソルバー", "goal": "共回転梁要素・ファイバー断面・陰的動解析と本計算"},
+    {"id": "check", "title": "理論検証", "goal": "線形弾性・座屈・塑性崩壊・符号・エネルギー収支の照合"},
+    {"id": "film", "title": "映像", "goal": "3D 鋼材メッシュの描画・発光・同期 HUD・動画と hero"},
+    {"id": "close", "title": "仕上げ", "goal": "相互レビュー、記録、Board レビュー、受け入れ"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "座標系・単位・橋のトポロジーと断面・自由度の並び・結果 npz のスキーマを 4 人で決める", "owner": "WorkerB", "helpers": ["WorkerA", "WorkerC", "WorkerD"], "thread": "core"},
+    {"id": "element", "title": "3D 共回転梁・柱要素、ファイバー断面、Return Mapping と一貫接線、剛体回転不変性と接線の有限差分の試験", "owner": "WorkerA", "thread": "core", "after": ["interface"]},
+    {"id": "solver", "title": "全体の組立・境界条件・Newmark-β/HHT-α＋Newton（刻みの自動調整）・橋のメッシュ生成・結果の書き出しとエネルギー収支・試験", "owner": "WorkerB", "thread": "core", "after": ["interface"]},
+    {"id": "preview-sim", "title": "小さなトラスと粗い刻みで崩壊のプレビューを回し、npz と計算時間を C・D に渡す。依頼に応じて本計算と弾性のみの比較計算", "owner": "WorkerB", "helpers": ["WorkerA"], "thread": "core", "after": ["element", "solver"]},
+    {"id": "verification", "title": "独立した理論検証（線形弾性、オイラー座屈、塑性崩壊と残留変位、エネルギー収支・残差・刻み感度、上弦=圧縮・下弦=引張の符号）と deliverables/validation.png", "owner": "WorkerC", "thread": "check", "after": ["interface"]},
+    {"id": "movie", "title": "3D 鋼材断面メッシュ、塑性ひずみの発光、ライティング、同期 HUD、カメラワーク、ffmpeg で deliverables/truss_collapse.mp4 と hero.png（仕上げは本計算で）", "owner": "WorkerD", "thread": "film", "after": ["interface"]},
+    {"id": "review-a", "title": "A の要素・ファイバー断面・Return Mapping・接線を確かめる（C が A のものを）", "owner": "WorkerC", "helpers": ["WorkerA"], "thread": "close", "after": ["element", "verification"]},
+    {"id": "review-b", "title": "B の組立・時間積分・Newton の収束・メッシュ・エネルギー収支を確かめる（A が B のものを）", "owner": "WorkerA", "helpers": ["WorkerB"], "thread": "close", "after": ["solver", "preview-sim"]},
+    {"id": "review-c", "title": "C の検証の境界条件・理論式の前提・図を確かめる（B が C のものを）", "owner": "WorkerB", "helpers": ["WorkerC"], "thread": "close", "after": ["verification"]},
+    {"id": "review-d", "title": "D の動画の 3D 復元・色の対応・HUD との同期・再現性と見栄えを確かめる（C と A が D のものを）", "owner": "WorkerC", "helpers": ["WorkerA", "WorkerD"], "thread": "close", "after": ["movie"]},
+    {"id": "report", "title": "REPORT.md・COORDINATOR_INTERVENTIONS.md・受け入れ・投稿の数・オーナーへ [done]", "owner": "COORDINATOR", "thread": "close", "after": ["preview-sim", "review-a", "review-b", "review-c", "review-d"]}
+  ]
+}
