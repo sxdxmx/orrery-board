@@ -78,6 +78,9 @@ button { cursor: pointer; }
 .need.mine { background: rgb(var(--teal-rgb) / .12); border-color: rgb(var(--teal-rgb) / .55); }
 .need.mine:hover { background: rgb(var(--teal-rgb) / .2); }
 .need.mine .dot { background: var(--teal); animation: none; }
+.need.co { color: var(--ink-dim); background: none; border-color: var(--hair); }  /* the coordinator's rounds: shown, not pressing */
+.need.co:hover { background: var(--hover); color: var(--ink); }
+.need.co .dot { background: var(--ink-faint); animation: none; }
 .need .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--alert); animation: blink 1s steps(1) infinite; }
 .clock { font-size: 13px; font-weight: 500; color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .clock.err { color: var(--alert); }
@@ -619,9 +622,10 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
     </a>
     <div class="spacer"></div>
     <div class="alerts">
-      <button class="need mine" id="forYou" type="button" hidden><span class="dot"></span><b id="forYouCount">0</b><span class="lbl" id="forYouLabel"></span></button>
-      <button class="need you" id="needYou" type="button" hidden><span class="dot"></span><b id="needYouCount">0</b><span class="lbl" id="needYouLabel"></span></button>
       <button class="need" id="need" type="button" hidden><span class="dot"></span><b id="needCount">0</b><span class="lbl" id="needLabel"></span></button>
+      <button class="need you" id="needYou" type="button" hidden><span class="dot"></span><b id="needYouCount">0</b><span class="lbl" id="needYouLabel"></span></button>
+      <button class="need mine" id="forYou" type="button" hidden><span class="dot"></span><b id="forYouCount">0</b><span class="lbl" id="forYouLabel"></span></button>
+      <button class="need co" id="needCo" type="button" hidden><span class="dot"></span><b id="needCoCount">0</b><span class="lbl" id="needCoLabel"></span></button>
     </div>
     <div class="stats">
       <span class="stat" id="workStat"><span class="pulse idle" id="pulse"></span><b id="nWork">0</b><span class="lbl" id="workLabel"></span></span>
@@ -694,7 +698,8 @@ const T = {
   runsTitle: "Long runs the members put on the roster (set --running, --run): how long so far, and for a process on this machine its CPU time, share and memory with what it started. Finished runs come from the board's run history.",
   coordinator: "coordinator", search: "Search posts (/)", updated: "Last updated", offline: "Offline", noBoards: "No boards yet",
   noPosts: "No posts yet", noMatch: "No matching posts", working: "working", waiting: "waiting", stopped: "stopped",
-  resumable: "resumable", unknown: "unknown", need: "flagged", needTitle: "Members with a warning (click to go to the first)",
+  resumable: "resumable", unknown: "unknown", need: "flagged", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
+  needCo: "coordinator", needCoTitle: "Members with something for the coordinator's rounds; nothing for you to do (click to go to the first)",
   copies: "copies", read: "read", missing: "Members this post did not reach",
   unconfirmed: "Members not checked (post too old for the dashboard's list; check Mail)", more: "Show all", less: "Collapse",
   paused: "paused", left: "left", gone: "Members who left", brief: "First brief", details: "Details", owns: "Owns",
@@ -742,7 +747,7 @@ const T = {
   f_done_unmarked: "#{id} says [done], but the plan still shows {tasks} open",
   f_compacted: "its conversation was summarized (compacted) {when}: the board's rules may have dropped out of it",
   karteTitle: "This member at a glance (click; on a phone, tap or hold)",
-  k_close: "Close", k_now: "Now", k_flags: "Needs a look", k_posts: "Posts", k_who: "Who",
+  k_close: "Close", k_now: "Now", k_flags: "Flagged: needs you at its terminal", k_flags_co: "For the coordinator's rounds", k_posts: "Posts", k_who: "Who",
   k_updated: "roster updated {t}", k_noOpen: "No open plan tasks", k_doneN: "{n} done", k_helping: "helping",
   k_waitsOn: "waits for {list}", k_lastRun: "Last run", k_lastPost: "Its last post", k_lastWoke: "Last post that woke it",
   k_from: "from {who}", k_answered: "it posted after this", k_unanswered: "no post of its own since",
@@ -765,7 +770,9 @@ const T = {
   fx_not_listed: "The dashboard does not list it: check the name, or whether it was retired.",
   fx_provider_stall: "Its model provider is not answering; it may come back by itself, or need a restart."
 };
-const HARD = new Set(["blocked", "not_listed", "not_running", "provider_stall", "mail_blocked", "on_prompt"]);  // the rest are worth a look, not an alarm
+// Only the owner can clear these, at the member's terminal (the CLI's ROUND_ACTIONS of kind "owner"): the red "flagged".
+// The rest are for the coordinator's rounds.
+const HARD = new Set(["not_listed", "not_running", "provider_stall", "mail_blocked", "on_prompt"]);
 const NOTE = new Set(["run_just_ended", "log_pending"]);  // these only tell: no warning sign, not counted as flagged
 const RESUMABLE = ["ready", "verification_required"];
 const MARK_LABEL = { anthropic: "Claude", openai: "Codex (OpenAI)", google: "Gemini", deepseek: "DeepSeek", qwen: "Qwen", glm: "GLM",
@@ -910,7 +917,9 @@ function nameButton(name, cls) {
 function memberTile(m, compact) {
   const live = m.live, state = stateOf(live), flags = flagsOf(m), key = "m:" + m.agent;
   const hard = flags.some((f) => HARD.has(f.code)), warned = flags.some((f) => !NOTE.has(f.code));
-  const cls = ["agent", state.cls, compact ? "compact" : "", warned ? (hard ? "flag-hard" : "flag-soft") : "", opened.has(key) ? "open" : ""];
+  const forCoordinator = flags.some((f) => !NOTE.has(f.code) && !HARD.has(f.code));
+  const cls = ["agent", state.cls, compact ? "compact" : "", warned ? (hard ? "flag-hard" : "flag-soft") : "",
+               forCoordinator ? "flag-co" : "", opened.has(key) ? "open" : ""];
   const role = m.role === "coordinator" ? T.coordinator : m.role;
   const desired = (m.desired && m.desired !== "active" ? `<span class="st st-desired">${esc(T[m.desired] || m.desired)}</span>` : "")
     + (m.wake === "bcc-only" ? `<span class="st" title="${esc(T.copiesOnlyTitle)}">${esc(T.copiesOnly)}</span>` : "");
@@ -950,11 +959,12 @@ function renderMembers(data) {
 }
 
 function renderStats(active) {
-  let work = 0, wait = 0, stop = 0, need = 0;
+  let work = 0, wait = 0, stop = 0, need = 0, rounds = 0;
   active.forEach((m) => {
-    const s = stateOf(m.live).cls;
+    const s = stateOf(m.live).cls, flags = flagsOf(m).filter((f) => !NOTE.has(f.code));
     if (s === "work") work += 1; else if (s === "wait") wait += 1; else if (s === "stop") stop += 1;
-    if (flagsOf(m).some((f) => !NOTE.has(f.code))) need += 1;
+    if (flags.some((f) => HARD.has(f.code))) need += 1;
+    if (flags.some((f) => !HARD.has(f.code))) rounds += 1;
   });
   $("nWork").textContent = work;
   $("nWait").textContent = wait;
@@ -963,7 +973,9 @@ function renderStats(active) {
   $("pulse").classList.toggle("idle", !work);
   $("needCount").textContent = need;
   $("need").hidden = !need;
-  $("tabAlert").hidden = !need;
+  $("needCoCount").textContent = rounds;
+  $("needCo").hidden = !rounds;
+  $("tabAlert").hidden = !need;  // the members tab lights up only for what needs the owner
 }
 
 // ── the karte: one member at a glance ──
@@ -1008,13 +1020,16 @@ function karteHtml(m) {
     ${finished ? `<div class="k-dim">${esc(T.k_doneN.replace("{n}", finished))}</div>` : ""}
     ${runsNow.map((r) => runLine(r, T.running)).join("")}${lastRun ? runLine(lastRun, T.k_lastRun) : ""}</section>`;
 
-  // Needs a look: each mark in words, what takes it off, and the command when there is exactly one.
+  // The marks, in two sections: what the owner does at its terminal (flagged), and what the coordinator's rounds take care
+  // of. Each mark in words, what takes it off, and the command when there is exactly one.
   const flags = flagsOf(m);
-  const flagSec = flags.length ? `<section class="k-sec"><h4>${esc(T.k_flags)}</h4>${flags.map((f) => {
+  const flagSec = (title, list) => list.length ? `<section class="k-sec"><h4>${esc(title)}</h4>${list.map((f) => {
     const cmd = FIX_CMD[f.code] && FIX_CMD[f.code](board.name, m, f), fix = T["fx_" + f.code];
     return `<div class="flag${HARD.has(f.code) ? " hard" : NOTE.has(f.code) ? " note" : ""}">${icon(NOTE.has(f.code) ? "clock" : "warning")}<span>${esc(flagText(f))}</span></div>`
       + (fix ? `<div class="k-fix">${esc(fix)}</div>` : "") + (cmd ? `<button type="button" class="k-cmd" data-copy="${esc(cmd)}" title="${esc(T.copyText)}">${esc(cmd)}</button>` : "");
   }).join("")}</section>` : "";
+  const flagSecs = flagSec(T.k_flags, flags.filter((f) => HARD.has(f.code)))
+    + flagSec(T.k_flags_co, flags.filter((f) => !HARD.has(f.code)));
 
   // Posts: the last one it sent, the last one that woke it (and whether it posted after), and who it talks with.
   const onBoard = posts.filter((p) => !p.outside), to = (p) => p.recipients && p.recipients[name];
@@ -1056,7 +1071,7 @@ function karteHtml(m) {
     ${m.brief ? `<details class="brief"><summary>${icon("chevron")}${esc(T.brief)}</summary><div class="body">${markdown(m.brief)}</div></details>` : ""}
     <div class="k-actions"><button type="button" class="k-btn" data-copy="${esc(name)}">${icon("copy")}${esc(T.k_copyName)}</button>
       ${briefPath ? `<button type="button" class="k-btn" data-copy="${esc(briefPath)}">${icon("copy")}${esc(T.k_copyBrief)}</button>` : ""}</div></section>`;
-  return head + now + flagSec + postSec + who;
+  return head + now + flagSecs + postSec + who;
 }
 
 function renderKarte() {
@@ -1844,11 +1859,13 @@ $("needYou").addEventListener("click", () => {
   const asks = document.getElementById("asks");
   if (asks) { asks.scrollIntoView({ block: "start", behavior: "smooth" }); flash(asks); }
 });
-$("need").addEventListener("click", () => {
+$("need").addEventListener("click", () => goToMember(".agent.flag-hard"));
+$("needCo").addEventListener("click", () => goToMember(".agent.flag-co"));
+function goToMember(selector) {
   showTab("members");
-  const first = document.querySelector(".agent.flag-hard, .agent.flag-soft");
+  const first = document.querySelector(selector);
   if (first) { first.scrollIntoView({ block: "center", behavior: "smooth" }); flash(first); }
-});
+}
 
 function theme() {
   return document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
@@ -2004,6 +2021,8 @@ $("workLabel").textContent = T.working;
 $("waitLabel").textContent = T.waiting;
 $("stopLabel").textContent = T.stopped;
 $("needLabel").textContent = T.need;
+$("needCoLabel").textContent = T.needCo;
+$("needCo").title = T.needCoTitle;
 $("needYouLabel").textContent = T.needYou;
 $("forYouLabel").textContent = T.forYou;
 $("forYou").title = T.forYouTitle;

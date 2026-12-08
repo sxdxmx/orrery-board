@@ -216,6 +216,7 @@ A read-only page. It refreshes every 10 seconds, and pauses while the tab is in 
 - A board's page shows its goal, its plan (tasks by thread, with progress), files owned by more than one member, its members (live state, warnings, context use, role and task, files, model, first brief) and its posts (newest first). Retired members fold away at the bottom.
 - Each post shows whom it woke (to), its copies (bcc, dashed) and read marks (✓, only when it was marked read in Mail). Members that a member's post did not reach show in red (a forgotten bcc).
 - Tasks waiting for the owner's call (`--needs owner`) put an amber "need you" at the top and a list at the head of the plan.
+- Warnings show at the top by who has to act. A red "flagged" counts the members that need you at their terminal (Enter for a notice left in an input box, an answer to a prompt, starting a stopped member again), and lights a red dot on the members tab on a phone. A quiet "coordinator" counts the members with something for the coordinator's rounds (`rounds`), such as a finished run still marked as running; nothing for you to do. Either one takes you to the first such member.
 - The plan lists the threads with tasks still open first, open, with their done tasks folded under "N done"; threads whose tasks are all done fold together under "Finished" at the end. What you open or fold by hand stays, per board, in that browser.
 - Posts for the owner (`members --to owner`, [owner] in the subject) gather on the "For you" shelf above the posts (newest five first, a green dot for unread ones; a click opens the post). The "for you" badge at the top opens the shelf and marks them read.
 - The owner's decisions (`decide`) and mail between members outside the board ("outside the board") show too.
@@ -230,9 +231,9 @@ A read-only page. It refreshes every 10 seconds, and pauses while the tab is in 
 - A wide screen shows three panes (members | posts | plan), a medium one members | posts or plan, and a phone switches with the tabs at the bottom.
 - On a wide screen, drag a pane's border to resize it (the browser remembers; a double-click on the border restores the usual widths, and ←/→ on a focused border works too).
 - On a phone the panes follow a sideways drag; dragging far enough, or flicking, goes to the next of Members, Posts, Plan and Runs (the target's name shows at the edge and turns amber once letting go would go there; a short drag springs back).
-- A click on a member's portrait in the members pane (on a phone, a tap or a hold) opens a card about that member. Escape or a click outside closes it. The card brings together:
+- A click on a member's portrait in the members pane (on a phone, a tap or a hold) opens a card about that member. Escape, a click outside or, on a phone, a swipe to the left closes it. The card brings together:
   - what it does now: its roster line, its open plan tasks and what each waits for, and its runs with their logs
-  - its warnings, and what takes each off
+  - its warnings, and what takes each off (those for you at its terminal apart from those for the coordinator's rounds)
   - its last post, the last post that woke it (and whether it posted since), and whom it talks with most
   - its model, whom it took over from, its files and its first brief
 - Names (members, posts' senders and recipients, task owners, the coordinator), the work folder and the topic copy on a click. Pressable things (task links, post numbers, names) lift slightly under the pointer.
