@@ -178,7 +178,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .agent + .agent { margin-top: 2px; }
 .agent.flag-hard::before, .agent.flag-soft::before { content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; width: 2px;
   border-radius: 2px; background: var(--alert); box-shadow: 0 0 8px rgb(var(--alert-rgb) / .35); }
-.agent.flag-soft::before { background: var(--line); box-shadow: none; }
+.agent.flag-soft::before { background: var(--ink-faint); box-shadow: none; }  /* only the coordinator's rounds: grey like its badge */
 .agent.flash, .post.flash { animation: flash 1.4s ease-out; }
 .medal { position: relative; width: 38px; height: 38px; margin-top: 1px; }
 .face { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; border-radius: 50%;
@@ -232,9 +232,9 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .run { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11.5px; color: var(--ink-dim); }
 .run b { flex: none; font: 500 9.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--line); }
 .run span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.flag { display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; line-height: 1.45; color: var(--amber); }
+.flag { display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; line-height: 1.45; color: var(--ink-dim); }
 .flag.hard { color: var(--alert); }
-.flag.note { color: var(--ink-dim); }
+.flag.note { color: var(--ink-faint); }
 .flag .i { width: 12px; height: 12px; margin-top: 2px; }
 .more { display: inline-flex; align-self: flex-start; align-items: center; gap: 3px; margin-top: 1px; padding: 1px 6px 1px 0;
         border: 0; background: none; color: var(--ink-faint); font-size: 11px; }
