@@ -507,6 +507,7 @@ def cmd_init(args):
     if args.coordinator:
         add_member(name, check_agent(args.coordinator), "coordinator", [], "", not args.no_annotate)
     print("board %s: topic %s, files in %s" % (name, board["topic"], directory))
+    print("plan v1 holds the goal, so the first plan apply makes v2")
 
 
 def register(registry, name, workdir, failed):
@@ -776,13 +777,38 @@ def with_body(message, body, no_reply=False):
 def mail_json(message):
     """A post as printed for send_message. With its subject, only the arguments send_message takes (MAIL_ARGS): an
     ORRERY Mail tool may refuse any other, so the board's own remarks go to stderr as notes. Without one, the prefix
-    the poster's subject starts with ([owner] included in a post for the owner) as well."""
+    the poster's subject starts with ([owner] included in a post for the owner) as well. With --body-out the body
+    goes to that file as plain text, and the JSON leaves it out: a long body is easier to copy from there than from
+    one escaped JSON line."""
+    out = os.environ.get("ORRERY_BOARD_BODY_OUT")
+    if out and message.get("body_md"):
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(message["body_md"] + "\n", encoding="utf-8")
+        message = {key: value for key, value in message.items() if key != "body_md"}
+        print("note: body_md is in %s as plain text (%d lines): give its whole text as body_md"
+              % (out, message_lines(out)), file=sys.stderr)
     if message.get("subject"):
         return json.dumps({key: message[key] for key in MAIL_ARGS if key in message}, ensure_ascii=False)
     shown = {key: message[key] for key in ("topic", "subject_prefix", "to", "bcc", "body_md") if key in message}
     if message.get("for_owner"):
         shown["subject_prefix"] += " [owner]"
     return json.dumps(shown, ensure_ascii=False)
+
+
+def own_subject(board, text):
+    """The poster's own words of a subject, without the prefixes the board puts in front itself (its own and [owner])."""
+    words = text.strip()
+    while True:
+        for prefix in (board["subject_prefix"], "[owner]"):
+            if words.lower().startswith(prefix.lower()):
+                words = words[len(prefix):].lstrip()
+                break
+        else:
+            return words
+
+
+def message_lines(path):
+    return len(Path(path).read_text(encoding="utf-8").splitlines())
 
 
 def filled(text):
@@ -796,7 +822,7 @@ def cmd_members(args):
     message = recipients(args.name, board, members, sender, args.to, args.force_wake)
     if args.subject is not None:  # the whole message, ready for send_message
         message["subject"] = "%s%s %s" % (board["subject_prefix"], " [owner]" if message.get("for_owner") else "",
-                                          filled(args.subject))
+                                          filled(own_subject(board, args.subject)))
     if args.body_file or args.no_reply:
         with_body(message, filled(text_from(args.body_file)) if args.body_file else "", args.no_reply)
     else:
@@ -2246,9 +2272,10 @@ def plan_lines(plan, mark=None):
 def plan_summary(plan):
     live = [task for task in plan["tasks"] if task.get("status") != "dropped"]
     dropped = len(plan["tasks"]) - len(live)
-    return "plan%s: %d/%d tasks done%s" % (" v%s" % plan["version"] if plan.get("version") else "",
-                                         sum(1 for task in live if task.get("status") == "done"), len(live),
-                                         ", %d dropped" % dropped if dropped else "")
+    done = [task for task in live if task.get("status") == "done"]
+    checked = sum(1 for task in done if task.get("verified_by"))
+    return "plan%s: %d/%d tasks done%s%s" % (" v%s" % plan["version"] if plan.get("version") else "", len(done), len(live),
+                                           " (%d verified)" % checked if done else "", ", %d dropped" % dropped if dropped else "")
 
 
 def describe_edit(edit):
@@ -3097,7 +3124,8 @@ def announce(name, board, members, directory, group, actor, body_file, to=None, 
                 others.append(update_line(key[0], key[1], was, left))
         if others:
             diff += ["", "updates since v%s (not part of this decision):" % (version - 1)] + others
-    message["subject"] = "%s [plan] v%s: %s" % (board["subject_prefix"], version, subject or entry.get("why") or edits_summary(edits))
+    message["subject"] = "%s [plan] v%s: %s" % (board["subject_prefix"], version,
+                                             own_subject(board, subject) if subject else entry.get("why") or edits_summary(edits))
     request = filled(text_from(body_file)).rstrip() if body_file else ""
     with_body(message, (request + "\n\n" if request else "") + "plan v%s%s:\n" % (version, " (%s)" % entry["why"] if entry.get("why") else "")
               + "\n".join(diff))
@@ -3116,7 +3144,7 @@ def announce_updates(name, board, members, plan, entry, actor, body_file, to=Non
         to = ",".join(sorted({edit.get("owner") for edit in edits if edit.get("owner") and edit.get("owner") != actor
                               and edit.get("owner") in current})) if body_file else ""
     message = recipients(name, board, members, actor if actor != OWNER else None, to, force_wake)
-    what = subject or entry.get("why") or edits_summary(edits)
+    what = own_subject(board, subject) if subject else entry.get("why") or edits_summary(edits)
     message["subject"] = "%s [plan] v%s+: %s" % (board["subject_prefix"], plan["version"], what[:77] + "..." if len(what) > 80 else what)
     request = filled(text_from(body_file)).rstrip() if body_file else ""
     with_body(message, (request + "\n\n" if request else "") + "plan v%s+ (updates, no new version):\n" % plan["version"]
@@ -3945,7 +3973,9 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version="orrery-board " + VERSION)
     sub = parser.add_subparsers(dest="command", required=True)
     self_to = ("your ORRERY Mail tool refuses an empty to: when the post wakes nobody, put yourself in to (mark your "
-               "own post read once its notice has come; automatic for Antigravity and the Codex app)")
+               "own post read once its notice has come; automatic for Antigravity, the Codex app and dsh)")
+    body_out = ("write the post's body to this file as plain text and leave it out of the JSON (copy a long body "
+                "from there into body_md)")
 
     p = sub.add_parser("init", help="start a board for a working folder")
     p.add_argument("name")
@@ -4010,6 +4040,7 @@ def main(argv=None):
     p.add_argument("--body-file", help="also give the body (body_md) from this file ({{now}} in it: the time now)")
     p.add_argument("--no-reply", action="store_true", help="end the body with 返事は要りません (no 'unanswered' flag for it)")
     p.add_argument("--self-to", action="store_true", help=self_to)
+    p.add_argument("--body-out", help=body_out)
     p.set_defaults(func=cmd_members)
 
     p = sub.add_parser("status", help="the roster with live state from the dashboard")
@@ -4080,6 +4111,7 @@ def main(argv=None):
         q.add_argument("--to", dest="announce_to", help="whom the post wakes instead of the owners it concerns ('' for nobody)")
         q.add_argument("--force-wake", action="store_true", help="wake bcc-only members the post names after all")
         q.add_argument("--self-to", action="store_true", help=self_to)
+        q.add_argument("--body-out", help=body_out)
         q.add_argument("--subject", help="with --announce: the subject's words after [plan] v<N>: (default: --why, else a "
                                          "summary such as 't9 done, verified')")
 
@@ -4151,6 +4183,7 @@ def main(argv=None):
     p.add_argument("--force-wake", action="store_true")
     p.add_argument("--no-reply", action="store_true")
     p.add_argument("--self-to", action="store_true", help=self_to)
+    p.add_argument("--body-out", help=body_out)
     p.set_defaults(func=cmd_decide)
 
     p = sub.add_parser("adopt", help="a post that copies a mail between members from outside the board onto it")
@@ -4159,6 +4192,7 @@ def main(argv=None):
     p.add_argument("--from", dest="sender", help="the poster (usually the coordinator)")
     p.add_argument("--to", help="whom to wake (default: nobody, and the post says no reply is needed)")
     p.add_argument("--self-to", action="store_true", help=self_to)
+    p.add_argument("--body-out", help=body_out)
     p.set_defaults(func=cmd_adopt)
 
     p = sub.add_parser("outside", help="the mail between members outside the board since it started; --ack marks some seen")
@@ -4192,6 +4226,7 @@ def main(argv=None):
     p.add_argument("--print", action="store_true", help="print the closing post of a closed board again (nothing written)")
     p.add_argument("--dry-run", action="store_true", help="print the post and leave the board open")
     p.add_argument("--self-to", action="store_true", help=self_to)
+    p.add_argument("--body-out", help=body_out)
     p.set_defaults(func=cmd_close)
 
     p = sub.add_parser("reopen", help="open a closed board again: a post that tells the members its rules hold "
@@ -4204,6 +4239,7 @@ def main(argv=None):
     p.add_argument("--body-file", help="words to put before the reopening text, such as what to do first")
     p.add_argument("--print", action="store_true", help="print the post of the last reopening again (nothing written)")
     p.add_argument("--self-to", action="store_true", help=self_to)
+    p.add_argument("--body-out", help=body_out)
     p.set_defaults(func=cmd_reopen)
 
     p = sub.add_parser("runs", help="the members' runs now (how long, CPU and memory of a process here) and the runs that ended")
@@ -4259,6 +4295,8 @@ def main(argv=None):
     args.run_command = run_command
     if getattr(args, "self_to", False):  # recipients() reads it, whichever command builds the post
         os.environ["ORRERY_BOARD_SELF_TO"] = "1"
+    if getattr(args, "body_out", None):  # mail_json() reads it, whichever command prints the post
+        os.environ["ORRERY_BOARD_BODY_OUT"] = os.path.abspath(os.path.expanduser(args.body_out))
     refuse_when_closed(args)
     args.func(args)
 

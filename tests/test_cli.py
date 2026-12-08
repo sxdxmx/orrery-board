@@ -1861,3 +1861,27 @@ def test_rounds_ask_the_poster_of_a_post_that_missed_a_member(env, tmp_path):
     out = board(env, "rounds", "demo", "--from", "CoolChief").stdout
     assert "post #1500 did not reach BoldBeta" in out and "orrery-board members demo --from CoolChief --to AceAlpha" in out
     assert "#1500 did not reach BoldBeta" not in board(env, "rounds", "demo", "--from", "CoolChief").stdout  # once
+
+
+def test_body_out_keeps_a_long_body_out_of_the_json_and_subjects_lose_doubled_prefixes(env, tmp_path):
+    work, _fake = team(env, tmp_path, live("CoolChief", program="dsh", harness_kind="dsh"), live("AceAlpha"), live("BoldBeta"))
+    body = tmp_path / "body.md"
+    body.write_text('line "one"\nline two\n')
+    out = tmp_path / "out" / "post.md"
+    result = board(env, "members", "demo", "--from", "CoolChief", "--to", "owner", "--subject", "[owner] started",
+                   "--body-file", str(body), "--body-out", str(out))
+    message = json.loads(result.stdout)
+    assert "body_md" not in message and out.read_text() == 'line "one"\nline two\n' and "body_md is in" in result.stderr
+    assert message["subject"] == "[demo] [owner] started"
+    again = json.loads(board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha",
+                             "--subject", "[demo] @AceAlpha go").stdout)
+    assert again["subject"] == "[demo] @AceAlpha go"
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"tasks": [{"id": "t1", "title": "solve", "owner": "AceAlpha"}]}))
+    announced = board(env, "plan", "demo", "apply", str(plan), "--why", "first", "--from", "CoolChief", "--announce",
+                      "--body-file", str(body), "--body-out", str(out))
+    assert "body_md" not in json.loads(announced.stdout) and "plan v2 (first):" in out.read_text()
+    board(env, "plan", "demo", "task", "t1", "--status", "done", "--from", "AceAlpha")
+    assert "plan v2: 1/1 tasks done (0 verified)" in board(env, "status", "demo").stdout
+    board(env, "plan", "demo", "task", "t1", "--verified-by", "CoolChief", "--from", "CoolChief")
+    assert "plan v2: 1/1 tasks done (1 verified)" in board(env, "status", "demo").stdout

@@ -156,6 +156,8 @@ orrery-board decide grayscott --quote "動画は 45 秒以内でよい" --from M
 orrery-board decide grayscott --print D3                 # 送り損ねた決定の投稿を出し直す（--dry-run は残さずに文面だけ）
 ```
 
+- 投稿を出すコマンド（`members`、`plan ... --announce` など）に `--body-out <ファイル>` を付けると，本文をそのファイルに普通の文章で書き，JSON から外します．長い本文を send_message に写すときに使います．
+- 計画の集計は，済んだ作業のうち確かめた人（`--verified-by`）がいる数も出します（例：`17/17 tasks done (5 verified)`）．`init` の版 1 は目標だけなので，最初の `apply` は版 2 になります．
 - `plan.json` はいつも今の計画です．変更はすべて `plan-history.jsonl` に追記します．
 - 計画の中身の変更（目標，まとまり，作業の追加・名前・担当・まとまり・中止）では版を上げて，その時点の計画を `plan-versions/v0005.json` のように丸ごと残します．同じ人が同じ理由（`--why`）で 30 分以内に続けて変えたものは 1 つの版にまとめます（最初の計画づくりや，いくつもの作業の見直しが 1 版になります）．
 - 状態やメモ，見込み，手伝う人，確かめ，成果物の更新は履歴にだけ残ります（`--announce` を付けると件名が `[plan] v<版>+:` の投稿が出て，`link` は要りません）．

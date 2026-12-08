@@ -156,6 +156,8 @@ orrery-board decide grayscott --quote "The movie may run up to 45 seconds" --fro
 orrery-board decide grayscott --print D3                 # print a decision's post again when it was not sent (--dry-run: the words only, nothing kept)
 ```
 
+- With `--body-out <file>`, a command that prints a post (`members`, `plan ... --announce` and the like) writes the body to that file as plain text and leaves it out of the JSON: easier to copy a long body into send_message from there.
+- The plan's count says how many done tasks someone has checked (`--verified-by`), such as `17/17 tasks done (5 verified)`. Version 1 is the goal `init` set, so the first `apply` makes version 2.
 - `plan.json` is always the current plan, and every change is appended to `plan-history.jsonl`.
 - Changing the plan itself (the goal, threads, adding a task, its title, owner or thread, dropping it) makes a new version and keeps the whole plan as it was then, such as `plan-versions/v0005.json`. Changes by one person for one reason (`--why`) within 30 minutes join one version, so a first plan, or a review of many tasks, becomes one version.
 - Status, notes, ETAs, helpers, checks and results go into the history only (with `--announce`, a post with the subject `[plan] v<N>+:` goes out and needs no `link`).
