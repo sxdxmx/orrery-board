@@ -230,12 +230,12 @@ A read-only page. It refreshes every 10 seconds, and pauses while the tab is in 
 - A wide screen shows three panes (members | posts | plan), a medium one members | posts or plan, and a phone switches with the tabs at the bottom.
 - On a wide screen, drag a pane's border to resize it (the browser remembers; a double-click on the border restores the usual widths, and ←/→ on a focused border works too).
 - On a phone the panes follow a sideways drag; dragging far enough, or flicking, goes to the next of Members, Posts, Plan and Runs (the target's name shows at the edge and turns amber once letting go would go there; a short drag springs back).
-- A click on a member's name in the members pane (on a phone, holding the name) opens a card about that member. Escape or a click outside closes it. The card brings together:
+- A click on a member's portrait in the members pane (on a phone, a tap or a hold) opens a card about that member. Escape or a click outside closes it. The card brings together:
   - what it does now: its roster line, its open plan tasks and what each waits for, and its runs with their logs
   - its warnings, and what takes each off
   - its last post, the last post that woke it (and whether it posted since), and whom it talks with most
   - its model, whom it took over from, its files and its first brief
-- Other names (posts' senders and recipients, task owners, the coordinator), the work folder and the topic copy on a click; a member's name copies with the copy button beside it (on a phone, a tap copies it too). Pressable things (task links, post numbers, names) lift slightly under the pointer.
+- Names (members, posts' senders and recipients, task owners, the coordinator), the work folder and the topic copy on a click. Pressable things (task links, post numbers, names) lift slightly under the pointer.
 - `/` goes to the post search, and `#1234` in a body goes to that post.
 - Added to a phone's home screen (on an iPhone, Safari's Share button, then Add to Home Screen), it opens with the board's own icon.
 

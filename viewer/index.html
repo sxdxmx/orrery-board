@@ -246,11 +246,15 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .extra dd + dt { margin-top: 7px; }
 .extra dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .extra .files { font: 11px/1.6 var(--mono); }
-/* The karte: one member at a glance. A click on the name opens it; on a phone, holding the name (a tap still copies). */
-.cname { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-.karte-back { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / .42); }
+/* The karte: one member at a glance, opened from the member's portrait (a click or tap; on a phone a hold too). */
+button.medal { display: block; flex: none; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; font: inherit; cursor: pointer;
+               -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+button.medal img { -webkit-touch-callout: none; -webkit-user-drag: none; }
+button.medal:hover .face { box-shadow: 0 0 0 1.5px var(--line); }
+button.medal:focus-visible { outline: 2px solid var(--line); outline-offset: 3px; }
+.karte-back { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; background: rgb(0 0 0 / .42); }
 .karte-back[hidden] { display: none; }
-.karte { position: relative; width: min(460px, 100%); max-height: min(680px, calc(100vh - 32px)); overflow-y: auto; overscroll-behavior: contain;
+.karte { position: relative; width: min(640px, 100%); max-height: min(780px, calc(100vh - 48px)); overflow-y: auto; overscroll-behavior: contain;
          padding: 16px 18px 18px; border: 1px solid var(--hair); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow);
          font-size: 13px; line-height: 1.5; color: var(--ink); outline: none; }
 .k-head { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; align-items: center; }
@@ -736,7 +740,7 @@ const T = {
   notePosts: "Dashed names got a copy (bcc: delivered without waking). ✓ shows only when the recipient marked the post read in Mail (most agents do not). Click a name to copy it.",
   f_done_unmarked: "#{id} says [done], but the plan still shows {tasks} open",
   f_compacted: "its conversation was summarized (compacted) {when}: the board's rules may have dropped out of it",
-  karteTitle: "Click: this member at a glance (on a phone, hold the name; a tap copies it)",
+  karteTitle: "This member at a glance (click; on a phone, tap or hold)",
   k_close: "Close", k_now: "Now", k_flags: "Needs a look", k_posts: "Posts", k_who: "Who",
   k_updated: "roster updated {t}", k_noOpen: "No open plan tasks", k_doneN: "{n} done", k_helping: "helping",
   k_waitsOn: "waits for {list}", k_lastRun: "Last run", k_lastPost: "Its last post", k_lastWoke: "Last post that woke it",
@@ -898,7 +902,7 @@ function context(live) {
 }
 
 function nameButton(name, cls) {
-  return `<button type="button" class="${cls}" data-copy="${esc(name)}" title="${esc(cls === "cname" ? T.karteTitle : T.copyName)}">${esc(name)}</button>`;
+  return `<button type="button" class="${cls}" data-copy="${esc(name)}" title="${esc(T.copyName)}">${esc(name)}</button>`;
 }
 
 // ── members ──
@@ -912,7 +916,7 @@ function memberTile(m, compact) {
   const status = m.status && m.status !== "todo" && !compact ? `<span class="st st-${esc(m.status)} push">${esc(T["s_" + m.status] || m.status)}</span>` : "";
   const row1 = `<div class="row1">${nameButton(m.agent, "cname")}<button type="button" class="copy" data-copy="${esc(m.agent)}" aria-label="${esc(T.copyName)}" title="${esc(T.copyName)}">${icon("copy")}</button>${desired}${status}</div>`;
   const row2 = role || m.task ? `<div class="row2">${role ? `<span class="role">${esc(role)}</span>` : ""}${esc(m.task || "")}</div>` : "";
-  const medal = `<div class="medal">${face(m.agent, "face")}<span class="ring"></span>${coin(live)}</div>`;
+  const medal = `<button type="button" class="medal" data-karte="${esc(m.agent)}" title="${esc(T.karteTitle)}" aria-label="${esc(T.karteTitle)}">${face(m.agent, "face")}<span class="ring"></span>${coin(live)}</button>`;
   if (compact) return `<article class="${cls.filter(Boolean).join(" ")}" data-agent="${esc(m.agent)}">${medal}<div class="cbody">${row1}${row2}</div></article>`;
   const model = live && (live.model || live.model_id);
   const quiet = state.cls === "stop" || state.cls === "unknown";
@@ -962,8 +966,8 @@ function renderStats(active) {
 }
 
 // ── the karte: one member at a glance ──
-// A click on a member's name opens it; on a phone, holding the name does (a tap still copies it). It is drawn from what
-// the page already holds (the board and its posts), again with every refresh while it stays open.
+// A member's portrait opens it (a click or tap; on a phone a hold too); the name still copies. It is drawn from what the
+// page already holds (the board and its posts), again with every refresh while it stays open.
 let karteFor = null, karteBoard = null, karteReturn = null;
 const FINISHED = new Set(["done", "dropped"]);
 const FIX_CMD = {  // the command that takes the mark off, for the flags that have exactly one
@@ -1671,15 +1675,12 @@ function goToPost(id) {
 
 document.addEventListener("click", (event) => {
   if (!$("boardMenu").hidden && !event.target.closest("#pick")) openMenu(false);
-  const target = event.target.closest("[data-copy], [data-toggle], [data-expand], [data-post], [data-tab-btn], [data-view-btn], [data-board], [data-home], [data-task]");
+  const target = event.target.closest("[data-karte], [data-copy], [data-toggle], [data-expand], [data-post], [data-tab-btn], [data-view-btn], [data-board], [data-home], [data-task]");
   if (!target) return;
   const data = target.dataset;
-  // A member's name: a mouse or the keyboard opens its karte; a finger's tap copies it (holding it opened the karte).
-  if (target.classList.contains("cname")) {
-    if (Date.now() < quietClickUntil) { event.preventDefault(); return; }
-    if (!(lastPointer === "touch" && event.detail)) { event.preventDefault(); openKarte(data.copy, target); return; }
-  }
-  if (data.copy !== undefined) {
+  if (data.karte) {
+    openKarte(data.karte, target);
+  } else if (data.copy !== undefined) {
     event.preventDefault();
     copyText(data.copy).then(() => toast(`${T.copied} · ${data.copy}`), (error) => toast(`${T.copyFailed} · ${error.message || error}`, true));
   } else if (data.toggle) {
@@ -1715,20 +1716,22 @@ document.addEventListener("click", (event) => {
   }
 });
 
-// The karte opens from a name: a click (mouse, keyboard), or on a phone a hold that does not move; a right click too.
-let lastPointer = "", press = null, quietClickUntil = 0;
-document.addEventListener("pointerdown", (event) => { lastPointer = event.pointerType || ""; }, true);
+// The karte opens from a member's portrait: a click or tap, a hold that does not move (a phone), or a right click.
+// After a hold opened it, the lifted finger's click is cancelled, and a click landing on the backdrop meanwhile is ignored.
+let press = null, held = false, quietClickUntil = 0;
 document.addEventListener("touchstart", (event) => {
-  const name = event.target.closest(".agent .cname");
+  const medal = event.target.closest(".agent [data-karte]");
   if (press) clearTimeout(press.timer);
   press = null;
-  if (!name || event.touches.length > 1) return;
+  held = false;
+  if (!medal || event.touches.length > 1) return;
   const touch = event.touches[0];
   press = { x: touch.clientX, y: touch.clientY, timer: setTimeout(() => {
     press = null;
-    quietClickUntil = Date.now() + 800;  // the finger's lift must not copy the name as well
+    held = true;
+    quietClickUntil = Date.now() + 800;
     dropDrag();
-    openKarte(name.dataset.copy, name);
+    openKarte(medal.dataset.karte, medal);
   }, 480) };
 }, { passive: true });
 document.addEventListener("touchmove", (event) => {
@@ -1736,16 +1739,19 @@ document.addEventListener("touchmove", (event) => {
   const touch = event.touches[0];
   if (event.touches.length > 1 || Math.hypot(touch.clientX - press.x, touch.clientY - press.y) > 10) { clearTimeout(press.timer); press = null; }
 }, { passive: true });
-["touchend", "touchcancel"].forEach((type) => document.addEventListener(type, () => {
+document.addEventListener("touchend", (event) => {
   if (press) { clearTimeout(press.timer); press = null; }
-}, { passive: true }));
+  if (held) { held = false; if (event.cancelable) event.preventDefault(); }
+});
+document.addEventListener("touchcancel", () => { if (press) { clearTimeout(press.timer); press = null; } held = false; }, { passive: true });
 document.addEventListener("contextmenu", (event) => {
-  const name = event.target.closest(".agent .cname");
-  if (!name) return;
+  const medal = event.target.closest(".agent [data-karte]");
+  if (!medal) return;
   event.preventDefault();
-  openKarte(name.dataset.copy, name);
+  openKarte(medal.dataset.karte, medal);
 });
 $("karteBack").addEventListener("click", (event) => {
+  if (Date.now() < quietClickUntil) return;
   if (event.target === $("karteBack") || event.target.closest("[data-karte-close]")) { closeKarte(); return; }
   const act = event.target.closest("[data-ktask], [data-kpost], [data-kposts]");
   if (!act) return;  // copies and the brief's fold go on as anywhere else
