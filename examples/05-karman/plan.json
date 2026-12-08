@@ -1,0 +1,20 @@
+{
+  "goal": "2 次元 Navier–Stokes 方程式でカルマン渦列を CPU で自作し、実験値・基準問題との照合と、思わず人に見せたくなる動画まで仕上げる",
+  "threads": [
+    {"id": "core", "title": "流れの計算", "goal": "Navier–Stokes ソルバーと本計算"},
+    {"id": "check", "title": "照合", "goal": "実験値・基準問題との照合"},
+    {"id": "film", "title": "映像", "goal": "本編・ループ・hero"},
+    {"id": "close", "title": "仕上げ", "goal": "たすきがけの確かめ、記録、受け入れ"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "単位・領域と格子・境界条件・保存する場の形式・力の記録・動画用の保存間隔を 2 人で決める", "owner": "WorkerA", "helpers": ["WorkerB"], "thread": "core"},
+    {"id": "solver", "title": "Navier–Stokes ソルバー・円柱・境界条件・力の計算・染料と粒子と pytest", "owner": "WorkerA", "thread": "core", "after": ["interface"]},
+    {"id": "preview", "title": "低解像度の Re=40 と Re=100、1 ステップの時間を B に渡し、B の依頼で本計算を流す", "owner": "WorkerA", "thread": "core", "after": ["solver"]},
+    {"id": "validation", "title": "独立の解析（St・C_D・C_L・再循環域の長さ・収束）、DFG 2D-2、St と Re の曲線、deliverables/validation.png", "owner": "WorkerB", "thread": "check", "after": ["interface"]},
+    {"id": "look", "title": "見た目の案 A/B の静止画とコンタクトシート（見廻役が決める）", "owner": "WorkerB", "helpers": ["COORDINATOR"], "thread": "film", "after": ["interface"]},
+    {"id": "film", "title": "描画と書き出し：本編（英・日）・ループ・hero（仕上げは本計算の場で）", "owner": "WorkerB", "thread": "film", "after": ["look"]},
+    {"id": "review-a", "title": "solver・力の計算・試験・照合の結果を確かめる（B が A のものを）", "owner": "WorkerB", "helpers": ["WorkerA"], "thread": "close", "after": ["solver", "validation"]},
+    {"id": "review-b", "title": "解析・場の参照・動画が計算に忠実か・再現性を確かめる（A が B のものを）", "owner": "WorkerA", "helpers": ["WorkerB"], "thread": "close", "after": ["film"]},
+    {"id": "report", "title": "受け入れ・REPORT.md・INTERVENTIONS.md・POST.md・投稿の数・オーナーへ [done]", "owner": "COORDINATOR", "thread": "close", "after": ["preview", "review-a", "review-b"]}
+  ]
+}

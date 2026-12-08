@@ -1,0 +1,22 @@
+{
+  "goal": "デンドライトの凝固成長（phase-field）をゼロから実装して雪の結晶を再現し、検証と魅力的な動画まで仕上げる",
+  "threads": [
+    {"id": "core", "title": "成長の計算", "goal": "6 回異方性つき phase-field ソルバーとスナップショット"},
+    {"id": "check", "title": "検証と形の地図", "goal": "保存則・格子異方性・6 回対称・先端速度・解像度の確かめと、条件ごとの形"},
+    {"id": "film", "title": "映像", "goal": "氷らしい描画と魅力的な動画・hero.png"},
+    {"id": "close", "title": "仕上げ", "goal": "たすきがけの確かめ、記録、受け入れ"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "格子・無次元化・パラメータ名・スナップショット npz の中身・向きと座標の約束・ファイル配置を 3 人で決める", "owner": "WorkerA", "helpers": ["WorkerB", "WorkerC"], "thread": "core"},
+    {"id": "solver", "title": "φ と T の方程式（6 回異方性・潜熱・ゆらぎ）・等方的な差分・安定条件・スナップショット出力と pytest", "owner": "WorkerA", "thread": "core", "after": ["interface"]},
+    {"id": "preview", "title": "256〜512 格子のプレビュー（2〜3 条件）と計算時間を B・C に渡し、依頼に応じて本計算を流す", "owner": "WorkerA", "thread": "core", "after": ["solver"]},
+    {"id": "checks", "title": "独立した検証（T−Kφ の保存、δ=0 の格子の偏り、θ0 の回転、6 本の主枝の角度、先端速度の定常、解像度）と deliverables/validation.png", "owner": "WorkerB", "thread": "check", "after": ["interface"]},
+    {"id": "morphology", "title": "条件の掃引（δ × K、ゆらぎ）で形の地図 deliverables/morphology.png、動画用の条件を A・C と選ぶ（余力があれば一生の結晶）", "owner": "WorkerB", "thread": "check", "after": ["preview"]},
+    {"id": "render", "title": "npz から氷らしい描画（高さ・法線・光沢・縁の輝き・場のオーラ・背景・色調）をプレビューのデータで作る", "owner": "WorkerC", "thread": "film", "after": ["interface"]},
+    {"id": "movie", "title": "ショット構成・字幕・ffmpeg の書き出しで deliverables/snowflake.mp4 と hero.png（仕上げは本計算で）", "owner": "WorkerC", "thread": "film", "after": ["render", "morphology"]},
+    {"id": "review-a", "title": "A のソルバーと試験、検証の数値との一致を確かめる（B が A のものを）", "owner": "WorkerB", "helpers": ["WorkerA"], "thread": "close", "after": ["solver", "checks"]},
+    {"id": "review-b", "title": "B の検証と形の地図の図を確かめる（C が B のものを：数値と図の対応、ラベル、読みやすさ）", "owner": "WorkerC", "helpers": ["WorkerB"], "thread": "close", "after": ["checks", "morphology"]},
+    {"id": "review-c", "title": "C の動画を確かめる（A が C のものを：計算との対応、対称性や枝を描き足していないこと、時間の順、ちらつき、作り直せること）", "owner": "WorkerA", "helpers": ["WorkerC"], "thread": "close", "after": ["movie"]},
+    {"id": "report", "title": "REPORT.md・INTERVENTIONS.md・成果物の受け入れ・投稿の数・オーナーへ [done]", "owner": "COORDINATOR", "thread": "close", "after": ["preview", "review-a", "review-b", "review-c"]}
+  ]
+}
