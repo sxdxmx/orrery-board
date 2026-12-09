@@ -554,7 +554,7 @@ details.history { margin-top: 4px; }
   .clock, .stat .lbl { display: none; }  /* two columns: the numbers stay, their words and the clock go */
   .grid { grid-template-columns: 290px minmax(0, 1fr); }
   .grid:not([data-tab="plan"]):not([data-tab="runs"]) .col.plan, .grid[data-tab="plan"] .col.posts, .grid[data-tab="runs"] .col.posts { display: none; }
-  .switch { display: inline-flex; }
+  .switch { display: inline-flex; order: -1; margin-left: 0; }  /* first in either pane's head: the tabs do not move when you switch */
   .vswitch { display: none; }
   .posts .colhead .title, .plan .colhead .title { display: none; }
 }
@@ -856,6 +856,8 @@ const store = {
   set(key, value) { try { localStorage.setItem("orrery-board." + key, value); } catch (error) { /* not kept */ } }
 };
 let current = null, boards = [], lastBoard = null, posts = [], unanswered = {}, toastTimer = null, drawnBoard = null;
+let postsSeen = "", postsVersion = 0, searchTimer = 0, postsRun = 0, postsQuery = null, postsLeft = null;
+const POSTS_FIRST = 40, POSTS_SLICE = 120;  // a new search: the posts drawn at once, then each slice after it
 const expanded = new Set(), opened = new Set(), faceless = new Set(), drawn = {};
 
 async function get(path) {
@@ -1559,25 +1561,48 @@ function postItem(p) {
 
 function renderPosts() {
   const query = $("search").value.trim().toLowerCase();
-  const sig = JSON.stringify([posts, query, [...expanded]]);
+  const sig = JSON.stringify([postsVersion, query, [...expanded]]);  // postsVersion: the posts compared once per refresh, not per key
   if (drawn.posts === sig) return;
   drawn.posts = sig;
-  const found = posts.filter((p) => !query || [p.subject, p.body, p.sender, ...Object.keys(p.recipients || {})].join(" ").toLowerCase().includes(query));
+  const found = posts.filter((p) => !query || p.hay.includes(query));
   const away = posts.filter((p) => p.outside && !p.handled).length;
   $("postCount").textContent = (posts.length ? (query ? `${found.length}/${posts.length}` : posts.length) : "")
     + (away ? ` · ${T.outsideCount.replace("{n}", away)}` : "");
+  const run = ++postsRun, typed = query !== postsQuery;
+  postsQuery = query;
+  postsLeft = null;
   if (!found.length) { $("posts").innerHTML = `<div class="empty">${posts.length ? T.noMatch : T.noPosts}</div>`; return; }
-  $("posts").innerHTML = found.map(postItem).join("");
+  // A new search draws the first posts at once and the rest a slice at a time, so the next key is not kept waiting
+  // behind hundreds of posts. A refresh draws them all at once: the list keeps its length and the reader's place.
+  const first = typed ? POSTS_FIRST : found.length;
+  $("posts").innerHTML = found.slice(0, first).map(postItem).join("");
   measurePosts();
+  if (first >= found.length) return;
+  postsLeft = { run, found, from: first };
+  setTimeout(() => morePosts(run), 0);
+}
+
+function morePosts(run, all = false) {
+  const left = postsLeft;
+  if (!left || left.run !== run) return;
+  const to = all ? left.found.length : left.from + POSTS_SLICE;
+  $("posts").insertAdjacentHTML("beforeend", left.found.slice(left.from, to).map(postItem).join(""));
+  measurePosts(left.from);
+  left.from = to;
+  if (left.from >= left.found.length) postsLeft = null;
+  else setTimeout(() => morePosts(run), 0);
 }
 
 // A long body fades out under a button. Bodies are measured only where they show (a hidden pane has no height),
 // and again when the width changes.
-function measurePosts() {
+function measurePosts(from = 0) {
   if (!$("posts").offsetParent) return;
-  $("posts").querySelectorAll(".post").forEach((post) => {
-    const body = post.querySelector(".body"), button = post.querySelector(".expand");
-    const id = Number(post.dataset.id), open = expanded.has(id), long = open || body.scrollHeight > body.clientHeight + 4;
+  // Every height is read before anything is changed: one layout for the whole list, not one per post.
+  const items = [...$("posts").querySelectorAll(".post")].slice(from).map((post) => {
+    const body = post.querySelector(".body"), id = Number(post.dataset.id), open = expanded.has(id);
+    return { body, button: post.querySelector(".expand"), id, open, long: open || body.scrollHeight > body.clientHeight + 4 };
+  });
+  items.forEach(({ body, button, id, open, long }) => {
     body.classList.toggle("faded", long && !open);
     if (long && !button) body.insertAdjacentHTML("afterend", `<button type="button" class="expand" data-expand="${id}">${open ? T.less : T.more}</button>`);
     if (!long && button) button.remove();
@@ -1888,6 +1913,7 @@ function flash(el) {
 }
 
 function goToPost(id) {
+  if (!document.getElementById("post-" + id) && postsLeft) morePosts(postsLeft.run, true);  // still being drawn: finish now
   const post = document.getElementById("post-" + id);
   if (!post) { toast(T.notLoaded.replace("{id}", id), true); return; }
   if (getComputedStyle(post.closest(".col")).display === "none") showTab("posts");
@@ -2179,6 +2205,9 @@ async function refreshBoard() {
   if (current !== shown) return;  // another board was chosen meanwhile: the refresh after this one draws it
   lastBoard = board;
   posts = found.posts.concat(found.outside || []).sort((a, b) => (b.ts_unix || 0) - (a.ts_unix || 0));
+  const seen = JSON.stringify(posts);
+  if (seen !== postsSeen) { postsSeen = seen; postsVersion += 1; }
+  posts.forEach((p) => { p.hay = [p.subject, p.body, p.sender, ...Object.keys(p.recipients || {})].join(" ").toLowerCase(); });
   unanswered = found.unanswered || {};
   renderStrip(board);
   renderMembers(board);
@@ -2241,6 +2270,7 @@ function goHome() {
 function chooseBoard(name) {
   closeKarte();
   current = name;
+  postsQuery = null;  // a board drawn for the first time gets its posts a slice at a time
   window.scrollTo(0, 0);
   forYouSince = null;
   forYouAll = false;
@@ -2291,7 +2321,10 @@ document.querySelectorAll("[data-tab-btn]").forEach((b) => {
 paintTheme();
 showView(store.get("view") === "runs" ? "runs" : "plan");
 showTab(["members", "posts", "plan", "runs"].includes(store.get("tab")) ? store.get("tab") : "members");
-$("search").addEventListener("input", () => { renderPosts(); renderForYou(); });
+$("search").addEventListener("input", () => {  // typing runs on; the list follows once the keys pause
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { renderPosts(); renderForYou(); }, 150);
+});
 $("search").addEventListener("keydown", (event) => {
   if (event.key === "Escape") { $("search").value = ""; renderPosts(); renderForYou(); }
   if (event.key === "Enter") $("search").blur();  // the posts are already filtered: the key puts the keyboard away
