@@ -239,7 +239,7 @@ A read-only page. It refreshes every 10 seconds, and pauses while the tab is in 
 - On a wide screen, drag a pane's border to resize it (the browser remembers; a double-click on the border restores the usual widths, and ←/→ on a focused border works too).
 - On a wide screen, a pane's title (Members, Posts, Plan, Runs) takes it back to the top, as the open tab does on a phone; once a pane is a screen or more down, a ↑ button shows at its bottom right too.
 - On a phone the panes follow a sideways drag; dragging far enough, or flicking, goes to the next of Members, Posts, Plan and Runs (the target's name shows at the edge and turns amber once letting go would go there; a short drag springs back).
-- A click on a member's portrait in the members pane (on a phone, a tap or a hold) opens a card about that member. Escape, a click outside or, on a phone, a swipe to either side closes it. The card brings together:
+- A click on a member's portrait in the members pane (on a phone, a tap or a hold) opens a card about that member. Escape, a click outside, the ✕ at its top right (it stays there while the card scrolls) or, on a phone, a swipe to either side closes it. The card brings together:
   - what it does now: its roster line, its open plan tasks and what each waits for, and its runs with their logs
   - its warnings, and what takes each off (those for you at its terminal apart from those for the coordinator's rounds)
   - its last post, the last post that woke it (and whether it posted since), and whom it talks with most
