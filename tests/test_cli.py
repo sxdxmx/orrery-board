@@ -1885,3 +1885,23 @@ def test_body_out_keeps_a_long_body_out_of_the_json_and_subjects_lose_doubled_pr
     assert "plan v2: 1/1 tasks done (0 verified)" in board(env, "status", "demo").stdout
     board(env, "plan", "demo", "task", "t1", "--verified-by", "CoolChief", "--from", "CoolChief")
     assert "plan v2: 1/1 tasks done (1 verified)" in board(env, "status", "demo").stdout
+
+
+def test_finished_plan_flags_a_roster_still_busy(env, tmp_path):
+    """A member's last status change can come after the final round: with every task done, a busy roster entry keeps
+    the board from showing finished, so setting it and the coordinator's [done] both say so."""
+    team(env, tmp_path)
+    chief = ("--from", "CoolChief")
+    board(env, "plan", "demo", "task", "t1", "--title", "check", "--owner", "AceAlpha", *chief)
+    board(env, "plan", "demo", "task", "t1", "--status", "done", "--from", "AceAlpha")
+    note = board(env, "set", "demo", "AceAlpha", "--status", "review").stderr
+    assert "every task in the plan is done, so AceAlpha=review keeps a warning" in note
+    report = ("members", "demo", "--from", "CoolChief", "--to", "all", "--subject", "[owner] [done] round finished")
+    note = board(env, *report).stderr
+    assert "roster still says busy for AceAlpha (review)" in note and "orrery-board set demo AceAlpha --status done" in note
+    assert "roster still says busy" not in board(env, "members", "demo", "--from", "AceAlpha", "--to", "CoolChief",
+                                                 "--subject", "@CoolChief [done] check").stderr  # only the coordinator's report
+    board(env, "set", "demo", "AceAlpha", "--status", "done")
+    assert "roster still says busy" not in board(env, *report).stderr
+    board(env, "plan", "demo", "task", "t2", "--title", "more", "--owner", "AceAlpha", *chief)
+    assert "keeps a warning" not in board(env, "set", "demo", "AceAlpha", "--status", "working").stderr

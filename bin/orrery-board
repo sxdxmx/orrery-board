@@ -71,6 +71,7 @@ NO_REPLY = re.compile(r"(返事|返信|返答)は?(要りません|いりませ�
                       re.I)  # nor do notices that say so in their body
 PLAN_STATUSES = STATUSES + ("dropped",)  # a dropped task stays in the plan with its reason
 ROSTER_STATUSES = STATUSES + ("standby",)  # standby: its work is done and it is free for the next task
+BUSY = ("working", "review", "waiting", "blocked")  # roster statuses that say a member still has work in hand
 WAKES = ("normal", "bcc-only")  # bcc-only: a member with tight usage gets copies and is woken only on purpose
 PROMPT_STATES = ("ask", "question")  # the dashboard sees a prompt on the screen: a notice's Enter could answer it
 TASK_FIELDS = ("title", "owner", "helpers", "thread", "status", "note", "after", "eta", "needs", "verified_by",
@@ -598,6 +599,9 @@ def cmd_set(args):
         save_brief(directory, agent, brief)
     print("%s: %s%s" % (agent, ", ".join("%s=%s" % (k, record.get(k)) for k in ("status", "desired", "task")),
                         ", runs=%s" % ",".join(sorted(record["runs"])) if record.get("runs") else ""))
+    if args.status in BUSY and plan_finished(normal_plan(plan)):
+        notes.append("every task in the plan is done, so %s=%s keeps a warning and the board does not show finished; "
+                     "once nothing is left, set --status done (or standby)" % (agent, args.status))
     for note in notes:
         print("note: %s" % note, file=sys.stderr)
     if finished:
@@ -835,7 +839,7 @@ def cmd_members(args):
             print("note: woken, yet never named in the post: %s. To only let a member know, leave it out of --to "
                   "(every member gets a copy)" % ", ".join(unnamed), file=sys.stderr)
     if sender and re.search(r"\[done\]", message.get("subject") or "", re.I):
-        done_reminder(args.name, sender, members, normal_plan(plan))
+        done_reminder(args.name, sender, members, normal_plan(plan), board.get("coordinator"))
     numbers = {int(number) for number in POST_REF.findall(message.get("body_md") or "")}
     if numbers and sender:
         newest = newest_seen(sender, current_members(members))
@@ -854,9 +858,25 @@ def ready_tasks(plan, agent):
         or state[task["id"]] == "todo" and all(state.get(before) == "done" for before in task.get("after") or []))]
 
 
-def done_reminder(name, agent, members, plan):
+def busy_members(members, plan):
+    """With every task done: the current members whose roster still says they are busy. Each keeps a warning (most
+    often unplanned_work), so the board never shows finished."""
+    if not plan_finished(plan):
+        return []
+    return sorted((agent, record["status"]) for agent, record in current_members(members).items()
+                  if record.get("status") in BUSY)
+
+
+def done_reminder(name, agent, members, plan, coordinator=None):
     """For a [done] post: the finished task goes done in the plan and a finished run off the roster, which a member
-    with the report out tends to forget."""
+    with the report out tends to forget. The coordinator's [done] on a finished plan also lists the roster entries
+    still marked busy: a member's last status change can come after the final round."""
+    if agent == coordinator:
+        busy = busy_members(members, plan)
+        if busy:
+            print("note: every task is done, but the roster still says busy for %s; set each one done (or standby) so the "
+                  "board shows finished: %s" % (", ".join("%s (%s)" % pair for pair in busy), "; ".join(
+                      "orrery-board set %s %s --status done" % (name, member) for member, _ in busy)), file=sys.stderr)
     tasks = ready_tasks(plan, agent)
     if tasks:
         print("note: this post says [done]; once it is sent, mark the finished task done: orrery-board plan %s task <ID> "
