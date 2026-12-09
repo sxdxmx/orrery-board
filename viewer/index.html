@@ -357,6 +357,13 @@ details.brief .body { max-height: 24em; overflow: auto; margin-top: 4px; padding
 
 /* ── posts (the cockpit's Mail list) ── */
 .post { padding: 14px 8px 15px 10px; border-bottom: 1px solid var(--hair-2); scroll-margin-top: calc(var(--top-h, 54px) + 16px); border-radius: 2px; }
+/* posts out of view are not painted: a board with hundreds of them still scrolls smoothly */
+.post { content-visibility: auto; contain-intrinsic-size: auto 160px; }
+@media (hover: none) {  /* a tablet or phone redoes a blur behind a bar or button on every scrolled frame: solid ones instead */
+  .top, .colhead, .totop { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .top { background: var(--panel); }
+  .totop { background: var(--panel); }
+}
 .post-head { display: flex; align-items: flex-start; gap: 10px; }
 .people { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 4px 4px; min-width: 0; }
 .post-meta { flex: none; padding-top: 3px; font: 11px var(--mono); color: var(--ink-dim); white-space: nowrap; }
