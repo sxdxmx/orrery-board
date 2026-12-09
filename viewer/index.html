@@ -746,7 +746,7 @@ const T = {
   u_none: "None of this board's members draws on a provider with a usage limit the dashboard reads (local models have none).",
   u_note: "What is left of each limit, from the dashboard (ORRERY's /api/quotas), read again every minute. 30 % left turns amber, 15 % red.",
   u_seen: "read {t}", u_error: "The dashboard did not answer: {e}",
-  finished: "finished", finishedTitle: "Every task is done, nothing is left for the coordinator and nobody is working: have a look (a click marks it seen in this browser and opens the last [done] post for you)",
+  finished: "finished", finishedTitle: "Every task is done, nothing is left for the coordinator and nobody is working. It stays until the plan gets new tasks or work starts again; a click opens the last [done] post for you",
   copies: "copies", read: "read", missing: "Members this post did not reach",
   unconfirmed: "Members not checked (post too old for the dashboard's list; check Mail)", more: "Show all", less: "Collapse",
   paused: "paused", left: "left", gone: "Members who left", brief: "First brief", details: "Details", owns: "Owns",
@@ -1026,10 +1026,8 @@ function renderStats(active, data) {
   $("needCoCount").textContent = rounds;
   $("needCo").hidden = !rounds;
   $("tabAlert").hidden = !need;  // the members tab lights up only for what needs the owner
-  const total = ((data.plan && data.plan.tasks) || []).filter((t) => t.status !== "dropped").length;
   const finished = planDone(data.plan) && !need && !rounds && !work && active.some((m) => m.live) && !data.board.closed;
-  $("finished").hidden = !finished || store.get("finished-seen." + current) === finishedPrint(data.plan.version, total);
-  $("finished").dataset.print = finishedPrint(data.plan && data.plan.version, total);
+  $("finished").hidden = !finished;  // a state, not news: it stays until new tasks or new work take it off
 }
 
 // ── the karte: one member at a glance ──
@@ -1278,10 +1276,6 @@ function planDone(plan) {
 function roundsSettled(data) {
   return planDone(data.plan) && !data.members.some((m) => m.desired !== "left" && flagsOf(m).some((f) => !NOTE.has(f.code) && !HARD.has(f.code)));
 }
-function finishedPrint(version, total) {  // what a "seen" is kept against: a new version or more tasks show it again
-  return `${version || 0}:${total}`;
-}
-
 function closedFact(c) {
   if (!c) return "";
   return `<span class="fact shut" title="${esc(T.closedTitle)}">${icon("lock")}<span>${esc(T.closedFact.replace("{t}", stamp(c.at)).replace("{who}", c.by || "?"))}${c.why ? " · " + esc(c.why) : ""}</span></span>`;
@@ -2067,9 +2061,7 @@ $("needYou").addEventListener("click", () => {
   const asks = document.getElementById("asks");
   if (asks) { asks.scrollIntoView({ block: "start", behavior: "smooth" }); flash(asks); }
 });
-$("finished").addEventListener("click", () => {  // seen: gone in this browser until the plan changes
-  store.set("finished-seen." + current, $("finished").dataset.print);
-  $("finished").hidden = true;
+$("finished").addEventListener("click", () => {  // opening it leaves the mark: the board is still finished
   const done = posts.filter((p) => forOwner(p) && /\[done\]/i.test(p.subject || "")).sort((a, b) => Number(b.id) - Number(a.id))[0];
   if (done) goToPost(done.id);
   else showTab("plan");
@@ -2183,7 +2175,7 @@ function boardCard(b) {
     ? `<span class="bc-shut">${icon("lock")}${esc(T.closedFact.replace("{t}", day(b.closed.at)).replace("{who}", b.closed.by || "?"))}</span>`
     : b.live ? `<span class="bc-live"><span class="pulse${b.live.work ? "" : " idle"}"></span>${esc(live.join(" · ") || "–")}</span>` : "";
   const calls = b.owner_calls && !b.closed ? `<span class="bc-call" title="${esc(T.needYouTitle)}"><span class="dot"></span>${b.owner_calls} ${esc(T.needYou)}</span>`
-    : b.finished && !b.closed && store.get("finished-seen." + b.name) !== finishedPrint(b.plan_version, tasks.total)
+    : b.finished && !b.closed
       ? `<span class="bc-done" title="${esc(T.finishedTitle)}">${icon("check")}${esc(T.finished)}</span>` : "";
   return `<a class="bcard${b.closed ? " shut" : ""}" href="#${encodeURIComponent(b.name)}">
     <div class="bc-top"><span class="bc-name" title="${esc(T.started)} ${esc(day(b.created_at))}">${esc(b.name)}</span>${calls}<span class="bc-ago" title="${esc(T.updatedAgo)}">${esc(ago(b.updated))}</span></div>
