@@ -516,6 +516,19 @@ details.history { margin-top: 4px; }
          opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .2s, transform .2s; }
 .toast.on { opacity: 1; transform: none; }
 .toast.error { border-color: rgb(var(--alert-rgb) / .5); }
+/* back to the top of a pane on a wide screen: the pane's title, or this button once the pane is a screen or more down */
+.totop { display: none; }
+@media (min-width: 820px) {
+  .colhead .title { cursor: pointer; }
+  .totop { position: absolute; right: 16px; bottom: 16px; z-index: 6; display: grid; place-items: center; width: 34px; height: 34px;
+           border: 1px solid rgb(var(--ink-rgb) / .1); border-radius: 50%; background: var(--glass); box-shadow: var(--shadow);
+           -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: var(--ink-dim); cursor: pointer;
+           opacity: 0; visibility: hidden; transform: translateY(6px);
+           transition: opacity .18s, transform .18s, visibility 0s .18s, color .12s; }
+  .totop.on { opacity: 1; visibility: visible; transform: none; transition: opacity .18s, transform .18s, color .12s; }
+  .totop:hover { color: var(--ink); }
+  .totop .i { width: 16px; height: 16px; transform: rotate(180deg); }
+}
 
 @media (max-width: 1179px) { .resizer { display: none; } }
 @media (max-width: 1179px) and (min-width: 820px) {
@@ -749,7 +762,7 @@ const T = {
   roundsNever: "none since set", roundsTitle: "The coordinator's rounds (orrery-board rounds). Overdue: no round for two intervals (or none at all since they were set), so its schedule may be gone",
   closed: "closed", closedFact: "Closed {t} by {who}",
   closedTitle: "The team no longer uses this board; members mail each other directly. It stays as a record (orrery-board reopen opens it again)",
-  forYou: "for you", forYouTitle: "Posts for the owner you have not opened here (click to see them)",
+  forYou: "for you", forYouTitle: "Posts for the owner you have not opened here (click to see them)", toTop: "Back to the top",
   fyTitle: "For you", fyCount: "{n}", fyNew: "{n} new", fyAll: "Show all {n}", fyFewer: "Show fewer", fyHide: "Hide", fyShow: "Show",
   handled_adopted: "copied onto the board", handled_seen: "seen", logEvery: "every {n} min",
   outside: "outside the board", outsideCount: "{n} outside", decisions: "Decisions", announced: "announced in",
@@ -1464,20 +1477,21 @@ function subjectParts(subject, skip = []) {
 }
 
 // For you: the owner's posts in one place above the list, newest first. Those newer than what the owner had seen
-// when the shelf was last opened keep a dot for the visit; a row opens its post in full.
-let forYouSince = null, forYouAll = false;
+// when the shelf was last opened keep a dot for the visit, until their row is opened; a row opens its post in full.
+let forYouSince = null, forYouAll = false, forYouOpened = new Set();
 const gist = (body) => String(body || "").replace(/```[\s\S]*?```/g, " ").replace(/[`*#>_]/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
 function renderForYou() {
   const shelf = $("forYouShelf"), query = $("search").value.trim();
   const mine = posts.filter((p) => forOwner(p)).sort((a, b) => Number(b.id) - Number(a.id));
   const since = forYouSince ?? Number(store.get(seenKey()) || 0), folded = store.get("fy-folded." + current) === "1";
-  const sig = JSON.stringify([mine.map((p) => p.id), since, forYouAll, folded, query, current]);
+  const sig = JSON.stringify([mine.map((p) => p.id), since, forYouAll, folded, query, current, [...forYouOpened]]);
   if (drawn.forYou === sig) return;
   drawn.forYou = sig;
   shelf.hidden = !mine.length || Boolean(query);
   if (shelf.hidden) return;
-  const fresh = mine.filter((p) => Number(p.id) > since).length, shown = forYouAll ? mine : mine.slice(0, 5);
-  const row = (p) => `<li><button type="button" class="fy-row${Number(p.id) > since ? " new" : ""}" data-post="${Number(p.id)}">
+  const isNew = (p) => Number(p.id) > since && !forYouOpened.has(Number(p.id));
+  const fresh = mine.filter(isNew).length, shown = forYouAll ? mine : mine.slice(0, 5);
+  const row = (p) => `<li><button type="button" class="fy-row${isNew(p) ? " new" : ""}" data-post="${Number(p.id)}">
     <span class="fy-dot"></span><span class="fy-subj"><span class="fy-from">${face(p.sender, "mini")}${esc(p.sender || "")}</span>${subjectParts(p.subject, ["owner"])}</span>
     <span class="fy-when">${esc(when(p))}</span><span class="fy-gist">${esc(gist(p.body))}</span></button></li>`;
   shelf.innerHTML = `<div class="fy-head">${icon("mail")}<h4>${T.fyTitle}</h4><span class="tag">${mine.length}${fresh ? " · " + esc(T.fyNew.replace("{n}", fresh)) : ""}</span>
@@ -1625,6 +1639,7 @@ function showTab(tab) {
   measurePosts();
   if (phone && was !== tab) scrollTo(0, tabScroll[tab] || 0);
   pillAt(tab);
+  paintTops();
 }
 
 // Wide screens: the borders between the panes can be dragged, and this browser keeps the widths (double-click: back).
@@ -1778,22 +1793,47 @@ function letGo(event) {
 }
 $("grid").addEventListener("touchend", letGo, { passive: true });
 
-// Back to the top quickly, whatever the distance: never more than 0.4 s, slowing at the end.
-function scrollToTop() {
-  const from = scrollY;
+// Back to the top quickly, whatever the distance: never more than 0.4 s, slowing at the end. The page on a phone, one
+// pane on a wide screen.
+function scrollToTop(pane = null) {
+  const from = pane ? pane.scrollTop : scrollY, to = (y) => (pane || window).scrollTo(0, y);
   if (!from) return;
   if (stillMotion.matches) {
-    scrollTo(0, 0);
+    to(0);
     return;
   }
   const start = performance.now(), ms = Math.min(400, 160 + from / 40);
   const step = (at) => {
     const done = Math.min(1, (at - start) / ms);
-    scrollTo(0, Math.round(from * Math.pow(1 - done, 3)));
+    to(Math.round(from * Math.pow(1 - done, 3)));
     if (done < 1) requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
 }
+
+// On a wide screen each pane scrolls by itself. Its title takes it back to the top, as the open tab does on a phone,
+// and so does a small button that shows once the pane is a screen or more down.
+function scrollerOf(col) { return [...col.querySelectorAll(".scroll")].find((pane) => pane.offsetParent) || null; }
+function paintTop(col) {
+  const pane = scrollerOf(col), button = col.querySelector(".totop");
+  if (button) button.classList.toggle("on", Boolean(pane) && pane.scrollTop > pane.clientHeight);
+}
+function paintTops() { document.querySelectorAll(".grid > .col").forEach(paintTop); }
+document.querySelectorAll(".grid > .col").forEach((col) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "totop";
+  button.title = T.toTop;
+  button.setAttribute("aria-label", T.toTop);
+  button.innerHTML = icon("down");
+  button.addEventListener("click", () => scrollToTop(scrollerOf(col)));
+  col.append(button);
+  col.querySelectorAll(".scroll").forEach((pane) => pane.addEventListener("scroll", () => paintTop(col), { passive: true }));
+  col.querySelectorAll(".colhead .title").forEach((title) => {
+    title.title = T.toTop;
+    title.addEventListener("click", () => { if (matchMedia("(min-width: 820px)").matches) scrollToTop(scrollerOf(col)); });
+  });
+});
 
 // The tab bar's highlight: on the tab's button, or part of the way to the next one while a drag is under way. It
 // moves with the bar's own easing, except where it follows the finger, at its first placing and after a resize.
@@ -1823,6 +1863,7 @@ function showView(view) {
   document.querySelectorAll("[data-view-btn]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.viewBtn === view)));
   if (["plan", "runs"].includes($("grid").dataset.tab) && $("grid").dataset.tab !== view) showTab(view);
   store.set("view", view);
+  paintTops();
 }
 
 function flash(el) {
@@ -2005,7 +2046,13 @@ document.addEventListener("error", (event) => {
 
 $("forYou").addEventListener("click", openForYou);
 $("forYouShelf").addEventListener("click", (event) => {
-  if (event.target.closest(".fy-row")) markForYouSeen();  // the post itself opens through its data-post
+  const row = event.target.closest(".fy-row");
+  if (row) {  // the post itself opens through its data-post; its dot goes once the click is through
+    forYouOpened.add(Number(row.dataset.post));
+    markForYouSeen();
+    requestAnimationFrame(renderForYou);
+    return;
+  }
   const act = event.target.closest("[data-fy]");
   if (!act) return;
   if (act.dataset.fy === "all") forYouAll = !forYouAll;
@@ -2170,6 +2217,7 @@ function chooseBoard(name) {
   window.scrollTo(0, 0);
   forYouSince = null;
   forYouAll = false;
+  forYouOpened.clear();
   showBoardName();
   expanded.clear();
   opened.clear();
