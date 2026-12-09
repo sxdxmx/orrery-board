@@ -89,7 +89,7 @@ PLAN_SUBJECT = re.compile(r"\[plan\] v(\d+)")
 ORRERY_NOTICE = re.compile(r"^(?P<name>\S+) (の端末入力欄に未送信の Mail 通知が残っています|の Mail 通知が入力欄に収まらず届いていません"
                            r"|の Mail 通知が届いたか確かめられません|が.+で停止|が人の操作待ち（.+）)$")
 RUN_KEYS = ("running", "log", "running_since", "log_every", "pid", "pid_started", "for", "job", "cpu_seen", "end_logged")
-MAIL_ARGS = ("topic", "to", "bcc", "subject", "body_md")  # a whole post as printed: send_message's arguments, no more
+MAIL_ARGS = ("topic", "to", "bcc", "subject", "body_md", "wake")  # a whole post as printed: send_message's arguments
 # A closed board is a record: these commands post to it, change it or act on its team, so they stop there.
 CLOSED_REFUSES = ("add", "set", "members", "decide", "adopt", "handover", "brief", "pause", "resume", "restart")
 PLAN_CHANGES = ("goal", "thread", "task", "apply", "link")
@@ -144,6 +144,18 @@ def now():
 def registry_path():
     base = os.environ.get("ORRERY_BOARD_HOME") or os.path.join(Path.home(), ".config", "orrery-board")
     return Path(base) / "boards.json"
+
+
+def settings_path():
+    """This machine's board settings, next to the list of boards."""
+    return registry_path().with_name("settings.json")
+
+
+def mail_wake():
+    """The wake choice every printed post carries, or None. ORRERY Mail from 2026-12-08 (gyroid-eth/orrery-telemetry
+    #888) wakes bcc recipients too unless a post says wake "to"; the board's bcc means a copy that wakes nobody, so on
+    such a Mail it is turned on (orrery-board mail-wake on). An older Mail refuses the argument, hence off by default."""
+    return "to" if read_json(settings_path(), {}).get("mail_wake") == "to" else None
 
 
 def read_json(path, default):
@@ -837,9 +849,11 @@ def mail_json(message):
         message = {key: value for key, value in message.items() if key != "body_md"}
         print("note: body_md is in %s as plain text (%d lines): give its whole text as body_md"
               % (out, message_lines(out)), file=sys.stderr)
+    if mail_wake():  # who is woken: those in to; bcc stays a copy (see mail_wake)
+        message = dict(message, wake=mail_wake())
     if message.get("subject"):
         return json.dumps({key: message[key] for key in MAIL_ARGS if key in message}, ensure_ascii=False)
-    shown = {key: message[key] for key in ("topic", "subject_prefix", "to", "bcc", "body_md") if key in message}
+    shown = {key: message[key] for key in ("topic", "subject_prefix", "to", "bcc", "body_md", "wake") if key in message}
     if message.get("for_owner"):
         shown["subject_prefix"] += " [owner]"
     return json.dumps(shown, ensure_ascii=False)
@@ -2457,7 +2471,7 @@ def brief_text(name, agent, reason=None):
         "- 掲示板は ORRERY Mail の topic %s です。%s" % (board["topic"], history),
         "- 掲示板 %s のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。" % name,
         "- 掲示板に送るときは、返事も含めて毎回 `orrery-board members %s --from <自分> --to <相手> --subject \"…\" "
-        "--body-file <本文>` を実行し、出力の JSON（topic・to・bcc・subject・body_md）をそのまま send_message の引数に使って"
+        "--body-file <本文>` を実行し、出力の JSON（topic・to・bcc・subject・body_md、設定によっては wake も）をそのまま send_message の引数に使って"
         "ください。" % name,
         "- 続ける前に、作業フォルダの状態（git status など）を確かめてください。",
     ]
@@ -4137,6 +4151,21 @@ def cmd_show(args):
                      ensure_ascii=False, indent=2))
 
 
+def cmd_mail_wake(args):
+    """Turn the wake argument of printed posts on or off for this machine, or say which it is."""
+    if args.state:
+        settings = read_json(settings_path(), {})
+        settings["mail_wake"] = "to" if args.state == "on" else None
+        settings = {key: value for key, value in settings.items() if value is not None}
+        write_json(settings_path(), settings)
+    on = mail_wake() is not None
+    print("mail-wake %s: printed posts %s" % ("on" if on else "off", 'carry wake "to" (to is woken, bcc gets a copy)' if on
+                                                else "carry no wake argument (for an ORRERY Mail from before 2026-12-08)"))
+    if args.state == "on":
+        print("note: an ORRERY Mail from before 2026-12-08 refuses the wake argument; turn this off again there",
+              file=sys.stderr)
+
+
 def cmd_list(_args):
     registry = read_json(registry_path(), {})
     for name, entry in sorted(registry.items()):
@@ -4463,6 +4492,10 @@ def main(argv=None):
 
     p = sub.add_parser("list", help="all boards on this machine")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("mail-wake", help="whether printed posts carry wake \"to\" (on for ORRERY Mail from 2026-12-08)")
+    p.add_argument("state", nargs="?", choices=("on", "off"))
+    p.set_defaults(func=cmd_mail_wake)
 
     argv, run_command = list(sys.argv[1:] if argv is None else argv), []
     if argv[:1] == ["launch"] and "--" in argv:  # what launch starts goes after --, untouched by the parser

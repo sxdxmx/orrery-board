@@ -1964,3 +1964,19 @@ def test_finished_plan_flags_a_roster_still_busy(env, tmp_path):
     assert "roster still says busy" not in board(env, *report).stderr
     board(env, "plan", "demo", "task", "t2", "--title", "more", "--owner", "AceAlpha", *chief)
     assert "keeps a warning" not in board(env, "set", "demo", "AceAlpha", "--status", "working").stderr
+
+
+def test_mail_wake_puts_wake_to_on_every_printed_post(env, tmp_path):
+    """ORRERY Mail from 2026-12-08 wakes bcc recipients unless a post says wake "to": once turned on, every post the
+    board prints carries it (whole posts and the bare roster alike); off by default for an older Mail."""
+    team(env, tmp_path)
+    post = ("members", "demo", "--from", "CoolChief", "--to", "AceAlpha", "--subject", "@AceAlpha hello")
+    assert "wake" not in json.loads(board(env, *post).stdout)
+    assert "mail-wake off" in board(env, "mail-wake").stdout
+    turned = board(env, "mail-wake", "on")
+    assert "mail-wake on" in turned.stdout and "refuses the wake argument" in turned.stderr
+    printed = json.loads(board(env, *post).stdout)
+    assert printed["wake"] == "to" and printed["to"] == ["AceAlpha"] and "BoldBeta" in printed["bcc"]
+    assert json.loads(board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha").stdout)["wake"] == "to"
+    board(env, "mail-wake", "off")
+    assert "wake" not in json.loads(board(env, *post).stdout)

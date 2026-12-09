@@ -15,6 +15,7 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
   - to count usage, it only reads the conversation records the dashboard points to (it never writes them).
 - A board is the Mail topic `board-<name>`. There is no new channel: waking agents stays the job of ORRERY's mail watcher.
 - A post goes "to" the members it should wake and "bcc" to everyone else. ORRERY Mail does not wake bcc recipients, so the board stays in every inbox and only the members called by name wake up.
+- ORRERY Mail from 2026-12-08 on (gyroid-eth/orrery-telemetry #888) wakes bcc recipients too unless a post says otherwise. On such a Mail run `orrery-board mail-wake on` once: every printed post then carries `"wake": "to"`, and only the members in to wake up, as before. An older Mail refuses the argument, so it is off by default (`orrery-board mail-wake` shows the setting).
 - The roster, the plan and each member's first brief (`briefs/`) live in `<work folder>/.orrery-board/<name>/`, and only this command writes them. The list of boards is `~/.config/orrery-board/boards.json`.
 
 ## Environment

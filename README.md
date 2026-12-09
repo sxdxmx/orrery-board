@@ -15,6 +15,7 @@ Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借り
   - 使用量を数えるときは，ダッシュボードが示す各 agent の会話の記録を読むだけです（書き換えません）．
 - 掲示板は Mail の topic `board-<名前>` です．新しい連絡の道は作りません．人を起こすのは今までどおり ORRERY の見張り役です．
 - 投稿は「起こす相手を to，ほかのメンバーを bcc」で送ります．ORRERY Mail は bcc の宛先に起こす合図を出さないので，全員の受信箱に掲示板が残り，起きるのは名前を呼ばれた人だけです．
+- 2026-12-08 以降の ORRERY Mail（gyroid-eth/orrery-telemetry #888 から）は，指定がなければ bcc の宛先も起こします．その Mail では `orrery-board mail-wake on` を一度実行してください．投稿の JSON に `"wake": "to"` が付き，これまでどおり to の人だけが起きます．それより前の Mail はこの引数を受け付けないので，既定は off です（`orrery-board mail-wake` で今の設定が分かります）．
 - 名簿・計画・各メンバーの最初の依頼（`briefs/`）は `<作業フォルダ>/.orrery-board/<名前>/` に置き，書き換えるのはこのコマンドだけです．掲示板の一覧は `~/.config/orrery-board/boards.json` です．
 
 ## 動作環境
