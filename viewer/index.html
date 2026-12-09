@@ -186,7 +186,9 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .medal { position: relative; width: 38px; height: 38px; margin-top: 1px; }
 .face { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; border-radius: 50%;
         background: var(--face); box-shadow: 0 0 0 1.5px var(--hair); font: 500 13px var(--serif); color: var(--ink-dim); }
-.face img, .mini img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: grayscale(1) contrast(1.07); }
+.face img, .mini img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: grayscale(1) contrast(1.07);
+                       opacity: 0; transition: opacity .25s; }
+.face img.in, .mini img.in { opacity: 1; }  /* the initials show until the portrait has arrived */
 .face::after { content: ""; position: absolute; inset: 0; mix-blend-mode: soft-light;
   background: radial-gradient(circle at 30% 25%, rgb(255 255 255 / .35), transparent 45%), radial-gradient(circle at 70% 85%, rgb(0 0 0 / .3), transparent 50%); }
 .ring { position: absolute; inset: -3px; border: 1.5px solid transparent; border-radius: 50%; pointer-events: none; }
@@ -202,7 +204,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .coin.local svg { position: absolute; inset: -1px; width: 21px; height: 21px; overflow: visible; }
 .coin.local polygon { fill: var(--coin); stroke: var(--hex); stroke-width: 7; stroke-linejoin: round; }
 .cbody { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.row1 { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.row1 { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; }  /* tags go under a name they would cut */
 .cname { min-width: 0; padding: 0; border: 0; background: none; font: 500 16px/1.2 var(--serif); letter-spacing: .01em; color: var(--ink);
          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: copy; text-align: left; }
 .cname:hover { color: var(--amber); }
@@ -534,7 +536,22 @@ details.history { margin-top: 4px; }
 }
 
 @media (max-width: 1179px) { .resizer { display: none; } }
+@media (min-width: 820px) {  /* a crowded bar scrolls its alerts sideways instead of running over the name or wrapping */
+  .brand, .stats, .actions { flex: none; }
+  .alerts { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .alerts::-webkit-scrollbar { display: none; }
+  .alerts .need { flex: none; }
+}
+.loadnote { position: fixed; left: 50%; top: 42%; z-index: 30; transform: translateX(-50%); display: flex; align-items: center; gap: 10px;
+            padding: 10px 16px; border: 1px solid var(--hair); border-radius: 999px; background: var(--panel); box-shadow: var(--shadow);
+            font-size: 13px; color: var(--ink-dim); white-space: nowrap; }
+.loadnote[hidden] { display: none; }
+.loadnote .spin { width: 14px; height: 14px; border: 2px solid rgb(var(--ink-rgb) / .15); border-top-color: var(--line); border-radius: 50%;
+                  animation: spin .9s linear infinite; }
+.grid.loading .colhead, .grid.loading .scroll { opacity: .35; pointer-events: none; transition: opacity .2s; }
 @media (max-width: 1179px) and (min-width: 820px) {
+  .top { gap: 12px; }
+  .clock, .stat .lbl { display: none; }  /* two columns: the numbers stay, their words and the clock go */
   .grid { grid-template-columns: 290px minmax(0, 1fr); }
   .grid:not([data-tab="plan"]):not([data-tab="runs"]) .col.plan, .grid[data-tab="plan"] .col.posts, .grid[data-tab="runs"] .col.posts { display: none; }
   .switch { display: inline-flex; }
@@ -692,6 +709,7 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
     <div class="warnline" id="overlaps" hidden></div>
   </section>
   <main class="grid" id="grid" data-tab="members">
+    <div class="loadnote" id="loadNote" role="status" hidden><span class="spin"></span><span id="loadText"></span></div>
     <section class="col roster">
       <div class="colhead"><span class="title" id="t-members"></span><span class="tag" id="memberCount"></span></div>
       <div class="scroll" id="members"></div>
@@ -700,7 +718,7 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
       <div class="resizer" data-resize="roster" role="separator" aria-orientation="vertical" tabindex="0"></div>
       <div class="colhead"><span class="title" id="t-posts"></span><span class="tag" id="postCount"></span>
         <span class="switch" role="tablist"><button type="button" data-tab-btn="posts"></button><button type="button" data-tab-btn="plan"></button><button type="button" data-tab-btn="runs"></button></span>
-        <label class="search"><svg class="i" aria-hidden="true"><use href="lucide/icons.svg#i-search"/></svg><input id="search" type="search" autocomplete="off"></label></div>
+        <label class="search"><svg class="i" aria-hidden="true"><use href="lucide/icons.svg#i-search"/></svg><input id="search" type="search" autocomplete="off" enterkeyhint="search"></label></div>
       <div class="scroll" id="postsScroll"><section class="foryou" id="forYouShelf" hidden></section><div id="posts"></div><p class="legend" id="legend"></p></div>
     </section>
     <section class="col plan">
@@ -737,7 +755,7 @@ const T = {
   forTask: "for {task}", jobId: "job {id}", procs: "{n} processes", how_cleared: "cleared", how_replaced: "replaced",
   how_gone: "process gone", endFromLog: "end from its log", cpuWas: "CPU {cpu}", cpuAtLeast: "CPU ≥ {cpu}",
   runsTitle: "Long runs the members put on the roster (set --running, --run): how long so far, and for a process on this machine its CPU time, share and memory with what it started. Finished runs come from the board's run history.",
-  coordinator: "coordinator", search: "Search posts (/)", updated: "Last updated", offline: "Offline", noBoards: "No boards yet",
+  coordinator: "coordinator", search: "Search posts (/)", updated: "Last updated", offline: "Offline", loadingBoard: "Loading {name}…", noBoards: "No boards yet",
   noPosts: "No posts yet", noMatch: "No matching posts", working: "working", waiting: "waiting", stopped: "stopped",
   resumable: "resumable", unknown: "unknown", need: "flagged", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
   needCo: "coordinator", needCoTitle: "Members with something for the coordinator's rounds; nothing for you to do (click to go to the first)",
@@ -837,7 +855,7 @@ const store = {
   get(key) { try { return localStorage.getItem("orrery-board." + key); } catch (error) { return null; } },
   set(key, value) { try { localStorage.setItem("orrery-board." + key, value); } catch (error) { /* not kept */ } }
 };
-let current = null, boards = [], lastBoard = null, posts = [], unanswered = {}, toastTimer = null;
+let current = null, boards = [], lastBoard = null, posts = [], unanswered = {}, toastTimer = null, drawnBoard = null;
 const expanded = new Set(), opened = new Set(), faceless = new Set(), drawn = {};
 
 async function get(path) {
@@ -2040,6 +2058,9 @@ document.addEventListener("error", (event) => {
   if (img.dataset.face) faceless.add(img.dataset.face);
   img.remove();
 }, true);
+document.addEventListener("load", (event) => {
+  if (event.target.tagName === "IMG" && event.target.dataset.face) event.target.classList.add("in");
+}, true);
 
 $("forYou").addEventListener("click", openForYou);
 $("forYouShelf").addEventListener("click", (event) => {
@@ -2135,6 +2156,7 @@ async function refreshOnce() {
     clock.classList.remove("err");
     clock.title = T.updated;
   } catch (error) {
+    loading(null);  // the offline clock says what went wrong; the old panes stay readable
     clock.textContent = T.offline;
     clock.classList.add("err");
     clock.title = error.message;
@@ -2143,8 +2165,16 @@ async function refreshOnce() {
   }
 }
 
+// A board not drawn yet can take seconds to gather (a big one, the first time): its panes dim and a note says so.
+function loading(name) {
+  $("grid").classList.toggle("loading", Boolean(name));
+  $("loadNote").hidden = !name;
+  if (name) $("loadText").textContent = T.loadingBoard.replace("{name}", name);
+}
+
 async function refreshBoard() {
   const shown = current, name = encodeURIComponent(current);
+  if (drawnBoard !== shown) loading(shown);
   const [board, found] = await Promise.all([get(`/api/board?name=${name}`), get(`/api/posts?name=${name}`)]);
   if (current !== shown) return;  // another board was chosen meanwhile: the refresh after this one draws it
   lastBoard = board;
@@ -2159,6 +2189,8 @@ async function refreshBoard() {
   renderForYou();
   renderKarte();
   refreshQuotas();
+  drawnBoard = shown;
+  loading(null);
 }
 
 // ── the page of boards ──
@@ -2260,7 +2292,12 @@ paintTheme();
 showView(store.get("view") === "runs" ? "runs" : "plan");
 showTab(["members", "posts", "plan", "runs"].includes(store.get("tab")) ? store.get("tab") : "members");
 $("search").addEventListener("input", () => { renderPosts(); renderForYou(); });
-$("search").addEventListener("keydown", (event) => { if (event.key === "Escape") { $("search").value = ""; renderPosts(); renderForYou(); } });
+$("search").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { $("search").value = ""; renderPosts(); renderForYou(); }
+  if (event.key === "Enter") $("search").blur();  // the posts are already filtered: the key puts the keyboard away
+});
+// A tablet keeps its keyboard up while the posts are read: a finger scrolling the page or a pane puts it away.
+document.addEventListener("touchmove", () => { if (document.activeElement === $("search")) $("search").blur(); }, { passive: true });
 document.addEventListener("keydown", (event) => {
   if (event.key === "/" && current && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
     event.preventDefault();
