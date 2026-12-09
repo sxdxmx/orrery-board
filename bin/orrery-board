@@ -18,6 +18,8 @@ Written for Python 3.9 (macOS /usr/bin/python3).
 import argparse
 import datetime
 import fcntl
+import gzip
+import hashlib
 import json
 import os
 import re
@@ -95,9 +97,9 @@ OWNER = "owner"  # the person who owns the project; changes the plan like the co
 JOIN_MINUTES = 30  # changes by one person for one reason this close together are one decision, so one version
 BOARD_GITIGNORE = ("# orrery-board: the roster changes all the time; the plan, its history and the briefs are worth\n"
                    "# keeping in the project's git (remove .orrery-board/ from the project's .gitignore).\n"
-                   "members.json\noutside.json\nrounds.json\nacks.json\nposts.json\n.lock\n.tmp-*\n"
+                   "board.json\nmembers.json\noutside.json\nrounds.json\nacks.json\nposts.json\n.lock\n.tmp-*\n"
                    "# kept even where the project's .gitignore ignores all but what it lists\n"
-                   "!plan.json\n!plan-history.jsonl\n!plan-versions/*.json\n!briefs/*.md\n!decisions.jsonl\n!runs.jsonl\n")
+                   "!plan.json\n!plan-history.jsonl\n!plan-versions/*.json\n!plan-versions/*.json.gz\n!briefs/*.md\n!decisions.jsonl\n!runs.jsonl\n")
 # USD per million tokens at API list prices (2026-10): input, output, cache read, cache write 5 min, cache write 1 h.
 # A prices.json next to boards.json ({"model": [input, output, read, write_5m, write_1h]}) adds or replaces entries.
 PRICES = {
@@ -122,8 +124,17 @@ ASSETS = {"orrery/theme.css": "text/css; charset=utf-8", "orrery/sprite.svg": "i
           "orrery/manifest.webmanifest": "application/manifest+json", "lucide/icons.svg": "image/svg+xml"}
 MARKS = ("anthropic", "openai", "google", "deepseek", "qwen", "glm", "thinking-machines")  # the dashboard's provider marks
 PICTURE_SECONDS = 3600  # the viewer asks the dashboard for a portrait or a mark again after this long (a miss: a minute)
+PAGE_POLICY = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+               "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")  # the page's own CSP
+PICTURE_KEEP = 500  # portraits and marks the viewer keeps at most (the oldest go first)
 LIVE_SECONDS = 8  # the viewer reuses the dashboard's agent rows this long (its pages refresh every 10 s)
 STALE_SECONDS = 300  # older rows are served while fresh ones are fetched behind; beyond this the page waits for them
+POSTS_SECONDS = float(os.environ.get("ORRERY_BOARD_POSTS_SECONDS", 8))  # an open board's posts are gathered at most
+# this often for the viewer, whatever the number of pages open (the tests set 0 to see each change at once)
+CLOSED_POSTS_SECONDS = 600  # a closed board's posts barely change: gathered at most this often
+FULL_GATHER_SECONDS = 600  # pairs with a member who has left are asked again at most this often (they hardly change)
+PROCESS_SECONDS = float(os.environ.get("ORRERY_BOARD_PROCESS_SECONDS", 5))  # one ps call serves every run check this long
+HEALTH_SECONDS = float(os.environ.get("ORRERY_BOARD_HEALTH_SECONDS", 8))  # the mail watcher's health, asked at most this often
 
 
 def now():
@@ -145,11 +156,22 @@ def read_json(path, default):
 def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=".json")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    write_bytes(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), ".json")
+
+
+def write_bytes(path, data, suffix):
+    """Write through a temporary file in the same folder and rename it into place; a failed write leaves nothing."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=suffix)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 @contextmanager
@@ -249,13 +271,40 @@ def read_history(directory):
     return entries
 
 
+def version_path(directory, number, packed=True):
+    """Where version ``number`` of the plan is kept: gzipped (vNNNN.json.gz, a sixth of the size; a big plan made
+    9 MB of plain copies in five days), or plain vNNNN.json as older boards have them."""
+    return directory / "plan-versions" / (("v%04d.json.gz" if packed else "v%04d.json") % number)
+
+
+def read_version(directory, number):
+    """A kept version of the plan, gzipped or plain, or None."""
+    try:
+        return json.loads(gzip.decompress(version_path(directory, number).read_bytes()).decode("utf-8"))
+    except FileNotFoundError:
+        return read_json(version_path(directory, number, packed=False), None)
+
+
+def keep_version(directory, plan, number=None):
+    """Keep the whole plan as its version, gzipped; a plain copy of the same version goes."""
+    number = plan["version"] if number is None else number
+    path = version_path(directory, number)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(plan, ensure_ascii=False, separators=(",", ":")) + "\n"
+    write_bytes(path, gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0), ".gz")
+    try:
+        version_path(directory, number, packed=False).unlink()
+    except FileNotFoundError:
+        pass
+
+
 def log_change(directory, plan, entry):
     """Append one change to the history; keep the whole plan when the change made or joined a version."""
     entry = dict(entry, seq=len(read_history(directory)) + 1, at=now(), version=plan["version"])
     with open(directory / "plan-history.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     if entry.get("bumped") or entry.get("joined"):
-        write_json(directory / "plan-versions" / ("v%04d.json" % plan["version"]), plan)
+        keep_version(directory, plan)
     return entry
 
 
@@ -425,10 +474,7 @@ def save_brief(directory, agent, text):
     """Keep the first task text a member got, so that its successor and people can read it later."""
     path = brief_file(directory, agent)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=".md")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text if text.endswith("\n") else text + "\n")
-    os.replace(tmp, path)
+    write_bytes(path, (text if text.endswith("\n") else text + "\n").encode("utf-8"), ".md")
     return path
 
 
@@ -987,11 +1033,11 @@ def unanswered_post(agent, posts, now_ts, acted=(), acked=()):
     own = [post.get("ts_unix") or 0 for post in posts if post.get("sender") == agent] + list(acted)
     since = max(own) if own else float("-inf")
     waiting = [post for post in posts
-               if (post.get("recipients") or {}).get(agent, {}).get("kind") in ("to", "cc")
-               and not REPORT.search(post.get("subject") or "")
-               and not NO_REPLY.search(post.get("body") or "")
+               if since < (post.get("ts_unix") or 0) < now_ts - REPLY_MINUTES * 60  # cheap tests first: most posts stop here
+               and (post.get("recipients") or {}).get(agent, {}).get("kind") in ("to", "cc")
                and (agent, str(post.get("id"))) not in acked
-               and since < (post.get("ts_unix") or 0) < now_ts - REPLY_MINUTES * 60]
+               and not REPORT.search(post.get("subject") or "")
+               and not NO_REPLY.search(post.get("body") or "")]
     return min(waiting, key=lambda post: post["ts_unix"]) if waiting else None
 
 
@@ -1037,16 +1083,27 @@ def looked_over(rounds):
     return epoch(rounds.get("last") or ""), rounds.get("last_by")
 
 
-def mail_blocked():
+_recent_health = {"at": None, "agents": set()}
+_recent_health_lock = threading.Lock()
+
+
+def mail_blocked(only=None):
     """The agents ORRERY's mail watcher cannot reach now, from the dashboard's /api/mail-watcher-health: a notice
     waits behind text left in the input box, or the same notice keeps failing. The lists empty once it gets in.
-    {agent: its own post to itself (see own_post), or None}."""
-    try:
-        health = dashboard("/api/mail-watcher-health")
-    except (urllib.error.URLError, OSError, ValueError):
-        return {}
-    agents = {agent for key in ("stuck_recipients", "blocked_recipients", "stalled_recipients")
-              for agent in health.get(key) or [] if isinstance(agent, str)}
+    {agent: its own post to itself (see own_post), or None}. The health is reused for HEALTH_SECONDS; with ``only``
+    (a board's members) the agents of other boards are left out, and their own posts are not asked for."""
+    with _recent_health_lock:
+        if _recent_health["at"] is None or time.monotonic() - _recent_health["at"] >= HEALTH_SECONDS:
+            try:
+                health = dashboard("/api/mail-watcher-health")
+                agents = {agent for key in ("stuck_recipients", "blocked_recipients", "stalled_recipients")
+                          for agent in health.get(key) or [] if isinstance(agent, str)}
+            except (urllib.error.URLError, OSError, ValueError):
+                agents = set()
+            _recent_health.update(agents=agents, at=time.monotonic())
+        agents = set(_recent_health["agents"])
+    if only is not None:
+        agents &= set(only)
     return {agent: own_post(agent) for agent in agents}
 
 
@@ -1169,6 +1226,9 @@ def run_alive(record):
     """False once the run's process is gone (or its number belongs to a later process); None without --pid."""
     if not record.get("pid"):
         return None
+    alive = table_alive(recent_process_table(), record)
+    if alive is not None:
+        return alive
     started = process_start(record["pid"])
     if started is None:  # ps could not run for whoever asks now: the log tells instead
         return None
@@ -1219,6 +1279,19 @@ def process_table():
         except ValueError:
             continue
     return table
+
+
+_recent_ps = {"at": None, "table": None}
+_recent_ps_lock = threading.Lock()
+
+
+def recent_process_table():
+    """process_table(), reused for PROCESS_SECONDS: one ps call serves a whole page refresh (every run's check, the
+    runs pane), and concurrent requests wait for that one call instead of each starting their own."""
+    with _recent_ps_lock:
+        if _recent_ps["at"] is None or time.monotonic() - _recent_ps["at"] >= PROCESS_SECONDS:
+            _recent_ps.update(table=process_table(), at=time.monotonic())
+        return _recent_ps["table"]
 
 
 def cpu_seconds_of(text):
@@ -1317,7 +1390,9 @@ def runs_now(members, now_ts=None, table=None):
     """Every current member's runs now: who, what, since when and how long so far, for its process (with the
     processes it started) the CPU time, CPU share and memory, and its log's last line and age."""
     now_ts = now_ts or time.time()
-    table = process_table() if table is None else table
+    if table is None:  # ps only when some current run has a process to look at
+        table = recent_process_table() if any(run.get("pid") for record in current_members(members).values()
+                                              for _, run in member_runs(record)) else {}
     rows = []
     for agent, record in sorted(members["members"].items()):
         if record.get("desired") == "left":
@@ -2456,9 +2531,16 @@ def merged_decisions(records):
 
 def read_decisions(directory):
     try:
-        return [json.loads(line) for line in (directory / "decisions.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        lines = (directory / "decisions.jsonl").read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return []
+    decisions = []
+    for line in filter(str.strip, lines):  # a line cut short (a crash mid-write) is left out, as in the plan history
+        try:
+            decisions.append(json.loads(line))
+        except ValueError:
+            continue
+    return decisions
 
 
 def cmd_decide(args):
@@ -2899,7 +2981,7 @@ def cmd_plan(args):
         if args.undo:
             return unlink(directory, actor, args.post)
         version = args.version or normal_plan(read_json(directory / "plan.json", {}))["version"]
-        if not (directory / "plan-versions" / ("v%04d.json" % version)).exists():
+        if read_version(directory, version) is None:
             sys.exit("no version %d of the plan" % version)
         if not args.force:
             check_announcement(args.name, board, actor, version, args.post)
@@ -3072,13 +3154,12 @@ def fill_post_marks(directory, actor, version, number):
         return edits
     _, entry = revise_plan(directory, actor, fill, allowed=True)
     with locked(directory):
-        kept = directory / "plan-versions" / ("v%04d.json" % version)
-        copy = read_json(kept, None)
+        copy = read_version(directory, version)
         marked = [task for task in (copy or {}).get("tasks") or [] if POST_MARK in (task.get("note") or "")]
         for task in marked:
             task["note"] = task["note"].replace(POST_MARK, mark)
         if marked:
-            write_json(kept, copy)
+            keep_version(directory, copy, version)
     return [edit["id"] for edit in entry["edits"]] if entry else []
 
 
@@ -3121,8 +3202,7 @@ def announce(name, board, members, directory, group, actor, body_file, to=None, 
     version, edits = entry["version"], [edit for change in group for edit in change.get("edits") or []]
     whom = concerned(edits, actor, members) if to is None else to
     message = recipients(name, board, members, actor if actor != OWNER else None, whom, force_wake)
-    old = read_json(directory / "plan-versions" / ("v%04d.json" % (version - 1)), None)
-    new = read_json(directory / "plan-versions" / ("v%04d.json" % version), None)
+    old, new = read_version(directory, version - 1), read_version(directory, version)
     # What this version decided, from its own edits (each field from its value just before); then the other updates
     # since the last version, a line each: other tasks', and others' changes to the fields this version left alone.
     diff, decided = version_lines(group)
@@ -3195,7 +3275,7 @@ def suggest_post(name, board, members, group, actor, to=None, force_wake=False):
 
 
 def version_of(directory, number):
-    plan = read_json(directory / "plan-versions" / ("v%04d.json" % number), None)
+    plan = read_version(directory, number)
     if plan is None:
         sys.exit("no version %d of the plan (orrery-board plan <name> history lists them)" % number)
     return normal_plan(plan)
@@ -3614,7 +3694,7 @@ def board_members(name, states=live_states):
               "program", "locality", "effort", "resume_capability", "last_active_rel", "last_active", "ctx_used",
               "ctx_window", "ctx_window_tokens", "provider_stall")
     now_ts, rows = time.time(), []
-    blocked = mail_blocked() if live is not None else set()
+    blocked = mail_blocked(only=members["members"]) if live is not None and not board.get("closed") else set()
     for agent, record in sorted(members["members"].items(), key=lambda kv: (kv[1].get("role") != "coordinator", kv[0])):
         item = None if live is None else live.get(agent) or {}
         rows.append(dict(record, agent=agent, live=None if item is None else {key: item.get(key) for key in fields},
@@ -3644,7 +3724,7 @@ def board_posts(name, extra=()):
     return board_mail(name, extra)["posts"]
 
 
-def board_mail(name, extra=()):
+def board_mail(name, extra=(), skip_left=False, loaded=None):
     """The board's posts, newest first, each with every recipient and how it got the post (to, cc or bcc), and
     ``outside``: the other mail between members, whatever its topic, newest first, each marked outside.
 
@@ -3656,9 +3736,13 @@ def board_mail(name, extra=()):
     older post's delivery out of its reply while another pair still shows the post. The posts seen so far are kept
     (kept_posts), with the recipients they were seen with; a member whose delivery may lie past its pair's window and
     was never seen goes to ``unconfirmed``, not ``missing``: the board cannot tell, and Mail can.
+
+    ``skip_left`` leaves out the pairs with a member who has left: what they exchanged is already kept, and the viewer
+    asks for those pairs only now and then (FULL_GATHER_SECONDS).
     """
-    directory, board, members, _ = load(name)
-    roster = sorted(members["members"])
+    directory, board, members, _ = loaded or load(name)
+    roster = sorted(agent for agent, record in members["members"].items()
+                    if not (skip_left and record.get("desired") == "left"))
     guests = [agent for agent in extra if agent not in members["members"]]
     pairs = [(a, b) for index, a in enumerate(roster) for b in roster[index + 1:]] + [(a, g) for a in roster for g in guests]
     posts, outside, horizon = {}, {}, {}
@@ -3810,47 +3894,87 @@ def cmd_serve(args):
     tailnet_users = {user.strip() for user in (args.tailnet_user or "").split(",") if user.strip()}
     if bool(tailnet_host) != bool(tailnet_users):
         sys.exit("--tailnet-host and --tailnet-user go together")
-    seen_users, pictures = set(), {}
+    seen_users, pictures, packed = set(), {}, {}
 
     def picture(key, fetch):
-        """A portrait or a mark from the dashboard, kept for PICTURE_SECONDS (a miss for a minute)."""
+        """A portrait or a mark from the dashboard, kept for PICTURE_SECONDS (a miss for a minute). At most
+        PICTURE_KEEP are kept: names that are asked for once (or made up) cannot grow the server without end."""
         with lock:
             hit = pictures.get(key)
-        if hit is None or time.time() - hit[0] > (PICTURE_SECONDS if hit[1] else 60):
-            hit = (time.time(), fetch())
+        if hit is None or time.monotonic() - hit[0] > (PICTURE_SECONDS if hit[1] else 60):
+            hit = (time.monotonic(), fetch())
             with lock:
                 pictures[key] = hit
+                while len(pictures) > PICTURE_KEEP:
+                    pictures.pop(next(iter(pictures)))
         return hit[1]
 
-    live = {"rows": None, "at": 0.0, "fetching": False}
+    kept = {}
 
-    def fetch_live():
-        rows = None
+    def kept_value(key, fresh, fetch, failed=lambda value: False, behind=0.0):
+        """``fetch()``'s value, reused for ``fresh`` seconds. One request fetches at a time: the others get the last
+        value meanwhile (or wait for the first one). A failed fetch (an exception, or a value ``failed`` says is
+        one) keeps the last good value, which is tried again in a few seconds. With ``behind`` (seconds), a value
+        that old is still served at once while one fetch runs in the background, so a slow source holds up no page."""
+        with lock:
+            entry = kept.setdefault(key, {"value": None, "at": None, "busy": None})
+            age = None if entry["at"] is None else time.monotonic() - entry["at"]
+            if age is not None and age < fresh:
+                return entry["value"]
+            if entry["busy"] is not None:
+                if age is not None:
+                    return entry["value"]
+                waiting = entry["busy"]
+            else:
+                waiting = None
+                entry["busy"] = threading.Event()
+                if age is not None and age < behind:
+                    threading.Thread(target=refill, args=(entry, fresh, fetch, failed), daemon=True).start()
+                    return entry["value"]
+        if waiting is not None:
+            waiting.wait(120)
+            with lock:
+                return entry["value"]
+        return refill(entry, fresh, fetch, failed)
+
+    def refill(entry, fresh, fetch, failed):
         try:
-            rows = live_states()
+            value = fetch()
+            if failed(value):
+                raise ValueError("no answer")
+            with lock:
+                entry.update(value=value, at=time.monotonic())
+            return value
+        except (Exception, SystemExit):
+            with lock:
+                if entry["at"] is not None:  # the last good value stays; another try in a few seconds
+                    entry["at"] = time.monotonic() - fresh + min(fresh, 5)
+                    return entry["value"]
+            raise
         finally:
             with lock:
-                live.update(rows=rows, at=time.time(), fetching=False)
-        return rows
+                busy, entry["busy"] = entry["busy"], None
+            busy.set()
 
     def live_rows():
         """The dashboard's agent rows for the pages. Listing its agents can take the dashboard seconds, so rows up to
         LIVE_SECONDS old are reused, and older ones (up to STALE_SECONDS) are served while one fetch runs behind: a
-        slow dashboard no longer holds up every page, and it is asked at most once a LIVE_SECONDS."""
-        with lock:
-            age = time.time() - live["at"]
-            if live["at"] and age < LIVE_SECONDS:
-                return live["rows"]
-            behind = bool(live["at"]) and age < STALE_SECONDS
-            if behind and not live["fetching"]:
-                live["fetching"] = True
-                threading.Thread(target=fetch_live, daemon=True).start()
-            rows = live["rows"]
-        return rows if behind else fetch_live()
+        slow dashboard no longer holds up every page, and it is asked at most once a LIVE_SECONDS. When it does not
+        answer, the last rows stay (rather than every member turning unknown)."""
+        try:
+            return kept_value("live", LIVE_SECONDS, live_states, failed=lambda rows: rows is None, behind=STALE_SECONDS)
+        except ValueError:
+            return None
 
-    def posts(name):
-        mail = board_mail(name, extra)
-        directory, board, members, _ = load(name)
+    gathered = {}
+
+    def gather(name):
+        loaded = load(name)
+        directory, board, members, _ = loaded
+        full = time.monotonic() - gathered.get(name, float("-inf")) >= FULL_GATHER_SECONDS
+        mail = board_mail(name, extra, skip_left=not full, loaded=loaded)
+        if full:
+            gathered[name] = time.monotonic()
         # Once the board is closed, members mail each other directly: that is no longer mail outside the board.
         return {"posts": mail["posts"], "outside": [] if board.get("closed") else outside_since_start(board, mail, directory),
                 "guests": extra,
@@ -3858,21 +3982,19 @@ def cmd_serve(args):
                                                                             since=reopened_at(board), acked=read_acks(directory),
                                                                             rounds=read_rounds(directory))}
 
-    quotas = {"data": None, "at": 0.0}
+    def posts(name):
+        """A board's posts for the pages: gathered at most once a POSTS_SECONDS (a closed board's once a
+        CLOSED_POSTS_SECONDS) whatever the number of pages open, and by one request at a time."""
+        closed = bool(read_json(board_dir(name) / "board.json", {}).get("closed"))  # an unknown name exits here
+        return kept_value("posts:%s" % name, CLOSED_POSTS_SECONDS if closed else POSTS_SECONDS, lambda: gather(name))
 
     def usage_quotas():
         """The dashboard's usage limits (its /api/quotas, which reads each provider's account), asked at most once a
         QUOTA_SECONDS: the viewer shows the limits of the providers a board's members use."""
-        with lock:
-            if quotas["at"] and time.time() - quotas["at"] < QUOTA_SECONDS:
-                return quotas["data"]
-        try:
-            data = dashboard("/api/quotas")
+        try:  # a dashboard that does not answer keeps the last limits, and is asked again in a few seconds
+            return kept_value("quotas", QUOTA_SECONDS, lambda: dashboard("/api/quotas"))
         except (urllib.error.URLError, OSError, ValueError) as error:
-            data = {"error": "dashboard unreachable: %s" % error}
-        with lock:
-            quotas.update(data=data, at=time.time())
-        return data
+            return {"error": "dashboard unreachable: %s" % error}
 
     routes = {"/api/boards": lambda query: {"boards": board_list(live_rows())},
               "/api/board": lambda query: board_members(query.get("name"), live_rows),
@@ -3880,19 +4002,46 @@ def cmd_serve(args):
               "/api/quotas": lambda query: usage_quotas()}
 
     class Viewer(BaseHTTPRequestHandler):
+        timeout = 30  # a client that stops reading or writing (a phone put away) frees its thread
+
         def log_message(self, *_args):
             pass
 
-        def reply(self, code, body, kind, cache="no-store"):
-            self.send_response(code)
-            self.send_header("Content-Type", kind)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", cache)
-            self.send_header("X-Content-Type-Options", "nosniff")
+        def reply(self, code, body, kind, cache="no-store", tagged=False):
+            """Send a response. ``tagged`` (the JSON data): an ETag, so a page that already has this data gets
+            304 Not Modified and no body, and gzip for a client that accepts it."""
+            headers = {"Content-Type": kind, "Cache-Control": cache, "X-Content-Type-Options": "nosniff"}
             if kind.startswith("image/svg"):  # opened on its own, a mark runs nothing and loads nothing
-                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
-            self.end_headers()
-            self.wfile.write(body)
+                headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+            if kind.startswith("text/html"):  # the page loads only from this server and may not be framed
+                headers.update({"Content-Security-Policy": PAGE_POLICY, "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"})
+            if tagged and code == 200:
+                tag = '"%s"' % hashlib.sha256(body).hexdigest()[:20]
+                headers.update({"ETag": tag, "Vary": "Accept-Encoding"})
+                if tag in [part.strip() for part in (self.headers.get("If-None-Match") or "").split(",")]:
+                    code, body = 304, b""
+                elif len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                    with lock:
+                        squeezed = packed.get(tag)
+                    if squeezed is None:
+                        squeezed = gzip.compress(body, compresslevel=5, mtime=0)
+                        with lock:
+                            packed[tag] = squeezed
+                            while len(packed) > 32:
+                                packed.pop(next(iter(packed)))
+                    body = squeezed
+                    headers["Content-Encoding"] = "gzip"
+            try:
+                self.send_response(code)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                if code != 304:
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if code != 304:
+                    self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):  # the page went away meanwhile
+                pass
 
         def allowed(self):
             """This machine's browser, or a named tailnet user whose request tailscale serve forwarded.
@@ -3900,9 +4049,10 @@ def cmd_serve(args):
             The page shows private project work and has no login of its own. tailscale serve adds the
             Tailscale-User-Login header (and X-Forwarded-For), which a local browser never sends.
             """
-            host, login = self.headers.get("Host") or "", self.headers.get("Tailscale-User-Login")
-            forwarded = login is not None or self.headers.get("X-Forwarded-For") is not None
-            if tailnet_host and host.split(":")[0].rstrip(".") == tailnet_host:
+            host, login = (self.headers.get("Host") or "").lower(), self.headers.get("Tailscale-User-Login")
+            forwarded = login is not None or any(self.headers.get(key) is not None
+                                                 for key in ("X-Forwarded-For", "Forwarded", "X-Forwarded-Host"))
+            if tailnet_host and host.split(":")[0].rstrip(".") == tailnet_host.lower():
                 forwarded = True
             elif host not in hosts:
                 return False
@@ -3911,8 +4061,10 @@ def cmd_serve(args):
             if login not in tailnet_users:
                 print("refused a tailnet request for %s from %s" % (self.path, login or "an unknown user"), file=sys.stderr, flush=True)
                 return False
-            if login not in seen_users:
+            with lock:
+                first = login not in seen_users
                 seen_users.add(login)
+            if first:
                 print("tailnet user %s opened the viewer" % login, file=sys.stderr, flush=True)
             return True
 
@@ -3920,6 +4072,9 @@ def cmd_serve(args):
             if not self.allowed():
                 return self.reply(403, b"forbidden\n", "text/plain")
             url = urllib.parse.urlparse(self.path)
+            if self.headers.get("Sec-Fetch-Site") == "cross-site" and url.path not in ("/", "/index.html"):
+                # another site's page cannot make this browser load the data or start gathering a board
+                return self.reply(403, b"forbidden\n", "text/plain")
             query = {key: values[0] for key, values in urllib.parse.parse_qs(url.query).items()}
             if url.path in ("/", "/index.html"):
                 return self.reply(200, VIEWER.read_bytes(), "text/html; charset=utf-8")
@@ -3943,9 +4098,11 @@ def cmd_serve(args):
                 return self.reply(404, b"not found\n", "text/plain")
             try:
                 code, data = 200, route(query)
-            except (SystemExit, Exception) as error:  # a missing board exits with its message
+            except SystemExit as error:  # a missing board or a bad name exits with its message
+                code, data = 404, {"error": str(error.code)}
+            except Exception as error:
                 code, data = 500, {"error": str(error) or type(error).__name__}
-            self.reply(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+            self.reply(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", tagged=True)
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Viewer)
     hosts = {"127.0.0.1:%d" % server.server_address[1], "localhost:%d" % server.server_address[1]}

@@ -1,6 +1,7 @@
 """Tests for orrery-board. ORRERY_BOARD_TEST_PYTHON picks the interpreter that runs the command
 (the command must also work under macOS /usr/bin/python3, which is 3.9)."""
 import datetime
+import gzip
 import json
 import os
 import re
@@ -26,7 +27,9 @@ PYTHON = os.environ.get("ORRERY_BOARD_TEST_PYTHON", sys.executable)
 def env(tmp_path):
     return {"PATH": os.defpath, "HOME": str(tmp_path / "home"), "ORRERY_BOARD_HOME": str(tmp_path / "registry"),
             # Nothing listens on port 9: annotation and live state fail fast and are reported, not fatal.
-            "ORRERY_BOARD_DASHBOARD": "http://127.0.0.1:9"}
+            "ORRERY_BOARD_DASHBOARD": "http://127.0.0.1:9",
+            # Each change shows at once (the viewer's own caching has its own test).
+            "ORRERY_BOARD_POSTS_SECONDS": "0", "ORRERY_BOARD_HEALTH_SECONDS": "0", "ORRERY_BOARD_PROCESS_SECONDS": "0"}
 
 
 def board(env, *args, check=True):
@@ -62,6 +65,7 @@ class FakeDashboard:
         self.health = {"status": "green", "stuck_recipients": [], "blocked_recipients": [], "stalled_recipients": []}
         self.calls = []
         self.agent_lists = 0  # how often /api/agents was asked
+        self.edge_calls = 0  # how often /api/edge-messages was asked
         self.edge_down = False  # /api/edge-messages fails while its agents still answer
         fake = self
 
@@ -95,6 +99,7 @@ class FakeDashboard:
                 elif url.path == "/api/edge-messages" and fake.edge_down:
                     self.reply(503, {"ok": False, "error": "busy"})
                 elif url.path == "/api/edge-messages":
+                    fake.edge_calls += 1
                     query = urllib.parse.parse_qs(url.query)
                     self.reply(200, {"ok": True, "messages": fake.edge(query["a"][0], query["b"][0], int(query["limit"][0]))})
                 else:
@@ -368,10 +373,54 @@ def test_viewer_shows_the_board_and_who_got_each_post(env, tmp_path):
         assert "unanswered" in json.loads(get("/api/posts?name=demo"))
         with pytest.raises(urllib.error.HTTPError) as missing:
             get("/api/board?name=nosuch")
-        assert missing.value.code == 500 and "no board named nosuch" in json.loads(missing.value.read())["error"]
+        assert missing.value.code == 404 and "no board named nosuch" in json.loads(missing.value.read())["error"]
         with pytest.raises(urllib.error.HTTPError) as refused:
             get("/api/boards", host="attacker.example")  # another site's page cannot read it through DNS tricks
         assert refused.value.code == 403
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_viewer_gathers_once_for_many_pages_tags_its_data_and_guards_the_page(env, tmp_path):
+    """Pages refreshing together share one gathering of the posts; unchanged data comes back as 304 Not Modified,
+    a big reply is gzipped, the page carries its security headers, and another site's page cannot pull the data."""
+    for key in ("ORRERY_BOARD_POSTS_SECONDS", "ORRERY_BOARD_HEALTH_SECONDS", "ORRERY_BOARD_PROCESS_SECONDS"):
+        env.pop(key)  # the defaults: the viewer's caching on
+    work, fake = team(env, tmp_path)
+    fake.messages = [{"id": n, "ts": "2026-12-04T00:00:00+00:00", "ts_unix": time.time() + n, "sender": "CoolChief",
+                      "recipient": "AceAlpha", "kind": "to", "topic": "board-demo", "subject": "[demo] post %d" % n,
+                      "body": "x" * 400, "read_ts": None} for n in range(1, 30)]
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = server.stdout.readline().split()[-1].rstrip("/")
+
+        def fetch(path, **headers):
+            request = urllib.request.Request(url + path, headers=headers)
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    return response.status, dict(response.headers), response.read()
+            except urllib.error.HTTPError as error:
+                return error.code, dict(error.headers), error.read()
+
+        status, headers, body = fetch("/api/posts?name=demo")
+        asked = fake.edge_calls
+        assert status == 200 and asked > 0 and len(json.loads(body)["posts"]) == 29
+        threads = [threading.Thread(target=fetch, args=("/api/posts?name=demo",)) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert fake.edge_calls == asked  # four more pages within POSTS_SECONDS: no new gathering
+        assert fetch("/api/posts?name=demo", **{"If-None-Match": headers["ETag"]})[0] == 304
+        status, zipped, body = fetch("/api/posts?name=demo", **{"Accept-Encoding": "gzip"})
+        assert zipped.get("Content-Encoding") == "gzip" and len(json.loads(gzip.decompress(body))["posts"]) == 29
+        status, page, _ = fetch("/")
+        assert "frame-ancestors 'none'" in page["Content-Security-Policy"] and page["X-Frame-Options"] == "DENY"
+        assert fetch("/api/boards", **{"Sec-Fetch-Site": "cross-site"})[0] == 403  # another site's page
+        assert fetch("/api/boards", **{"Sec-Fetch-Site": "same-origin"})[0] == 200
+        assert fetch("/api/board?name=nosuch")[0] == 404
     finally:
         server.terminate()
         server.wait(timeout=10)
@@ -464,6 +513,11 @@ def post_rows(number, sender, recipients, subject, body, minutes_ago, topic="boa
     return [{"id": number, "ts": "2026-12-04T00:00:00+00:00", "ts_unix": stamp, "sender": sender, "recipient": name,
              "kind": kind, "topic": topic, "subject": subject, "body": body, "read_ts": None}
             for name, kind in recipients.items()]
+
+
+def kept_version(folder, number):
+    """A kept version of the plan (gzipped since versions are packed)."""
+    return json.loads(gzip.decompress((folder / "plan-versions" / ("v%04d.json.gz" % number)).read_bytes()))
 
 
 def team(env, tmp_path, *rows):
@@ -917,7 +971,12 @@ def test_plan_history_versions_and_diff(env, tmp_path):
     assert "t2" not in board(env, "plan", "demo", "show", "--version", "3").stdout
     diff = board(env, "plan", "demo", "diff", "2").stdout
     assert "+ task t2 draft ch02 (AceAlpha)" in diff and "status todo -> dropped" in diff
-    assert sorted(p.name for p in (folder / "plan-versions").iterdir()) == ["v0001.json", "v0002.json", "v0003.json", "v0004.json"]
+    assert sorted(p.name for p in (folder / "plan-versions").iterdir()) == ["v%04d.json.gz" % n for n in range(1, 5)]
+    # a board from before versions were packed keeps plain copies: they still read
+    (folder / "plan-versions" / "v0003.json").write_text(json.dumps(kept_version(folder, 3)))
+    (folder / "plan-versions" / "v0003.json.gz").unlink()
+    assert "t2" not in board(env, "plan", "demo", "show", "--version", "3").stdout
+    assert "+ task t2 draft ch02 (AceAlpha)" in board(env, "plan", "demo", "diff", "3", "4").stdout
     assert json.loads((folder / "members.json").read_text())["members"]["AceAlpha"]["status"] == "todo"  # dropped work aside
 
 
@@ -937,7 +996,7 @@ def test_one_decision_makes_one_version(env, tmp_path):
     board(env, "plan", "demo", "task", "t1", "--status", "working", "--from", "AceAlpha")  # a status update between
     more = board(env, "plan", "demo", "task", "t2", "--title", "slides", "--why", "first plan", "--from", "CoolChief")
     assert version() == 2 and "same decision" in more.stderr and "--to AceAlpha" in more.stderr
-    assert len(json.loads((folder / "plan-versions" / "v0002.json").read_text())["tasks"]) == 2  # the version holds it all
+    assert len(kept_version(folder, 2)["tasks"]) == 2  # the version holds it all
     recent = [line for line in board(env, "brief", "demo", "AceAlpha").stdout.splitlines() if line.startswith("- v2 ")]
     assert len(recent) == 1 and "t1" in recent[0] and "t2" in recent[0]  # a brief tells one decision once
     board(env, "plan", "demo", "task", "t3", "--title", "review", "--why", "first plan", "--from", "owner")
@@ -950,7 +1009,7 @@ def test_one_decision_makes_one_version(env, tmp_path):
     assert version() == 7  # the same words decided in two posts are two decisions
     labels = [line.split()[0] for line in board(env, "plan", "demo", "history", "--revisions").stdout.splitlines()]
     assert labels == ["v7", "v6", "v5", "v4", "v3", "v2", "v2", "v1"]
-    assert sorted(p.name for p in (folder / "plan-versions").iterdir())[-1] == "v0007.json"
+    assert sorted(p.name for p in (folder / "plan-versions").iterdir())[-1] == "v0007.json.gz"
 
 
 def test_plan_history_starts_from_an_older_plan(env, tmp_path):
@@ -965,7 +1024,7 @@ def test_plan_history_starts_from_an_older_plan(env, tmp_path):
     shutil.rmtree(folder / "plan-versions")
     assert "no plan history yet" in board(env, "plan", "demo", "history").stdout
     board(env, "plan", "demo", "goal", "new goal", "--why", "the scope changed", "--from", "CoolChief")
-    assert json.loads((folder / "plan-versions" / "v0001.json").read_text())["goal"] == "old goal"
+    assert kept_version(folder, 1)["goal"] == "old goal"
     history = board(env, "plan", "demo", "history").stdout
     assert "history started" in history and "goal: old goal -> new goal" in history and "why: the scope changed" in history
     assert (folder / ".gitignore").exists() and json.loads((folder / "plan.json").read_text())["version"] == 2
@@ -985,9 +1044,9 @@ def test_plan_files_reach_git_in_a_project_that_lists_what_it_keeps(env, tmp_pat
                             capture_output=True, text=True, check=True).stdout
     kept = {line[3:] for line in status.splitlines()}
     folder = ".orrery-board/demo/"
-    assert {folder + name for name in ("plan.json", "plan-history.jsonl", "plan-versions/v0002.json", "briefs/AceAlpha.md",
+    assert {folder + name for name in ("plan.json", "plan-history.jsonl", "plan-versions/v0002.json.gz", "briefs/AceAlpha.md",
                                        ".gitignore")} <= kept
-    assert folder + "members.json" not in kept
+    assert folder + "members.json" not in kept and folder + "board.json" not in kept  # board.json has the folder's full path
 
 
 def test_install_links_and_never_replaces_foreign_files(tmp_path):
@@ -1108,7 +1167,7 @@ def test_split_tasks_named_runs_post_marks_and_quieter_rounds(env, tmp_path):
     assert refused.returncode != 0 and "not the announcement of v%d" % v2 in refused.stderr
     assert "#POST in the notes of t2 is now #9001" in board(env, "plan", "demo", "link", "--post", "9001", *chief).stdout
     assert next(task for task in plan()["tasks"] if task["id"] == "t2")["note"] == "design in #9001"
-    kept = json.loads((folder / "plan-versions" / ("v%04d.json" % v2)).read_text())
+    kept = kept_version(folder, v2)
     assert next(task for task in kept["tasks"] if task["id"] == "t2")["note"] == "design in #9001"
     board(env, "plan", "demo", "link", "--undo", "--post", "9001", *chief)
     assert "no longer tied to #9001" in board(env, "plan", "demo", "history").stdout

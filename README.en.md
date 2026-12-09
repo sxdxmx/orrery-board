@@ -159,14 +159,15 @@ orrery-board decide grayscott --print D3                 # print a decision's po
 - With `--body-out <file>`, a command that prints a post (`members`, `plan ... --announce` and the like) writes the body to that file as plain text and leaves it out of the JSON: easier to copy a long body into send_message from there.
 - The plan's count says how many done tasks someone has checked (`--verified-by`), such as `17/17 tasks done (5 verified)`. Version 1 is the goal `init` set, so the first `apply` makes version 2.
 - `plan.json` is always the current plan, and every change is appended to `plan-history.jsonl`.
-- Changing the plan itself (the goal, threads, adding a task, its title, owner or thread, dropping it) makes a new version and keeps the whole plan as it was then, such as `plan-versions/v0005.json`. Changes by one person for one reason (`--why`) within 30 minutes join one version, so a first plan, or a review of many tasks, becomes one version.
+- Changing the plan itself (the goal, threads, adding a task, its title, owner or thread, dropping it) makes a new version and keeps the whole plan as it was then, such as `plan-versions/v0005.json.gz` (gzipped; an older board's plain `v0005.json` still reads). Changes by one person for one reason (`--why`) within 30 minutes join one version, so a first plan, or a review of many tasks, becomes one version.
 - Status, notes, ETAs, helpers, checks and results go into the history only (with `--announce`, a post with the subject `[plan] v<N>+:` goes out and needs no `link`).
 - Only the coordinator and the owner (`--from owner`) change the plan itself; without `--from`, `$AGENT_NAME` is used. Members change only their own tasks' status and propose the rest on the board.
 - Changing a plan task's status or owner keeps the owner's roster status in step (a blocked task → blocked, a working one → working, all done → done). When only the roster disagrees, `status` and the viewer flag it.
 - Changing the goal, dropping a task (`--status dropped`) and removing one need `--why`. A dropped task stays in the plan with its reason; `--remove` is only for mistakes.
 - After a change to the plan itself, the command prints the recipients and the subject for announcing it on the board. A hand-over brief includes the last three changes, and the viewer shows the versions and the history.
 - A plan from before the history began is kept as v1 before its next change.
-- The board folder's `.gitignore` leaves out the roster and the like. To keep the plan and its history in the project's git, take `.orrery-board/` out of the project's `.gitignore`. In a project whose `.gitignore` lists only what it keeps (`*` first, then additions), the board folder's own `.gitignore` still brings the plan, its history, the versions and the briefs into git.
+- The board folder's `.gitignore` leaves out the roster and the like. To keep the plan and its history in the project's git, take `.orrery-board/` out of the project's `.gitignore`. In a project whose `.gitignore` lists only what it keeps (`*` first, then additions), the board folder's own `.gitignore` still brings the plan, its history, the versions and the briefs into git. `board.json`, which holds the working folder's absolute path, stays out.
+- **Take care in a repository you publish.** Briefs (`briefs/`), the run history (`runs.jsonl`, with each log's last line) and decisions (`decisions.jsonl`) can hold local paths, host names and exchanges. Keep `.orrery-board/` in the project's `.gitignore` there, or choose what goes in.
 
 ## Pausing and resuming
 
@@ -214,6 +215,10 @@ orrery-board serve --with DeftGalileo   # open http://127.0.0.1:8797/ (--port ch
 ```
 
 A read-only page. It refreshes every 10 seconds, and pauses while the tab is in the background.
+
+- However many pages are open, an open board's posts are gathered at most once every 8 seconds (a closed board's once every 10 minutes); pairs with a retired member are asked only once every 10 minutes.
+- When nothing changed, the page gets only "not modified" (304); what is sent is gzipped.
+- The page loads only from its own server and cannot be framed by another site, and another site's page cannot make the browser fetch its data.
 
 ### What it shows
 

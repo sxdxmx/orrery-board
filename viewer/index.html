@@ -863,15 +863,32 @@ const store = {
   set(key, value) { try { localStorage.setItem("orrery-board." + key, value); } catch (error) { /* not kept */ } }
 };
 let current = null, boards = [], lastBoard = null, posts = [], unanswered = {}, toastTimer = null, drawnBoard = null;
-let postsSeen = "", postsVersion = 0, searchTimer = 0, postsRun = 0, postsQuery = null, postsLeft = null;
+let postsSeen = "", postsFound = null, postsVersion = 0, searchTimer = 0, postsRun = 0, postsQuery = null, postsLeft = null;
 const POSTS_FIRST = 40, POSTS_SLICE = 120;  // a new search: the posts drawn at once, then each slice after it
 const expanded = new Set(), opened = new Set(), faceless = new Set(), drawn = {};
 
+// The server tags its data: a refresh that finds it unchanged gets 304 and no body, and the page keeps what it has
+// (the same object, so the redraws below see at once that nothing changed).
+const tagged = {};
 async function get(path) {
-  const response = await fetch(path, { cache: "no-store" });
+  const kept = tagged[path];
+  const response = await fetch(path, { cache: "no-store", headers: kept ? { "If-None-Match": kept.tag } : {} });
+  if (response.status === 304 && kept) return kept.data;
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || response.status);
+  const tag = response.headers.get("ETag");
+  if (tag) tagged[path] = { tag, data };
   return data;
+}
+
+// A name in the address after "#"; a broken one (a stray "%") is no board rather than an error.
+function hashName() {
+  try { return decodeURIComponent(location.hash.slice(1)); } catch (error) { return ""; }
+}
+
+// "How long ago" changes on every refresh while the time it comes from does not: it is left out of a redraw's signature.
+function withoutRel(m) {
+  return m.live && typeof m.live.last_active === "number" ? Object.assign({}, m, { live: Object.assign({}, m.live, { last_active_rel: null }) }) : m;
 }
 
 // ── names and faces ──
@@ -943,7 +960,7 @@ function ago(seconds, fallback) {
 
 function stamp(iso) {
   const d = new Date(iso);
-  return isNaN(d) ? esc(iso || "") : `${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 5)}`;
+  return isNaN(d) ? "?" : `${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 5)}`;  // safe as HTML either way
 }
 
 function when(post) {
@@ -1025,7 +1042,7 @@ function memberTile(m, compact) {
 
 function renderMembers(data) {
   const active = data.members.filter((m) => m.desired !== "left"), gone = data.members.filter((m) => m.desired === "left");
-  const sig = JSON.stringify([data.members, unanswered, Math.floor(Date.now() / 60000)]);
+  const sig = JSON.stringify([data.members.map(withoutRel), unanswered, Math.floor(Date.now() / 60000)]);
   renderStats(active, data);
   if (drawn.members === sig) return;
   drawn.members = sig;
@@ -1157,6 +1174,9 @@ function renderKarte() {
   if (!karteFor) return;
   const m = current === karteBoard && lastBoard && lastBoard.members.find((x) => x.agent === karteFor);
   if (!m) { closeKarte(); return; }
+  const sig = JSON.stringify([karteFor, withoutRel(m), postsVersion, unanswered[karteFor] || null, Math.floor(Date.now() / 60000)]);
+  if (drawn.karte === sig) return;
+  drawn.karte = sig;
   const card = $("karte"), top = card.scrollTop, folds = [...card.querySelectorAll("details")].map((d) => d.open);
   card.innerHTML = karteHtml(m);
   card.querySelectorAll("details").forEach((d, i) => { d.open = Boolean(folds[i]); });
@@ -1172,6 +1192,7 @@ function openKarte(agent, from) {
   $("karteBack").hidden = false;
   document.documentElement.classList.add("karte-open");
   if (fresh) $("karte").innerHTML = "";
+  delete drawn.karte;
   renderKarte();
   if (fresh) $("karte").scrollTop = 0;
   $("karte").focus({ preventScroll: true });
@@ -1261,7 +1282,11 @@ function renderUsage() {
   chip.classList.toggle("hot", left !== null && left <= 30 && left > 15);
   chip.classList.toggle("crit", left !== null && left <= 15);
   chip.title = top ? `${T.usageTitle} · ${list[0].label} ${top.label || top.id}: ${left}% ${T.usage}` : T.usageTitle;
-  if (!$("usageBack").hidden) $("usagePanel").innerHTML = usageHtml(list);
+  const sig = JSON.stringify(list);
+  if (!$("usageBack").hidden && drawn.usage !== sig) {
+    drawn.usage = sig;
+    $("usagePanel").innerHTML = usageHtml(list);
+  }
 }
 function refreshQuotas() {  // the board server asks the dashboard at most once a minute; so does the page
   if (Date.now() - quotaAt < 60000) { renderUsage(); return; }
@@ -1270,7 +1295,9 @@ function refreshQuotas() {  // the board server asks the dashboard at most once 
     .catch((error) => { quotaData = { error: String((error && error.message) || error) }; renderUsage(); });
 }
 function openUsage() {
-  $("usagePanel").innerHTML = usageHtml(boardQuotas());
+  const list = boardQuotas();
+  drawn.usage = JSON.stringify(list);
+  $("usagePanel").innerHTML = usageHtml(list);
   $("usageBack").hidden = false;
   document.documentElement.classList.add("karte-open");
   $("usagePanel").focus({ preventScroll: true });
@@ -1418,7 +1445,7 @@ function renderRuns(data) {
 // The plan now (dropped tasks stay, struck through) and every change to it, newest first.
 function renderPlan(data) {
   const plan = data.plan, history = data.plan_history || [];
-  const sig = JSON.stringify([plan, history, data.decisions]);
+  const sig = JSON.stringify([plan, history, data.decisions, Math.floor(Date.now() / 60000)]);  // the minute: ETAs turn late
   if (drawn.plan === sig) return;
   drawn.plan = sig;
   const open = (tasks) => tasks.filter((t) => t.status !== "dropped");
@@ -1568,7 +1595,7 @@ function postItem(p) {
 
 function renderPosts() {
   const query = $("search").value.trim().toLowerCase();
-  const sig = JSON.stringify([postsVersion, query, [...expanded]]);  // postsVersion: the posts compared once per refresh, not per key
+  const sig = JSON.stringify([postsVersion, query]);  // postsVersion: the posts compared once per refresh, not per key
   if (drawn.posts === sig) return;
   drawn.posts = sig;
   const found = posts.filter((p) => !query || p.hay.includes(query));
@@ -1602,10 +1629,23 @@ function morePosts(run, all = false) {
 
 // A long body fades out under a button. Bodies are measured only where they show (a hidden pane has no height),
 // and again when the width changes.
+// A post is measured when it comes near the view (posts far off are not laid out at all, see .post), and each
+// batch reads every height before it changes anything.
+const nearView = { rootMargin: "800px 0px" };
+const measureNear = new IntersectionObserver(measured, nearView);
+const measurePaneNear = new IntersectionObserver(measured, Object.assign({ root: $("postsScroll") }, nearView));
+function measured(entries, observer) {
+  const near = entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target);
+  near.forEach((post) => observer.unobserve(post));
+  if (near.length) measureEach(near);
+}
 function measurePosts(from = 0) {
   if (!$("posts").offsetParent) return;
-  // Every height is read before anything is changed: one layout for the whole list, not one per post.
-  const items = [...$("posts").querySelectorAll(".post")].slice(from).map((post) => {
+  const pane = matchMedia("(min-width: 820px)").matches;  // wide: the posts scroll in their pane; a phone: the page
+  [...$("posts").querySelectorAll(".post")].slice(from).forEach((post) => (pane ? measurePaneNear : measureNear).observe(post));
+}
+function measureEach(list) {
+  const items = list.map((post) => {
     const body = post.querySelector(".body"), id = Number(post.dataset.id), open = expanded.has(id);
     return { body, button: post.querySelector(".expand"), id, open, long: open || body.scrollHeight > body.clientHeight + 4 };
   });
@@ -1636,6 +1676,10 @@ function openMenu(open) {
   $("board").setAttribute("aria-expanded", String(open));
   if (!open) return;
   renderBoardMenu();
+  get("/api/boards").then((data) => {  // boards made or closed since the page opened show too
+    boards = sortBoards(data.boards);
+    if (!$("boardMenu").hidden) renderBoardMenu();
+  }).catch(() => {});
   ($("boardMenu").querySelector('[aria-selected="true"]') || $("boardMenu").querySelector(".menu-item") || $("board")).focus();
 }
 
@@ -1942,9 +1986,11 @@ document.addEventListener("click", (event) => {
     opened.has(data.toggle) ? opened.delete(data.toggle) : opened.add(data.toggle);
     target.closest(".agent").classList.toggle("open", opened.has(data.toggle));
   } else if (data.expand) {
-    const id = Number(data.expand);
-    expanded.has(id) ? expanded.delete(id) : expanded.add(id);
-    renderPosts();
+    const id = Number(data.expand), open = !expanded.has(id), body = target.closest(".post").querySelector(".body");
+    open ? expanded.add(id) : expanded.delete(id);
+    body.classList.toggle("clamp", !open);  // this post only: the list is not redrawn and keeps its place
+    body.classList.toggle("faded", !open);
+    target.textContent = open ? T.less : T.more;
   } else if (data.post) {
     goToPost(data.post);
   } else if (data.tabBtn) {
@@ -2153,7 +2199,7 @@ const sortBoards = (list) => list.filter((b) => !b.error)
 
 async function loadBoards() {
   boards = sortBoards((await get("/api/boards")).boards);
-  const wanted = decodeURIComponent(location.hash.slice(1));
+  const wanted = hashName();
   current = boards.some((b) => b.name === wanted) ? wanted : null;  // no board named: the page of boards
   showBoardName();
 }
@@ -2211,10 +2257,13 @@ async function refreshBoard() {
   const [board, found] = await Promise.all([get(`/api/board?name=${name}`), get(`/api/posts?name=${name}`)]);
   if (current !== shown) return;  // another board was chosen meanwhile: the refresh after this one draws it
   lastBoard = board;
-  posts = found.posts.concat(found.outside || []).sort((a, b) => (b.ts_unix || 0) - (a.ts_unix || 0));
-  const seen = JSON.stringify(posts);
-  if (seen !== postsSeen) { postsSeen = seen; postsVersion += 1; }
-  posts.forEach((p) => { p.hay = [p.subject, p.body, p.sender, ...Object.keys(p.recipients || {})].join(" ").toLowerCase(); });
+  if (found !== postsFound) {  // the same object: the server said 304, nothing to compare or index again
+    postsFound = found;
+    posts = found.posts.concat(found.outside || []).sort((a, b) => (b.ts_unix || 0) - (a.ts_unix || 0));
+    const seen = JSON.stringify(posts);
+    if (seen !== postsSeen) { postsSeen = seen; postsVersion += 1; }
+    posts.forEach((p) => { p.hay = [p.subject, p.body, p.sender, ...Object.keys(p.recipients || {})].join(" ").toLowerCase(); });
+  }
   unanswered = found.unanswered || {};
   renderStrip(board);
   renderMembers(board);
@@ -2357,10 +2406,14 @@ $("boardMenu").addEventListener("keydown", (event) => {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !$("boardMenu").hidden) { openMenu(false); $("board").focus(); }
 });
-window.addEventListener("hashchange", () => {
-  const wanted = decodeURIComponent(location.hash.slice(1));
-  if (!wanted) { if (current) goHome(); }
-  else if (wanted !== current && boards.some((b) => b.name === wanted)) chooseBoard(wanted);
+window.addEventListener("hashchange", async () => {
+  const wanted = hashName();
+  if (!wanted) { if (current) goHome(); return; }
+  if (wanted === current) return;
+  if (!boards.some((b) => b.name === wanted)) {  // a board made after the page opened: look again
+    try { boards = sortBoards((await get("/api/boards")).boards); } catch (error) { return; }
+  }
+  if (boards.some((b) => b.name === wanted)) chooseBoard(wanted);
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 let resizing = null;
