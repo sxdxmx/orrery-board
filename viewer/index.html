@@ -764,7 +764,7 @@ const T = {
   runsTitle: "Long runs the members put on the roster (set --running, --run): how long so far, and for a process on this machine its CPU time, share and memory with what it started. Finished runs come from the board's run history.",
   coordinator: "coordinator", search: "Search posts (/)", updated: "Last updated", offline: "Offline", loadingBoard: "Loading {name}…", noBoards: "No boards yet",
   noPosts: "No posts yet", noMatch: "No matching posts", working: "working", waiting: "waiting", stopped: "stopped",
-  resumable: "resumable", unknown: "unknown", need: "flagged", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
+  resumable: "resumable", unknown: "unknown", need: "Help!", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
   needCo: "coordinator", needCoTitle: "Members with something for the coordinator's rounds; nothing for you to do (click to go to the first)",
   usage: "left", usageTitle: "What is left of the usage limits this board's members draw on, the least first (click for all)",
   u_title: "Usage limits", u_members: "{n} members", u_member: "1 member", u_resets: "resets {t}", u_unavailable: "no reading",
@@ -823,7 +823,7 @@ const T = {
   f_done_unmarked: "#{id} says [done], but the plan still shows {tasks} open",
   f_compacted: "its conversation was summarized (compacted) {when}: the board's rules may have dropped out of it",
   karteTitle: "This member at a glance (click; on a phone, tap or hold)",
-  k_close: "Close", k_now: "Now", k_flags: "Flagged: needs you at its terminal", k_flags_co: "For the coordinator's rounds", k_posts: "Posts", k_who: "Who",
+  k_close: "Close", k_now: "Now", k_flags: "Help!: needs you at its terminal", k_flags_co: "For the coordinator's rounds", k_posts: "Posts", k_who: "Who",
   k_updated: "roster updated {t}", k_noOpen: "No open plan tasks", k_doneN: "{n} done", k_helping: "helping",
   k_waitsOn: "waits for {list}", k_lastRun: "Last run", k_lastPost: "Its last post", k_lastWoke: "Last post that woke it",
   k_from: "from {who}", k_answered: "it posted after this", k_unanswered: "no post of its own since",
@@ -847,10 +847,10 @@ const T = {
   fx_not_listed: "The dashboard does not list it: check the name, or whether it was retired.",
   fx_provider_stall: "Its model provider is not answering; it may come back by itself, or need a restart."
 };
-// Only the owner can clear these, at the member's terminal (the CLI's ROUND_ACTIONS of kind "owner"): the red "flagged".
+// Only the owner can clear these, at the member's terminal (the CLI's ROUND_ACTIONS of kind "owner"): the red "Help!".
 // The rest are for the coordinator's rounds.
 const HARD = new Set(["not_listed", "not_running", "provider_stall", "mail_blocked", "on_prompt"]);
-const NOTE = new Set(["run_just_ended", "log_pending"]);  // these only tell: no warning sign, not counted as flagged
+const NOTE = new Set(["run_just_ended", "log_pending"]);  // these only tell: no warning sign, not counted in "Help!"
 const RESUMABLE = ["ready", "verification_required"];
 const MARK_LABEL = { anthropic: "Claude", openai: "Codex (OpenAI)", google: "Gemini", deepseek: "DeepSeek", qwen: "Qwen", glm: "GLM",
                      "thinking-machines": "Thinking Machines Lab" };
