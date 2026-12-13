@@ -2043,3 +2043,59 @@ def test_mail_wake_puts_wake_to_on_every_printed_post(env, tmp_path):
     assert json.loads(board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha").stdout)["wake"] == "to"
     board(env, "mail-wake", "off")
     assert "wake" not in json.loads(board(env, *post).stdout)
+
+
+def test_a_member_working_while_its_roster_says_it_waits_is_flagged(env, tmp_path):
+    """The roster is each member's own report. Seen working for a while (in an unbroken run of the board's looks)
+    while its roster still says it waits: a flag asks it to say what it works on. A short look at a notice does not."""
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    board(env, "set", "demo", "AceAlpha", "--status", "waiting", "--task", "次の指示待ち")
+    codes = lambda: {row["agent"]: [flag["code"] for flag in row["flags"]]
+                     for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    fake.rows["AceAlpha"]["act_state"] = "work"
+    assert "status_stale" not in codes()["AceAlpha"]  # just seen working: it may only be reading a notice
+    assert "AceAlpha" in json.loads((folder / "seen.json").read_text())["work_since"]
+    assert "seen.json" in (folder / ".gitignore").read_text()
+    started = time.time() - 30 * 60  # seen working for half an hour, and its roster set before that
+    (folder / "seen.json").write_text(json.dumps({"work_since": {"AceAlpha": started}}))
+    roster = json.loads((folder / "members.json").read_text())
+    roster["members"]["AceAlpha"]["updated_at"] = datetime.datetime.fromtimestamp(started - 60, datetime.timezone.utc).isoformat()
+    (folder / "members.json").write_text(json.dumps(roster))
+    assert re.search(r"! roster says waiting, but it has been working for 3\d min", board(env, "status", "demo").stdout)
+    rounds = board(env, "rounds", "demo", "--from", "CoolChief").stdout
+    assert "AceAlpha" in rounds and "set demo AceAlpha --status working" in rounds
+    board(env, "set", "demo", "AceAlpha", "--status", "working", "--task", "図を直す")  # saying so clears it
+    assert "status_stale" not in codes()["AceAlpha"]
+    fake.rows["AceAlpha"]["act_state"] = "wait"  # a look that finds it waiting ends the run
+    codes()
+    assert "AceAlpha" not in json.loads((folder / "seen.json").read_text())["work_since"]
+    # The one running the command works because it runs it: its own run is not counted.
+    fake.rows["CoolChief"]["act_state"] = "work"
+    board(dict(env, AGENT_NAME="CoolChief"), "status", "demo")
+    assert "CoolChief" not in json.loads((folder / "seen.json").read_text())["work_since"]
+
+
+def test_a_new_coordinator_is_flagged_until_it_says_it_read_the_rules(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha"), live("BoldBeta"), live("NewChief"))
+    board(env, "handover", "demo", "CoolChief", "NewChief", "--from", "owner", "--no-annotate")
+    codes = lambda: {row["agent"]: [flag["code"] for flag in row["flags"]]
+                     for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    assert "rules_unread" in codes()["NewChief"]
+    assert "read the coordinator rules" in board(env, "status", "demo").stdout
+    rounds = board(env, "rounds", "demo", "--from", "NewChief").stdout
+    assert "orrery-board skill --coordinator" in rounds and "窓口役の決まりを読みました" in rounds
+    fake.messages = post_rows(2001, "NewChief", {"AceAlpha": "to", "BoldBeta": "to"}, "[demo] 引き継ぎました",
+                              "窓口役の決まりを読みました。\n計画を見直します。", -1)
+    assert "rules_unread" not in codes()["NewChief"]
+    # A member handed over (not the coordinator) gets no such flag.
+    board(env, "handover", "demo", "AceAlpha", "BoldBeta", "--from", "NewChief", "--no-annotate")
+    assert "rules_unread" not in codes()["BoldBeta"]
+
+
+def test_add_warns_when_the_name_has_no_portrait(env, tmp_path):
+    """ORRERY names agents after scientists it has pictures of: a name without one was most likely chosen by hand."""
+    team(env, tmp_path, live("CoolChief"), live("AceAlpha"), live("BoldBeta"), live("PreciseAstra"), live("DeftGalileo"))
+    assert "no portrait for PreciseAstra" in board(env, "add", "demo", "PreciseAstra", "--role", "worker").stderr
+    assert "portrait" not in board(env, "add", "demo", "DeftGalileo", "--role", "worker").stderr
+    assert "portrait" not in board(env, "add", "demo", "AceAlpha", "--role", "worker", "--no-annotate").stderr

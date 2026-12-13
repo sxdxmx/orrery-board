@@ -36,6 +36,7 @@ description: ORRERY のプロジェクト掲示板（ORRERY Mail の topic）で
 ## 状況を更新する
 
 - 名簿に、自分の状態と今やっていることを書きます：`orrery-board set <名前> <自分> --status working|review|waiting|blocked|done --task "今やっていること"`
+  - 働き始めたら working に、止まって待つなら waiting（次の作業を待つなら standby）に、その都度書き直します。名簿は本人の申告なので、書き直さないと、オーナーや窓口役から実際の様子が見えません（待つと書いたまま 20 分以上働くと、注意の印が出ます）。
 - 計画に自分の作業があれば、その状態も変えます：`orrery-board plan <名前> task <作業 ID> --status working|done --from <自分>`（名簿の状態も自動で合います）。
   - 見込みの時刻が変わったら `--eta <時刻>` も直します。成果物は `--artifact <パス>`、確かめた記録は `--evidence <パス>` で足せます。
   - 作業の追加や担当・順番の変更など、計画の中身は窓口役が変えます。メンバーは掲示板で提案します。

@@ -48,6 +48,8 @@ PLAN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
 POST_REF = re.compile(r"#(\d{3,})")
 REFERENCED_POSTS = 5  # a brief quotes at most this many of the posts the last record names
 QUIET_MINUTES = 20  # a member working this long without any activity is worth a look
+STALE_WORK_MINUTES = 20  # a member seen working this long while its roster says it waits is worth a word
+RULES_READ_LINE = "窓口役の決まりを読みました"  # a new coordinator's brief asks it to post this once it read the rules
 REPLY_MINUTES = 30  # an idle member woken by a post this long ago that has not posted since may have missed it
 VERSION = "0.1.0"
 LOG_QUIET_MINUTES = 30  # a long run whose log has not been written for this long is worth a look
@@ -97,7 +99,7 @@ OWNER = "owner"  # the person who owns the project; changes the plan like the co
 JOIN_MINUTES = 30  # changes by one person for one reason this close together are one decision, so one version
 BOARD_GITIGNORE = ("# orrery-board: the roster changes all the time; the plan, its history and the briefs are worth\n"
                    "# keeping in the project's git (remove .orrery-board/ from the project's .gitignore).\n"
-                   "board.json\nmembers.json\noutside.json\nrounds.json\nacks.json\nposts.json\n.lock\n.tmp-*\n"
+                   "board.json\nmembers.json\noutside.json\nrounds.json\nacks.json\nposts.json\nseen.json\n.lock\n.tmp-*\n"
                    "# kept even where the project's .gitignore ignores all but what it lists\n"
                    "!plan.json\n!plan-history.jsonl\n!plan-versions/*.json\n!plan-versions/*.json.gz\n!briefs/*.md\n!decisions.jsonl\n!runs.jsonl\n")
 # USD per million tokens at API list prices (2026-10): input, output, cache read, cache write 5 min, cache write 1 h.
@@ -601,6 +603,24 @@ def cmd_add(args):
     brief = text_from(args.brief_file) if args.brief_file else None
     add_member(args.name, check_agent(args.agent), args.role, args.owns, args.task, not args.no_annotate, brief, args.not_owns)
     print("%s joined board %s as %s%s" % (args.agent, args.name, args.role, "; first brief kept" if brief is not None else ""))
+    if not args.no_annotate and has_portrait(args.agent) is False:
+        print("warning: the dashboard has no portrait for %s. ORRERY names agents after scientists it has pictures of, so "
+              "this name was most likely chosen by hand: let ORRERY name children (no name in /delegate or the spawn API)."
+              % args.agent, file=sys.stderr)
+
+
+def has_portrait(agent):
+    """Whether the dashboard has a picture for an agent's name (as portrait() looks it up), or None when it does not
+    answer."""
+    parts = re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", agent)
+    answered = False
+    for start in range(len(parts)):
+        found = dashboard_file("/portrait?" + urllib.parse.urlencode({"name": "".join(parts[start:])}))
+        if found:
+            answered = True
+            if found[0].startswith("image/png"):
+                return True
+    return False if answered else None
 
 
 def cmd_set(args):
@@ -1134,10 +1154,11 @@ def own_post(agent):
     return max(own, key=lambda mail: mail.get("ts_unix") or 0).get("id") if own else None
 
 
-def member_flags(record, item, now_ts=None, implied=None, blocked=False, helps=False, waits=False):
+def member_flags(record, item, now_ts=None, implied=None, blocked=False, helps=False, waits=False, working_since=None):
     """What about a current member is worth a look; ``item`` is its dashboard row (None when unknown), ``implied``
-    the status its plan tasks imply, ``blocked`` whether the mail watcher cannot reach it and ``helps`` whether it
-    helps with another member's open task (which may keep it busy whatever its own tasks say)."""
+    the status its plan tasks imply, ``blocked`` whether the mail watcher cannot reach it, ``helps`` whether it
+    helps with another member's open task (which may keep it busy whatever its own tasks say) and ``working_since``
+    when the board first saw it working in an unbroken run of its looks (None when not seen working)."""
     if record.get("desired") == "left":
         return []
     status = record.get("status")
@@ -1165,6 +1186,11 @@ def member_flags(record, item, now_ts=None, implied=None, blocked=False, helps=F
     last = item.get("last_active")
     if item.get("act_state") == "work" and isinstance(last, (int, float)) and now_ts - last > QUIET_MINUTES * 60:
         flags.append({"code": "quiet", "minutes": int((now_ts - last) // 60)})
+    updated = epoch(record.get("updated_at"))
+    if (working_since is not None and status in ("waiting", "standby", "done") and item.get("act_state") == "work"
+            and now_ts - working_since >= STALE_WORK_MINUTES * 60 and (updated is None or updated < working_since)):
+        # Its own report lags: the roster says it waits, yet it has worked for a while and has not said so.
+        flags.append({"code": "status_stale", "status": status, "minutes": int((now_ts - working_since) // 60)})
     return flags
 
 
@@ -1186,8 +1212,12 @@ FLAG_TEXT = {"blocked": "blocked", "not_listed": "not on the dashboard",
              "done_unmarked": "#{id} says [done], but its tasks in the plan have not changed since: {tasks} still open",
              "status_mismatch": "roster says {status}, plan says {plan}",
              "post_missed": "its post #{id} did not reach {missing}: no copy went there",
-             "unplanned_work": "roster says {status}, but its plan tasks are done: helping on a task the plan does not "
-                               "show? (that task's owner records it with plan task <ID> --helpers)",
+             "unplanned_work": "roster says {status}, but its plan tasks are done: if it waits for its next task, set it "
+                               "to standby; if it helps with another task, that task's owner adds it (plan task <ID> --helpers)",
+             "status_stale": "roster says {status}, but it has been working for {minutes} min: if it took up work, "
+                             "set --status working --task \"…\"",
+             "rules_unread": "took over as coordinator {since} but has not posted that it read the coordinator rules "
+                             "(orrery-board skill --coordinator)",
              "compacted": "its conversation was summarized (compacted) {when}: the board's rules may have dropped out of it"}
 
 
@@ -1582,11 +1612,36 @@ def late_tasks(plan, agent, now_ts, record=None):
     return flags
 
 
-def member_warnings(agent, record, item, now_ts, plan, blocked=frozenset(), last_post=None):
+def seen_working(directory, members, live):
+    """{member: when the board first saw it working, in an unbroken run of its looks at the dashboard}, kept in
+    seen.json. A look that finds it not working ends the run. The agent running the command is left as it was: it
+    works because it runs the command (a coordinator going round would otherwise look busy at every round)."""
+    caller = os.environ.get("AGENT_NAME")
+    path = directory / "seen.json"
+    with locked(directory):
+        try:
+            seen = read_json(path, {}).get("work_since") or {}
+        except ValueError:
+            seen = {}
+        now_ts, kept = time.time(), {}
+        for agent, record in members["members"].items():
+            item = live.get(agent) if live else None
+            if agent == caller or record.get("desired") == "left":
+                if agent in seen and agent == caller:
+                    kept[agent] = seen[agent]
+            elif item and item.get("running") and item.get("act_state") == "work":
+                kept[agent] = seen.get(agent, now_ts)
+        if kept != seen:
+            keep_git_rules(directory)
+            write_json(path, {"work_since": kept})
+    return kept
+
+
+def member_warnings(agent, record, item, now_ts, plan, blocked=frozenset(), last_post=None, working_since=None):
     """Every flag of a member for status, rounds and the viewer: its state, its tasks' ETAs and its runs. A run's
     flag names ``last_post``, the member's newest post, when it came after the run began: it may tell already."""
     flags = member_flags(record, item, now_ts, plan_status(plan, agent), agent in blocked, bool(helping(plan, agent)),
-                         waits_on_others(plan, agent))
+                         waits_on_others(plan, agent), working_since)
     mine = blocked.get(agent) if isinstance(blocked, dict) else None
     for flag in flags if mine else ():
         if flag["code"] == "mail_blocked":
@@ -1626,6 +1681,8 @@ def member_rows(name, directory, board, members, plan):
     now_ts, missed, outside, quiet, last_posts, short, read = time.time(), {}, [], {}, {}, {}, False
     closed = bool(board.get("closed"))  # a closed board is a record: its warnings ask nothing any more
     blocked = mail_blocked() if live is not None and not closed else set()
+    working = seen_working(directory, members, live) if live is not None and not closed else {}
+    rules_read = {}  # who posted that it read the coordinator rules, and when last
     history = read_history(directory)
     round_state = read_rounds(directory)
     handled = round_state.get("compacted") if isinstance(round_state.get("compacted"), dict) else {}
@@ -1640,6 +1697,8 @@ def member_rows(name, directory, board, members, plan):
             quiet = woken_quiet(members, outside)
             for post in mail["posts"]:  # newest first
                 last_posts.setdefault(post.get("sender"), post)
+                if RULES_READ_LINE in "%s\n%s" % (post.get("subject") or "", post.get("body") or ""):
+                    rules_read[post.get("sender")] = max(rules_read.get(post.get("sender"), 0), post.get("ts_unix") or 0)
                 # A post since the last round that did not reach every member (a copy left out): its poster sends it on.
                 if post.get("missing") and (post.get("ts_unix") or 0) > max(last_round or 0, began):
                     short.setdefault(post.get("sender"), post)
@@ -1652,7 +1711,12 @@ def member_rows(name, directory, board, members, plan):
         state = "?" if live is None else (item.get("category") or "not listed")
         if item and item.get("act_state"):
             state += "/" + item["act_state"]
-        flags = [] if closed else member_warnings(agent, record, item, now_ts, plan, blocked, last_posts.get(agent))
+        flags = [] if closed else member_warnings(agent, record, item, now_ts, plan, blocked, last_posts.get(agent),
+                                                  working.get(agent))
+        due = epoch(record.get("rules_due")) if record.get("rules_due") else None
+        if (due is not None and read and not closed and board.get("coordinator") == agent
+                and record.get("desired") != "left" and rules_read.get(agent, 0) < due):
+            flags.append({"code": "rules_unread", "since": shown_time(due)})
         if record.get("desired") != "left" and agent in quiet:
             flags.append(dict(quiet[agent], code="woken_quiet"))
         if agent in missed and item and item.get("running") and item.get("act_state") == "wait":
@@ -1870,8 +1934,14 @@ ROUND_ACTIONS = {  # what a round does about each flag: wake the member, tell th
                                 "(it sets the roster too); if the roster is behind, orrery-board set {name} {agent} --status {plan}"),
     "post_missed": ("wake", "your post #{id} did not reach {missing} (no copy went there): send it to them again "
                             "(members --to {missing}), or put its gist in your next post"),
-    "unplanned_work": ("look", "find the task {agent} helps with (its posts), and record it without a new version: "
+    "unplanned_work": ("look", "if {agent} waits for its next task: orrery-board set {name} {agent} --status standby; if it "
+                               "helps with another task (its posts tell), record it without a new version: "
                                "orrery-board plan {name} task <ID> --helpers {agent},<the others>"),
+    # Raised only while it works, so waking it would only wait for its turn's end: the roster is set right away instead.
+    "status_stale": ("look", "{agent} has worked for {minutes} min while its roster says {status}: set it to working "
+                             "(orrery-board set {name} {agent} --status working), and ask it to keep its roster up to date"),
+    "rules_unread": ("wake", "you took over as coordinator {since}: run `orrery-board skill --coordinator`, read the rules "
+                             "to the end, and start your next post with 「窓口役の決まりを読みました」"),
     "mail_blocked": ("owner", "{agent}: a notice is not confirmed delivered; press Enter in its terminal if text is left in its input box"),
     "on_prompt": ("owner", "{agent} waits at a prompt in its terminal"),
     "not_running": ("owner", "{agent} is not running and not marked paused"),
@@ -1910,6 +1980,8 @@ def round_items(name, actor, members, rows, outside, previous):
                               "mark_message_read)" % (row["agent"], number, number))
             if flag["code"] == "compacted" and row["agent"] == actor:  # its own conversation: nobody to wake
                 kind, action = "look", "your own conversation was summarized: re-read `orrery-board skill --coordinator`"
+            if flag["code"] in ("status_stale", "rules_unread") and row["agent"] == actor:  # about itself: do it now
+                kind = "look"
             if kind == "wake" and row.get("turn"):
                 # A post would only wait for the turn's end, and the member may be seeing to this right now.
                 kind, arrow = "look", "it is in a turn now, so a post would only wait: leave it; the next round lists it again if it still shows"
@@ -2708,6 +2780,9 @@ def cmd_handover(args):
             excepted = list(before.get("not_owns") or [])
         if excepted:
             after["not_owns"] = excepted
+        if read_json(directory / "board.json", {}).get("coordinator") == old:
+            # The new coordinator's brief asks it to read the coordinator rules and say so: until it does, a flag.
+            after["rules_due"] = now()
         runs = hand_runs(before, after, old)
         roster["members"][new] = after
         before.update(desired="left", last_task=before.get("task", ""), task="%s に引き継ぎ" % new, handed_to=new,
@@ -3728,10 +3803,12 @@ def board_members(name, states=live_states):
               "ctx_window", "ctx_window_tokens", "provider_stall")
     now_ts, rows = time.time(), []
     blocked = mail_blocked(only=members["members"]) if live is not None and not board.get("closed") else set()
+    working = seen_working(directory, members, live) if live is not None and not board.get("closed") else {}
     for agent, record in sorted(members["members"].items(), key=lambda kv: (kv[1].get("role") != "coordinator", kv[0])):
         item = None if live is None else live.get(agent) or {}
         rows.append(dict(record, agent=agent, live=None if item is None else {key: item.get(key) for key in fields},
-                         flags=[] if board.get("closed") else member_warnings(agent, record, item, now_ts, plan, blocked),
+                         flags=[] if board.get("closed") else member_warnings(agent, record, item, now_ts, plan, blocked,
+                                                                              working_since=working.get(agent)),
                          log_minutes=log_minutes(record, now_ts), runs=run_rows(record, now_ts),
                          brief=read_brief(directory, agent)))
     return {"board": board, "goal": plan["goal"], "plan": plan, "plan_history": read_history(directory)[-50:][::-1],
