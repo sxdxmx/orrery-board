@@ -89,7 +89,7 @@ orrery-board runs grayscott                           # the runs now (time so fa
 
 - Finished runs are kept in `runs.jsonl` in the board's folder (git keeps it too).
 - An entry is added when `--running ""` clears a run, when a run moves to another process or log, and when a round notices that its process has ended. It holds when the run began and ended (the end judged from the log's last write), how long it took, its CPU time, the log's last line, its task (`--for`) and its jobs (`--job`).
-- In the viewer, "Runs" in the plan pane (on a phone, the bottom tab) shows the runs now and the finished ones.
+- In the viewer, "Runs" in the plan pane (on a phone, the bottom tab) shows the runs now and the finished ones. The finished ones are folded under "Finished", below a line; a click opens them, and the browser keeps them open or folded per board.
 
 ### Seeing where things stand, and rounds
 

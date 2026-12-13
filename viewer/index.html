@@ -484,8 +484,10 @@ details.finished > summary { padding: 6px 4px; font-size: 12.5px; }
 .tchip.path:hover { color: var(--ink); }
 .dnote { display: block; margin-top: 3px; font-size: 11.5px; color: var(--ink-dim); }
 /* ── runs ── */
-.runs-sec + .runs-sec { margin-top: 14px; }
+.runs-sec + .runs-sec { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--hair); }
 .runs-sec h4 { display: flex; align-items: baseline; gap: 8px; margin: 2px 4px 6px; font-size: 12px; font-weight: 600; color: var(--ink); }
+details.runs-sec > summary { padding: 4px; color: var(--ink); font-weight: 600; }
+details.runs-sec[open] > summary { margin-bottom: 2px; }
 .runs { margin: 0; padding: 0; list-style: none; }
 .run-row { padding: 9px 4px; border-top: 1px solid var(--hair-2); }
 .rline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
@@ -1441,7 +1443,11 @@ function renderRuns(data) {
       <div class="rsub"><span class="rtime">${esc(span(e.minutes))}</span><span>${esc(T["how_" + e.how] || e.how || "")}${e.ended_by === "log" ? " · " + esc(T.endFromLog) : ""}</span>${cpu}${ties(e)}</div>${tail(e, "")}</li>`;
   };
   const section = (title, rows, row, empty) => `<section class="runs-sec"><h4>${esc(title)} <span class="tag">${rows.length}</span></h4>${rows.length ? `<ul class="runs">${rows.map(row).join("")}</ul>` : `<p class="empty">${esc(empty)}</p>`}</section>`;
-  $("runs").innerHTML = section(T.runsNow, now, nowRow, T.noRuns) + section(T.runsDone, done, doneRow, T.noRunsDone);
+  // The finished runs fold away, like the plan's finished threads: folded unless opened by hand on this board.
+  const finished = done.length ? `<details class="runs-sec"${foldAttrs(planFolds(), "runs:done", false)}><summary>${icon("chevron")}<span>${esc(T.runsDone)}</span><span class="tag">${done.length}</span></summary><ul class="runs">${done.map(doneRow).join("")}</ul></details>`
+    : section(T.runsDone, done, doneRow, T.noRunsDone);
+  $("runs").innerHTML = section(T.runsNow, now, nowRow, T.noRuns) + finished;
+  watchFolds($("runs"));
 }
 
 // The plan now (dropped tasks stay, struck through) and every change to it, newest first.
@@ -1454,10 +1460,7 @@ function renderPlan(data) {
   const live = plan ? open(plan.tasks) : [], done = live.filter((t) => t.status === "done").length;
   $("planTag").textContent = plan && plan.version ? `v${Number(plan.version)}` + (live.length ? ` · ${done}/${live.length}` : "") : "";
   const folds = planFolds(), pending = (t) => !["done", "dropped"].includes(t.status || "todo");
-  const fold = (key, byDefault) => {
-    const shown = key in folds ? folds[key] === 1 : byDefault;
-    return ` data-fold="${esc(key)}" data-open="${shown ? 1 : 0}"${shown ? " open" : ""}`;
-  };
+  const fold = (key, byDefault) => foldAttrs(folds, key, byDefault);
   const card = (id, title, goal, tasks) => {
     const left = open(tasks), finished = left.filter((t) => t.status === "done").length;
     const rows = (list) => list.map((task) => taskRow(task, state)).join("");
@@ -1494,10 +1497,17 @@ function renderPlan(data) {
   watchFolds($("plan"));
 }
 
-// The plan's folds opened or closed by hand, per board (in this browser); the others follow the plan: a thread with
-// open tasks is open, a finished one is folded at the end, and done tasks fold under their thread's open ones.
+// The plan's and the runs' folds opened or closed by hand, per board (in this browser); the others follow the plan: a
+// thread with open tasks is open, a finished one is folded at the end, and done tasks fold under their thread's open
+// ones. The finished runs are folded.
 function planFolds() {
   try { return JSON.parse(store.get("plan-fold." + current) || "{}") || {}; } catch (error) { return {}; }
+}
+
+// A fold's attributes: drawn as it was opened or closed by hand on this board, otherwise as byDefault.
+function foldAttrs(folds, key, byDefault) {
+  const shown = key in folds ? folds[key] === 1 : byDefault;
+  return ` data-fold="${esc(key)}" data-open="${shown ? 1 : 0}"${shown ? " open" : ""}`;
 }
 
 function watchFolds(root) {
