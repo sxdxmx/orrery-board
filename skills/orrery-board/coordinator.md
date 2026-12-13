@@ -6,7 +6,8 @@ SKILL.md の決まりに加えて、窓口役はこれに従います。どの�
 
 - 掲示板を始める：`orrery-board init <名前> --dir <作業フォルダ> --goal "目標を1行で" --coordinator <自分>`
   - 計画のファイル（plan.json・plan-history.jsonl・plan-versions/・briefs/・decisions.jsonl・runs.jsonl）はプロジェクトの git で残します。プロジェクトの .gitignore から `.orrery-board/` を外してください（名簿などは Board のフォルダの .gitignore が外します）。
-- 子を `/delegate` で作ったら：`orrery-board add <名前> <子> --role <役割> --owns <担当ファイル…> --task "担当を1行で" --brief-file <渡した依頼文>`（すでに動いている agent も同じ）。
+- 子を作るときは名前を指定しません（`/delegate` にも起動の API にも `name` を渡さない）。ORRERY が顔の絵のある名前を選びます。
+- 子を `/delegate` で作ったら、すぐに：`orrery-board add <名前> <子> --role <役割> --owns <担当ファイル…> --task "担当を1行で" --brief-file <渡した依頼文>`（すでに動いている agent も同じ）。
   - 子の task には次の 2 行を必ず入れます。依頼の要点も掲示板に投稿します。
     - 「掲示板 <名前> のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。」（skill の仕組みのない DeepSeek や Strata の子も、コマンドなら読めます）
     - 「掲示板に送るときは、返事も含めて毎回 `orrery-board members <名前> --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON（topic・to・bcc・subject・body_md）をそのまま send_message の引数に使ってください。」

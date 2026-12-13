@@ -2455,13 +2455,25 @@ def brief_text(name, agent, reason=None):
     record = members["members"].get(agent)
     if record is None:
         sys.exit("%s is not a member of board %s" % (agent, name))
-    if record.get("role") == "coordinator":
+    # The board's own record says who coordinates; a role can read "窓口役 + coordinator" or anything else.
+    coordinator = board.get("coordinator") == agent or record.get("role") == "coordinator"
+    if coordinator:
         history = "前の投稿は fetch_topic（topic %s）か `orrery-board posts %s` で読めます。" % (board["topic"], name)
     else:
         history = ("受信箱にない前の投稿も `orrery-board posts %s` で読めます（1 件の全文は `--id <番号>`）。"
                    "分からないことは窓口役 %s に聞いてください。" % (name, board.get("coordinator") or "-"))
     lines = [
         "掲示板 %s のメンバー %s の仕事を引き継いでください。%s" % (name, agent, "（%s）" % reason if reason else ""),
+    ]
+    if coordinator:  # first, so it is not lost among the facts; the plain skill holds no coordinator rules
+        lines += [
+            "- あなたはこの掲示板の窓口役になります。最初に `orrery-board skill --coordinator` を実行して、メンバーの決まりと"
+            "窓口役の決まりを最後まで読み、以後それに従ってください。読み終えたら、掲示板への最初の投稿の 1 行目に"
+            "「窓口役の決まりを読みました」と書いてください。",
+            "- 子を作るときは名前を指定しないでください（ORRERY が顔の絵のある名前を選びます）。作ったらすぐ "
+            "`orrery-board add` で名簿に入れてください。",
+        ]
+    lines += [
         "- 目標：%s" % (plan["goal"] or "-"),
         "- 作業フォルダ：%s" % board["dir"],
         "- 役割：%s" % (record.get("role") or "-"),
@@ -2469,7 +2481,10 @@ def brief_text(name, agent, reason=None):
         "- 前の担当の最後の記録：%s（状態 %s、%s）" % (record.get("task") or "-", record.get("status") or "-",
                                           record.get("updated_at") or "-"),
         "- 掲示板は ORRERY Mail の topic %s です。%s" % (board["topic"], history),
-        "- 掲示板 %s のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。" % name,
+    ]
+    if not coordinator:
+        lines.append("- 掲示板 %s のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。" % name)
+    lines += [
         "- 掲示板に送るときは、返事も含めて毎回 `orrery-board members %s --from <自分> --to <相手> --subject \"…\" "
         "--body-file <本文>` を実行し、出力の JSON（topic・to・bcc・subject・body_md、設定によっては wake も）をそのまま send_message の引数に使って"
         "ください。" % name,
@@ -3387,7 +3402,11 @@ def print_diff(directory, args):
 
 def cmd_posts(args):
     try:
-        mail = board_mail(args.name)
+        mail = board_mail(args.name, with_outside=False)
+        numbers = {str(n).lstrip("#") for n in args.id or []}
+        if numbers - {str(post["id"]) for post in mail["posts"]}:
+            # A number the board cannot find may be mail between members outside it: only then gather that mail.
+            mail = board_mail(args.name)
     except (urllib.error.URLError, OSError, ValueError) as error:
         sys.exit("dashboard unreachable at %s: %s" % (dashboard_url(), error))
     found = mail["posts"]
@@ -3732,19 +3751,54 @@ def member_at(record, stamp):
 
 
 EDGE_LIMIT = 200  # the most messages the dashboard's /api/edge-messages returns for one pair, newest first
+TOPIC_PAGE = 200  # posts asked for at a time from the dashboard's /api/mail/topic, newest first
+
+
+def topic_posts(board):
+    """Every post of the board's topic from the dashboard's /api/mail/topic (ORRERY API 80 and later), {id: post},
+    each with every recipient and how it got the post; None when the dashboard has no such endpoint (an older
+    ORRERY), and the posts are then gathered pair by pair as before."""
+    posts, before = {}, None
+    while True:
+        query = {"topic": board["topic"], "limit": TOPIC_PAGE}
+        if before is not None:
+            query["before_id"] = before
+        try:
+            reply = dashboard("/api/mail/topic?" + urllib.parse.urlencode(query))
+        except urllib.error.HTTPError as error:
+            if error.code in (404, 405, 501):
+                return None
+            raise
+        if not isinstance(reply, dict) or reply.get("ok") is not True or not isinstance(reply.get("messages"), list):
+            return None
+        for message in reply["messages"]:
+            sender = message.get("sender")
+            posts[message["id"]] = dict({key: message.get(key) for key in ("id", "ts", "ts_unix", "sender", "subject", "importance")},
+                                        body=message.get("body_md"),
+                                        recipients={row["name"]: {"kind": row.get("kind"), "read": bool(row.get("read_ts"))}
+                                                    for row in message.get("recipients") or []
+                                                    if isinstance(row, dict) and row.get("name") and row["name"] != sender})
+        next_before = reply.get("next_before_id")
+        if not reply.get("has_more") or next_before is None or next_before == before:
+            return posts
+        before = next_before
 
 
 def board_posts(name, extra=()):
-    return board_mail(name, extra)["posts"]
+    return board_mail(name, extra, with_outside=False)["posts"]
 
 
-def board_mail(name, extra=(), skip_left=False, loaded=None):
+def board_mail(name, extra=(), skip_left=False, loaded=None, with_outside=True):
     """The board's posts, newest first, each with every recipient and how it got the post (to, cc or bcc), and
     ``outside``: the other mail between members, whatever its topic, newest first, each marked outside.
 
-    The dashboard lists the messages between two agents, so the posts are gathered pair by pair: each pair of
-    members, and each member with each outside agent in ``extra``. ``missing`` names the members a member's
-    post did not reach at all, which is how a forgotten bcc shows.
+    With ORRERY API 80 or later the posts come from the board's topic in one go (topic_posts), with every
+    recipient. The mail outside the board is still gathered pair by pair, since it has no topic in common; with
+    ``with_outside`` False it is skipped and ``outside`` is empty.
+
+    On an older dashboard, which lists only the messages between two agents, the posts are gathered pair by pair
+    too: each pair of members, and each member with each outside agent in ``extra``. ``missing`` names the members a
+    member's post did not reach at all, which is how a forgotten bcc shows.
 
     The dashboard returns only a pair's newest EDGE_LIMIT messages, every topic together, so a busy pair can push an
     older post's delivery out of its reply while another pair still shows the post. The posts seen so far are kept
@@ -3755,15 +3809,18 @@ def board_mail(name, extra=(), skip_left=False, loaded=None):
     asks for those pairs only now and then (FULL_GATHER_SECONDS).
     """
     directory, board, members, _ = loaded or load(name)
+    topic = topic_posts(board)  # None on an older dashboard: the posts are then gathered with the pairs below
     roster = sorted(agent for agent, record in members["members"].items()
                     if not (skip_left and record.get("desired") == "left"))
     guests = [agent for agent in extra if agent not in members["members"]]
     pairs = [(a, b) for index, a in enumerate(roster) for b in roster[index + 1:]] + [(a, g) for a in roster for g in guests]
+    if topic is not None and not with_outside:
+        pairs = []
     posts, outside, horizon = {}, {}, {}
     for a, b in pairs:
         reply = dashboard("/api/edge-messages?" + urllib.parse.urlencode({"a": a, "b": b, "limit": EDGE_LIMIT}))
         messages = reply.get("messages", [])
-        if len(messages) >= EDGE_LIMIT:
+        if topic is None and len(messages) >= EDGE_LIMIT:
             # The reply may have stopped here: what a and b exchanged at or before its oldest message may be missing.
             stamps = [message.get("ts_unix") for message in messages]
             horizon[frozenset((a, b))] = min(stamps) if None not in stamps else float("inf")
@@ -3776,13 +3833,15 @@ def board_mail(name, extra=(), skip_left=False, loaded=None):
                     if message.get("recipient") and message.get("recipient") != message.get("sender"):
                         mail["recipients"][message["recipient"]] = {"kind": message.get("kind"), "read": bool(message.get("read_ts"))}
                 continue
+            if topic is not None:  # the topic already gave every post with every recipient
+                continue
             post = posts.setdefault(message["id"], dict({key: message.get(key) for key in
                                                           ("id", "ts", "ts_unix", "sender", "subject", "body", "importance")},
                                                          recipients={}))
             recipient = message.get("recipient")
             if recipient and recipient != message.get("sender"):
                 post["recipients"][recipient] = {"kind": message.get("kind"), "read": bool(message.get("read_ts"))}
-    posts = kept_posts(directory, posts)
+    posts = kept_posts(directory, topic if topic is not None else posts)
     for post in posts.values():
         sender, stamp = post["sender"], post.get("ts_unix") or 0
         expected = ([agent for agent, record in members["members"].items() if agent != sender and member_at(record, stamp)]

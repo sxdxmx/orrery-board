@@ -67,6 +67,9 @@ class FakeDashboard:
         self.agent_lists = 0  # how often /api/agents was asked
         self.edge_calls = 0  # how often /api/edge-messages was asked
         self.edge_down = False  # /api/edge-messages fails while its agents still answer
+        self.topic_api = False  # /api/mail/topic (ORRERY API 80 and later); an older dashboard answers 404
+        self.topic_page = 200  # the most posts one /api/mail/topic reply holds
+        self.topic_calls = 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -96,6 +99,13 @@ class FakeDashboard:
                     self.reply(200, fake.health)
                 elif url.path.startswith("/assets/"):
                     self.reply(200, b"<svg>mark</svg>", "image/svg+xml")
+                elif url.path == "/api/mail/topic" and not fake.topic_api:
+                    self.reply(404, {"ok": False, "error": "not found"})
+                elif url.path == "/api/mail/topic":
+                    fake.topic_calls += 1
+                    query = urllib.parse.parse_qs(url.query)
+                    before = int(query["before_id"][0]) if "before_id" in query else None
+                    self.reply(200, fake.topic(query["topic"][0], int(query["limit"][0]), before))
                 elif url.path == "/api/edge-messages" and fake.edge_down:
                     self.reply(503, {"ok": False, "error": "busy"})
                 elif url.path == "/api/edge-messages":
@@ -130,6 +140,25 @@ class FakeDashboard:
 
     def posted(self, path):
         return [agent for called, agent in self.calls if called == path]
+
+    def topic(self, topic, limit, before=None):
+        """The posts of a topic as /api/mail/topic lists them: newest first, each with every recipient, paged by id."""
+        posts = {}
+        for row in self.messages:
+            if row.get("topic") != topic:
+                continue
+            post = posts.setdefault(row["id"], {
+                "id": row["id"], "ts": row["ts"], "ts_unix": row["ts_unix"], "sender": row["sender"], "subject": row["subject"],
+                "body_md": row["body"], "importance": row.get("importance", "normal"), "ack_required": False,
+                "thread_id": None, "reply_to": None, "recipients": []})
+            post["recipients"].append({"name": row["recipient"], "kind": row["kind"], "read_ts": row.get("read_ts"), "ack_ts": None})
+        ordered = sorted(posts.values(), key=lambda post: post["id"], reverse=True)
+        if before is not None:
+            ordered = [post for post in ordered if post["id"] < before]
+        page = ordered[:min(limit, self.topic_page)]
+        more = len(ordered) > len(page)
+        return {"ok": True, "topic": topic, "order": "newest_first", "count": len(page), "has_more": more,
+                "messages": page, "next_before_id": page[-1]["id"] if more else None}
 
     def edge(self, a, b, limit=200):
         """The messages between two agents, newest first and at most ``limit`` of them, every topic together,
@@ -227,6 +256,17 @@ def test_brief_hands_a_member_over(env, tmp_path):
     for part in ("ship it", str(work), "decks/ch01/source.html", "第1章を直す", "board-demo", "CoolChief"):
         assert part in text
     assert "fetch_topic" in board(env, "brief", "demo", "CoolChief").stdout
+    # A member reads the member rules; the coordinator's brief starts with the coordinator rules (the plain skill has
+    # none of them) and asks it to let ORRERY name children, whatever its role is called.
+    assert "`orrery-board skill` で読んで従って" in text and "--coordinator" not in text
+    roster_file = work / ".orrery-board" / "demo" / "members.json"
+    roster = json.loads(roster_file.read_text())
+    roster["members"]["CoolChief"]["role"] = "窓口役 + coordinator"  # a role named in words of the team's own
+    roster_file.write_text(json.dumps(roster))
+    lead = board(env, "brief", "demo", "CoolChief").stdout.splitlines()
+    assert "`orrery-board skill --coordinator`" in lead[1] and "窓口役の決まりを読みました" in lead[1]
+    assert "名前を指定しないで" in lead[2] and "orrery-board add" in lead[2]
+    assert not any("`orrery-board skill` で読んで従って" in line for line in lead)
 
 
 def usage_board(env, tmp_path, worker_record):
@@ -575,6 +615,29 @@ def test_posts_reads_earlier_posts_that_are_not_in_the_inbox(env, tmp_path):
     assert [post["id"] for post in json.loads(board(env, "posts", "demo", "--json", "--oldest-first").stdout)] == [1271, 1272]
     absent = board(env, "posts", "demo", "--id", "9999", check=False)
     assert absent.returncode == 1 and "#9999" in absent.stderr
+
+
+def test_posts_come_from_the_topic_with_every_recipient(env, tmp_path):
+    # ORRERY API 80 and later: the posts come from /api/mail/topic, page by page, each with every recipient. The mail
+    # between members outside the board has no topic in common: it is gathered pair by pair, and only when needed.
+    _, fake = team(env, tmp_path)
+    fake.topic_api, fake.topic_page = True, 2
+    # Posted after the members joined (a minute or so from now), so each member was due every post.
+    fake.messages = (post_rows(1271, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] @AceAlpha design", "design", -1)
+                     + post_rows(1272, "AceAlpha", {"CoolChief": "to"}, "[demo] @CoolChief [done] draft", "done", -2)
+                     + post_rows(1273, "BoldBeta", {"CoolChief": "to", "AceAlpha": "cc"}, "[demo] @CoolChief why", "why?", -3)
+                     + post_rows(1274, "CoolChief", {"AceAlpha": "to"}, "elsewhere", "not the board", -4, topic=None))
+    posts = json.loads(board(env, "posts", "demo", "--json").stdout)
+    assert [post["id"] for post in posts] == [1273, 1272, 1271]
+    assert posts[2]["recipients"]["BoldBeta"] == {"kind": "bcc", "read": False}
+    assert posts[1]["missing"] == ["BoldBeta"] and posts[1]["unconfirmed"] == []  # the forgotten bcc shows at once
+    assert fake.topic_calls == 2 and fake.edge_calls == 0  # two pages, and no pair asked
+    # A number the board does not hold may be mail between members outside it: only then are the pairs asked.
+    assert "not the board" in board(env, "posts", "demo", "--id", "1274").stdout
+    assert fake.edge_calls > 0
+    # An older dashboard (no /api/mail/topic) still gets the posts pair by pair.
+    fake.topic_api = False
+    assert [post["id"] for post in json.loads(board(env, "posts", "demo", "--json").stdout)] == [1273, 1272, 1271]
 
 
 def test_brief_quotes_the_posts_the_record_names_and_the_plan(env, tmp_path):
