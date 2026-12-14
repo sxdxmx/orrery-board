@@ -97,9 +97,11 @@ orrery-board runs grayscott                           # the runs now (time so fa
 
 ```sh
 orrery-board status grayscott                         # plan progress, the roster, warnings (!)
+orrery-board status grayscott --quota                 # also what is left of the usage limits the members draw on (each reading makes the dashboard ask every provider, so only when asked)
 orrery-board rounds grayscott --from MerryCopernicus    # the coordinator's round: only the flags that need seeing to, with what to do and the command (one line when there is nothing)
 orrery-board rounds grayscott --every 1h --from MerryCopernicus   # how often rounds come (30 min by default; --start starts them again)
 orrery-board rounds grayscott --stop --from MerryCopernicus       # stop them: only once every task is done and a round lists nothing (--force anyway)
+orrery-board rounds grayscott --quota on --from owner  # each round also reads the usage limits and lists one with 15 % or less left (off by default; --quota off stops it)
 orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   # stop it at the end of its turn and bring it back in the same conversation
 ```
 

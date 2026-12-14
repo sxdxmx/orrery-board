@@ -795,8 +795,8 @@ const T = {
   f_run_maybe_ended: "its run log reads like an end and has been still for {minutes} min: the run may be over", logEnds: "log ends:",
   f_run_exited: "its run log says the run ended with exit {exit}, {minutes} min ago: it may not have reported yet",
   roundsEvery: "Rounds every {n} min", roundsStopped: "Rounds stopped", roundsLast: "last {t}", roundsOverdue: "overdue",
-  roundsSettled: "plan finished, nothing left for them",
-  roundsNever: "none since set", roundsTitle: "The coordinator's rounds (orrery-board rounds). Overdue: no round for two intervals (or none at all since they were set), so its schedule may be gone",
+  roundsSettled: "plan finished, nothing left for them", roundsQuota: "reading usage limits",
+  roundsNever: "none since set", roundsTitle: "The coordinator's rounds (orrery-board rounds). Overdue: no round for two intervals (or none at all since they were set), so its schedule may be gone. Reading usage limits: set with rounds --quota on, each round reads what is left of the members' limits (--quota off stops it)",
   closed: "closed", closedFact: "Closed {t} by {who}",
   closedTitle: "The team no longer uses this board; members mail each other directly. It stays as a record (orrery-board reopen opens it again)",
   forYou: "for you", forYouTitle: "Posts for the owner you have not opened here (click to see them)", toTop: "Back to the top",
@@ -1340,6 +1340,7 @@ function roundsFact(r, settled) {
   const overdue = r.overdue && !settled;  // with the plan finished and nothing left for them, a schedule that ended is no loss
   if (settled && !r.stopped) parts.push(T.roundsSettled);
   else if (overdue) parts.push(r.never ? T.roundsNever : T.roundsOverdue);
+  if (r.quota && !r.stopped) parts.push(T.roundsQuota);
   return `<span class="fact${overdue ? " warn" : ""}" title="${esc(T.roundsTitle)}">${icon("refresh")}<span>${parts.join(" · ")}</span></span>`;
 }
 

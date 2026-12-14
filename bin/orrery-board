@@ -1914,7 +1914,7 @@ def rounds_state(directory, now_ts=None, settled=False):
                and (now_ts or time.time()) - since > 2 * every * 60)
     return {"every": every, "stopped": bool(rounds.get("stopped")), "last": rounds.get("last"),
             "last_by": rounds.get("last_by"), "set_by": rounds.get("set_by"), "set_at": rounds.get("set_at"), "overdue": overdue,
-            "never": overdue and last is None, "settled": bool(settled)}
+            "never": overdue and last is None, "settled": bool(settled), "quota": bool(rounds.get("quota"))}
 
 
 def rounds_line(rounds):
@@ -1922,16 +1922,108 @@ def rounds_line(rounds):
         return "rounds: stopped (by %s)" % (rounds.get("set_by") or "-")
     if rounds.get("settled"):
         return "rounds: the plan is finished and nothing is left for them; stop them (rounds --stop) and delete the schedule"
+    quota = ", reading the usage limits each round (rounds --quota off stops it)" if rounds.get("quota") else ""
     if not rounds.get("last"):
         if rounds["overdue"]:
             return ("! rounds never ran: set to every %d min at %s by %s, and no round since; the coordinator's rounds "
                     "schedule may never have been made" % (rounds["every"], shown_time(rounds["set_at"]), rounds.get("set_by") or "-"))
-        return "rounds: every %d min, none yet (set by %s)" % (rounds["every"], rounds.get("set_by") or "-")
+        return "rounds: every %d min, none yet (set by %s)%s" % (rounds["every"], rounds.get("set_by") or "-", quota)
     last = shown_time(rounds["last"])
     if rounds["overdue"]:
         return ("! rounds overdue: the last was at %s (every %d min); the coordinator's rounds schedule may be gone "
                 "(a session schedule ends when the session restarts)" % (last, rounds["every"]))
-    return "rounds: every %d min, last %s by %s" % (rounds["every"], last, rounds.get("last_by") or "-")
+    return "rounds: every %d min, last %s by %s%s" % (rounds["every"], last, rounds.get("last_by") or "-", quota)
+
+
+# ── usage limits, read only when asked (status --quota, or rounds after rounds --quota on): each reading makes the
+# dashboard ask every provider's account (its /api/quotas), so nothing reads them by default ──
+QUOTA_LABEL = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "opencode-go": "OpenCode Go", "dsh": "DeepSeek"}
+QUOTA_LOW_PERCENT = 15  # a limit with this much or less left is a round item, when the rounds read the limits
+THIRD_PARTY = re.compile(r"claude|gpt|sonnet|opus|haiku", re.I)  # Antigravity keeps one limit for these families, one for Gemini
+
+
+def quota_of(item):
+    """The provider whose usage limits a member draws on, from its dashboard row (as the viewer tells it), or None:
+    local models, and providers the dashboard does not read, have none."""
+    item = item or {}
+    program, harness = item.get("program") or "", item.get("harness_kind") or ""
+    if item.get("provider") == "opencode-go":
+        return "opencode-go"
+    if program == "claude-code" or harness == "claude":
+        return "claude"
+    if program.startswith("codex") or harness == "codex":
+        return "codex"
+    if program == "antigravity" or harness == "antigravity":
+        return "antigravity"
+    if harness == "dsh" and item.get("provider") == "deepseek":
+        return "dsh"
+    return None
+
+
+def left_of(bucket):
+    """What is left of a usage limit, in percent."""
+    left = bucket["remaining_percent"] if isinstance(bucket.get("remaining_percent"), (int, float)) else 100 - bucket["used_percent"]
+    return max(0, min(100, int(round(left))))
+
+
+def read_quotas():
+    """The dashboard's usage limits (/api/quotas), or None when it does not answer."""
+    try:
+        return dashboard("/api/quotas")
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def board_quotas(members, live, data):
+    """The usage limits of the providers the board's current members draw on: each provider with who draws on it and
+    its limits, the least left first; the providers too. Antigravity's limit for a model family shows only when a
+    member runs one of that family."""
+    users, models = {}, {}
+    for agent in sorted(current_members(members)):
+        item = (live or {}).get(agent)
+        provider = quota_of(item)
+        if provider:
+            users.setdefault(provider, []).append(agent)
+            models.setdefault(provider, []).append(" ".join(str(item[key]) for key in ("model", "model_id", "model_raw") if item.get(key)))
+    found = []
+    for row in (data or {}).get("providers") or []:
+        provider = row.get("provider") if isinstance(row, dict) else None
+        if provider not in users:
+            continue
+        third, other = any(THIRD_PARTY.search(m) for m in models[provider]), any(not THIRD_PARTY.search(m) for m in models[provider])
+        buckets = [bucket for bucket in row.get("buckets") or [] if isinstance(bucket, dict)
+                   and (isinstance(bucket.get("used_percent"), (int, float)) or isinstance(bucket.get("remaining_percent"), (int, float)))
+                   and (provider != "antigravity" or (third if str(bucket.get("id") or "").startswith("3p") else other))]
+        found.append({"provider": provider, "label": QUOTA_LABEL.get(provider, provider), "users": users[provider],
+                      "buckets": sorted(buckets, key=left_of)})
+    return sorted(found, key=lambda quota: left_of(quota["buckets"][0]) if quota["buckets"] else 101)
+
+
+def bucket_words(bucket):
+    return "%s %d%% left%s" % (bucket.get("label") or bucket.get("id") or "?", left_of(bucket),
+                               " (resets %s)" % shown_time(bucket["resets_at"])[5:16] if bucket.get("resets_at") else "")
+
+
+def quota_lines(quotas):
+    """The usage limits in lines: each provider, who draws on it, and what is left of each limit and when it resets."""
+    return ["%s (%s): %s" % (quota["label"], ", ".join(quota["users"]), "; ".join(bucket_words(bucket) for bucket in quota["buckets"])
+                             or "no reading") for quota in quotas]
+
+
+def quota_items(quotas, previous):
+    """Round items for the providers with a limit nearly used up (QUOTA_LOW_PERCENT or less left)."""
+    items = []
+    for quota in quotas:
+        low = [bucket for bucket in quota["buckets"] if left_of(bucket) <= QUOTA_LOW_PERCENT]
+        if not low:
+            continue
+        key = "quota:%s:%s" % (quota["provider"], ",".join(str(bucket.get("id")) for bucket in low))
+        items.append({"agent": "", "code": "quota_low", "kind": "look", "key": key, "again": key in previous, "command": "",
+                      "flag": "%s: %s; on it: %s" % (quota["label"], "; ".join(bucket_words(bucket) for bucket in low),
+                                                    ", ".join(quota["users"])),
+                      "action": "let the members on it finish their step and post; tell the owner if the work must stop or "
+                                "move to another provider (members --to owner)"})
+    return items
 
 
 def cmd_status(args):
@@ -1944,11 +2036,18 @@ def cmd_status(args):
     working = [row["agent"] for row in rows
                if live and (live.get(row["agent"]) or {}).get("running") and (live.get(row["agent"]) or {}).get("act_state") == "work"]
     decisions = merged_decisions(read_decisions(directory))
+    quotas = None
+    if args.quota:  # only when asked: each reading makes the dashboard ask every provider's account
+        data = read_quotas() if live is not None else None
+        quotas = board_quotas(members, live, data) if data is not None else None
     if args.json:
-        print(json.dumps({"board": board, "goal": plan["goal"], "plan": plan, "members": rows, "overlaps": found, "rounds": rounds,
-                          "posts_read": read, "decisions": {"count": len(decisions), "newest": decisions[-1] if decisions else None},
-                          "outside": [{key: item.get(key) for key in ("id", "ts", "sender", "recipients", "subject", "topic")}
-                                      for item in outside]}, ensure_ascii=False, indent=2))
+        state = {"board": board, "goal": plan["goal"], "plan": plan, "members": rows, "overlaps": found, "rounds": rounds,
+                 "posts_read": read, "decisions": {"count": len(decisions), "newest": decisions[-1] if decisions else None},
+                 "outside": [{key: item.get(key) for key in ("id", "ts", "sender", "recipients", "subject", "topic")}
+                             for item in outside]}
+        if args.quota:
+            state["quota"] = quotas  # None: the dashboard did not answer
+        print(json.dumps(state, ensure_ascii=False, indent=2))
         return
     print("board %s  topic %s  files %s" % (board["name"], board["topic"], directory))
     print("goal: %s" % (plan["goal"] or "-"))
@@ -1969,6 +2068,15 @@ def cmd_status(args):
             decision_words(newest, 60), args.name))
     if rounds:
         print(rounds_line(rounds))
+    if args.quota:
+        if quotas is None:
+            print("usage left: the dashboard did not answer (its /api/quotas)")
+        elif not quotas:
+            print("usage left: none of the current members draws on a provider whose limits the dashboard reads")
+        else:
+            print("usage left (read now, as --quota asked):")
+            for line in quota_lines(quotas):
+                print("  " + line)
     if settled and live is not None and not any(flag["code"] not in NOTE_FLAGS for row in rows for flag in row["flags"]):
         print("finished: every task is done, nothing is left for the rounds%s" % (
             " and nobody is working: the owner can look it over" if not working else "; %s still working" % ", ".join(working)))
@@ -2132,6 +2240,17 @@ def cmd_rounds(args):
         print("#%s needs nothing more from %s: its 'woken, no post' flag for that post is off (a later post can raise it again)"
               % (number, agent))
         return
+    if args.quota:  # whether each round reads the usage limits: off unless asked, since each reading asks every provider
+        with locked(directory):
+            rounds = read_rounds(directory)
+            rounds.update(quota=args.quota == "on", quota_set_by=actor, quota_set_at=stamp)
+            write_json(directory / "rounds.json", rounds)
+        print("rounds on %s %s" % (args.name, "read the usage limits each round from now on: what is left for the providers "
+                                              "the members draw on, and an item when a limit has %d%% or less left (each "
+                                              "reading makes the dashboard ask every provider; --quota off stops it)"
+                                              % QUOTA_LOW_PERCENT if args.quota == "on" else "no longer read the usage limits"))
+        if args.every is None and not args.stop and not args.start:
+            return
     if args.every is not None or args.stop or args.start:
         if args.stop and args.start:
             sys.exit("--stop and --start do not go together")
@@ -2180,6 +2299,11 @@ def cmd_rounds(args):
     logged = note_runs(directory)  # runs whose process has gone go into the run history; the roster still flags them
     rows, outside, live, read = member_rows(args.name, directory, board, members, normal_plan(plan))
     items = round_items(args.name, actor, members, rows, outside, set(rounds.get("seen") or []))
+    quotas = None
+    if rounds.get("quota"):  # set with rounds --quota on
+        data = read_quotas() if live is not None else None
+        quotas = board_quotas(members, live, data) if data is not None else None
+        items += quota_items(quotas or [], set(rounds.get("seen") or []))
     with locked(directory):
         rounds = read_rounds(directory)
         rounds.update(last=stamp, last_by=actor, seen=[item["key"] for item in items])
@@ -2196,8 +2320,11 @@ def cmd_rounds(args):
         rounds.setdefault("every", ROUNDS_MINUTES)
         write_json(directory / "rounds.json", rounds)
     if args.json:
-        print(json.dumps({"board": args.name, "at": stamp, "every": rounds["every"], "live": live is not None,
-                          "posts_read": read, "items": items, "run_history": logged}, ensure_ascii=False, indent=2))
+        state = {"board": args.name, "at": stamp, "every": rounds["every"], "live": live is not None,
+                 "posts_read": read, "items": items, "run_history": logged}
+        if rounds.get("quota"):
+            state["quota"] = quotas  # None: the dashboard did not answer
+        print(json.dumps(state, ensure_ascii=False, indent=2))
         return
     for entry in logged:
         print("run history: %s" % history_line(entry))
@@ -2209,13 +2336,19 @@ def cmd_rounds(args):
               "(a later round that reads them finds what this one missed)" % head)
     if not items:
         print("%s: nothing to look at%s" % (head, "" if read else " in what could be read"))
-        return
-    print("%s: %d to look at" % (head, len(items)))
+    else:
+        print("%s: %d to look at" % (head, len(items)))
     for item in items:
         print("- %s%s%s" % (item["agent"] + ": " if item["agent"] else "", item["flag"], "  [also last round]" if item["again"] else ""))
         print("  -> %s" % (item.get("arrow") or {"wake": "wake it", "owner": "tell the owner"}.get(item["kind"], item["action"])))
         if item["command"]:
             print("     %s" % item["command"])
+    if rounds.get("quota"):  # set with rounds --quota on: what is left, for the coordinator to read each round
+        if quotas is None:
+            print("usage left: the dashboard did not answer (its /api/quotas)")
+        else:
+            print("usage left: %s" % ("; ".join(quota_lines(quotas)) if quotas else
+                                      "none of the current members draws on a provider whose limits the dashboard reads"))
 
 
 def closed_note(board):
@@ -2231,8 +2364,8 @@ def refuse_when_closed(args):
     command = args.command
     if command == "plan" and getattr(args, "plan_command", None) not in PLAN_CHANGES:
         return
-    if (command == "outside" and not args.ack) or (command == "rounds" and args.every is None and not args.start) \
-            or (command == "decide" and args.list):
+    if (command == "outside" and not args.ack) or (command == "rounds" and args.every is None and not args.start
+                                                   and not args.quota) or (command == "decide" and args.list):
         return
     if command not in CLOSED_REFUSES + ("plan", "outside", "rounds"):
         return
@@ -4527,6 +4660,8 @@ def main(argv=None):
     p = sub.add_parser("status", help="the roster with live state from the dashboard")
     p.add_argument("name")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--quota", action="store_true", help="also what is left of the usage limits the members draw on (each "
+                                                       "reading makes the dashboard ask every provider, so only when asked)")
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("pause", help="exit the members that marked themselves paused (coordinator last)")
@@ -4696,6 +4831,9 @@ def main(argv=None):
     p.add_argument("--ack", nargs=2, metavar=("MEMBER", "POST"), help="the post that woke MEMBER needs nothing more from it "
                                                                         "(it asked nothing, or was answered another way): take off "
                                                                         "its 'woken, no post' flag")
+    p.add_argument("--quota", choices=("on", "off"), help="on: each round also reads what is left of the members' usage "
+                                                         "limits and lists a limit with %d%%%% or less left; off (the default): "
+                                                         "it reads none (each reading asks every provider)" % QUOTA_LOW_PERCENT)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_rounds)
 

@@ -70,6 +70,8 @@ class FakeDashboard:
         self.topic_api = False  # /api/mail/topic (ORRERY API 80 and later); an older dashboard answers 404
         self.topic_page = 200  # the most posts one /api/mail/topic reply holds
         self.topic_calls = 0
+        self.quotas = {"providers": []}  # /api/quotas: what is left of each provider's usage limits
+        self.quota_calls = 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -99,6 +101,9 @@ class FakeDashboard:
                     self.reply(200, fake.health)
                 elif url.path.startswith("/assets/"):
                     self.reply(200, b"<svg>mark</svg>", "image/svg+xml")
+                elif url.path == "/api/quotas":
+                    fake.quota_calls += 1
+                    self.reply(200, fake.quotas)
                 elif url.path == "/api/mail/topic" and not fake.topic_api:
                     self.reply(404, {"ok": False, "error": "not found"})
                 elif url.path == "/api/mail/topic":
@@ -2203,3 +2208,46 @@ def test_decisions_reach_a_new_member_through_the_brief_status_and_a_list(env, t
     board(env, "close", "demo", "--why", "done", *chief)
     assert "decisions on demo: 8" in board(env, "decide", "demo", "--list").stdout  # a record still reads
     assert board(env, "decide", "demo", "--quote", "late", *chief, check=False).returncode != 0
+
+
+def test_usage_limits_are_read_only_when_asked(env, tmp_path):
+    """Each reading of the usage limits makes the dashboard ask every provider, so nothing reads them unless asked:
+    status --quota once, or every round after rounds --quota on (until --quota off)."""
+    later = time.time() + 3600
+    _work, fake = team(env, tmp_path, live("CoolChief", program="claude-code"),
+                       live("AceAlpha", harness_kind="dsh", provider="opencode-go"), live("BoldBeta", harness_kind="dsh", provider="strata"))
+    fake.quotas = {"providers": [
+        {"provider": "claude", "buckets": [{"id": "five_hour", "label": "5h", "used_percent": 20.0, "remaining_percent": 80.0,
+                                            "resets_at": later}]},
+        {"provider": "opencode-go", "buckets": [{"id": "rolling", "label": "5h", "used_percent": 0.0, "remaining_percent": 100.0},
+                                                {"id": "weekly", "label": "Weekly", "used_percent": 90.0, "remaining_percent": 10.0,
+                                                 "resets_at": later}]},
+        {"provider": "codex", "buckets": [{"id": "codex-10080m", "label": "7d", "used_percent": 99.0}]}]}
+    chief = ("--from", "CoolChief")
+    assert "usage left" not in board(env, "status", "demo").stdout
+    assert "usage left" not in board(env, "rounds", "demo", *chief).stdout
+    assert fake.quota_calls == 0  # by default nothing reads them
+
+    text = board(env, "status", "demo", "--quota").stdout
+    assert fake.quota_calls == 1 and "usage left (read now, as --quota asked):" in text
+    assert text.index("OpenCode Go (AceAlpha): Weekly 10% left (resets ") < text.index("Claude (CoolChief): 5h 80% left")
+    assert "Codex" not in text  # nobody on the board draws on it; BoldBeta runs a local model
+    quota = json.loads(board(env, "status", "demo", "--quota", "--json").stdout)["quota"]
+    assert [row["provider"] for row in quota] == ["opencode-go", "claude"] and quota[0]["users"] == ["AceAlpha"]
+    assert "quota" not in json.loads(board(env, "status", "demo", "--json").stdout)
+
+    assert "read the usage limits each round" in board(env, "rounds", "demo", "--quota", "on", *chief).stdout
+    assert "reading the usage limits each round" in board(env, "status", "demo").stdout
+    calls = fake.quota_calls
+    rounds = board(env, "rounds", "demo", *chief).stdout
+    assert fake.quota_calls == calls + 1
+    assert "- OpenCode Go: Weekly 10% left" in rounds and "on it: AceAlpha" in rounds and "finish their step" in rounds
+    assert "usage left: OpenCode Go (AceAlpha): 5h 100% left; Weekly 10% left" not in rounds  # least left first
+    assert "usage left: OpenCode Go (AceAlpha): Weekly 10% left" in rounds
+    assert "[also last round]" in board(env, "rounds", "demo", *chief).stdout
+    assert "no longer read" in board(env, "rounds", "demo", "--quota", "off", *chief).stdout
+    calls = fake.quota_calls
+    assert "usage left" not in board(env, "rounds", "demo", *chief).stdout and fake.quota_calls == calls
+
+    board(env, "close", "demo", "--why", "done", *chief)
+    assert board(env, "rounds", "demo", "--quota", "on", *chief, check=False).returncode != 0

@@ -97,9 +97,11 @@ orrery-board runs grayscott                           # 今の計算（経過時
 
 ```sh
 orrery-board status grayscott                         # 計画の進み具合，名簿，注意の印（!）
+orrery-board status grayscott --quota                 # メンバーが使うサービスの使用量の残りも（読むたびにダッシュボードが各サービスへ問い合わせるので，頼んだときだけ）
 orrery-board rounds grayscott --from MerryCopernicus    # 窓口役の周回：手当ての要る印だけを，することとコマンドつきで（何もなければ 1 行）
 orrery-board rounds grayscott --every 1h --from MerryCopernicus   # 周回の間隔（標準 30 分．--start で再開）
 orrery-board rounds grayscott --stop --from MerryCopernicus       # 周回を止める（計画が全部済み，周回の項目がないときだけ．--force で強行）
+orrery-board rounds grayscott --quota on --from owner  # 周回のたびに使用量の残りも読み，残り 15 % 以下なら周回の項目にする（既定は off．--quota off で止める）
 orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   # ターンの終わりに止めて同じ会話で戻す
 ```
 
