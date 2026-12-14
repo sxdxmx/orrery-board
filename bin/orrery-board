@@ -47,6 +47,8 @@ POLL_SECONDS = 2
 PLAN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
 POST_REF = re.compile(r"#(\d{3,})")
 REFERENCED_POSTS = 5  # a brief quotes at most this many of the posts the last record names
+DECISION_REF = re.compile(r"(?<![A-Za-z0-9])(D\d{1,4})(?![0-9])")  # a decision named by its number, such as D19
+BRIEF_DECISIONS = 5  # a brief gives the newest this many decisions, and those the member's record and tasks name
 QUIET_MINUTES = 20  # a member working this long without any activity is worth a look
 STALE_WORK_MINUTES = 20  # a member seen working this long while its roster says it waits is worth a word
 RULES_READ_LINE = "窓口役の決まりを読みました"  # a new coordinator's brief asks it to post this once it read the rules
@@ -1941,9 +1943,10 @@ def cmd_status(args):
     found, rounds = overlaps(members), rounds_state(directory, settled=settled)
     working = [row["agent"] for row in rows
                if live and (live.get(row["agent"]) or {}).get("running") and (live.get(row["agent"]) or {}).get("act_state") == "work"]
+    decisions = merged_decisions(read_decisions(directory))
     if args.json:
         print(json.dumps({"board": board, "goal": plan["goal"], "plan": plan, "members": rows, "overlaps": found, "rounds": rounds,
-                          "posts_read": read,
+                          "posts_read": read, "decisions": {"count": len(decisions), "newest": decisions[-1] if decisions else None},
                           "outside": [{key: item.get(key) for key in ("id", "ts", "sender", "recipients", "subject", "topic")}
                                       for item in outside]}, ensure_ascii=False, indent=2))
         return
@@ -1959,6 +1962,11 @@ def cmd_status(args):
         for task in plan["tasks"]:
             if task.get("needs") and task.get("status") not in ("done", "dropped"):
                 print("  ? needs %s: %s %s" % (task["needs"], task["id"], task.get("title") or ""))
+    if decisions:
+        newest = decisions[-1]
+        print("decisions: %d, the newest %s %s by %s: %s (all: orrery-board decide %s --list)" % (
+            len(decisions), newest.get("id"), shown_time(newest.get("at"))[5:16], newest.get("by") or OWNER,
+            decision_words(newest, 60), args.name))
     if rounds:
         print(rounds_line(rounds))
     if settled and live is not None and not any(flag["code"] not in NOTE_FLAGS for row in rows for flag in row["flags"]):
@@ -2218,11 +2226,13 @@ def closed_note(board):
 
 def refuse_when_closed(args):
     """Stop a command that would post to a closed board, change it or act on its team, and say how to go on: the
-    members mail each other directly now. Reading it (status, posts, the plan and its history, usage) still works."""
+    members mail each other directly now. Reading it (status, posts, the plan and its history, the decisions, usage)
+    still works."""
     command = args.command
     if command == "plan" and getattr(args, "plan_command", None) not in PLAN_CHANGES:
         return
-    if (command == "outside" and not args.ack) or (command == "rounds" and args.every is None and not args.start):
+    if (command == "outside" and not args.ack) or (command == "rounds" and args.every is None and not args.start) \
+            or (command == "decide" and args.list):
         return
     if command not in CLOSED_REFUSES + ("plan", "outside", "rounds"):
         return
@@ -2679,9 +2689,28 @@ def brief_text(name, agent, reason=None):
     texts = [record.get("task") or ""] + ["%s %s" % (task.get("title") or "", task.get("note") or "")
                                           for task in plan["tasks"]
                                           if task.get("owner") == agent or agent in (task.get("helpers") or [])]
+    decisions = merged_decisions(read_decisions(directory))
+    if decisions:  # a new member's inbox holds none of them, and the team names them by number
+        by_id = {entry.get("id"): entry for entry in decisions}
+        named = []
+        for text in texts + [run.get("running") or "" for _, run in runs]:
+            for ident in DECISION_REF.findall(text):  # once each, though a text may name one twice
+                if ident in by_id and ident not in named:
+                    named.append(ident)
+        named = named[:BRIEF_DECISIONS]
+        newest = [entry for entry in decisions[-BRIEF_DECISIONS:][::-1] if entry.get("id") not in named]
+        lines += ["", "## 決定事項（全 %d 件のうち、前の担当の記録が指すものと新しいもの。全部は `orrery-board decide %s --list`）"
+                  % (len(decisions), name)]
+        for entry in [by_id[ident] for ident in named] + newest:
+            lines.append("- %s（%s、%s）%s：%s" % (entry.get("id"), shown_time(entry.get("at"))[:16], entry.get("by") or OWNER,
+                                                "［前の担当の記録が指す］" if entry.get("id") in named else "", decision_words(entry)))
+            if entry.get("note"):
+                lines.append("  補足：%s" % entry["note"])
     numbers = []
     for text in texts:
-        numbers += [number for number in POST_REF.findall(text) if number not in numbers]
+        for number in POST_REF.findall(text):  # once each, though a text may name one twice
+            if number not in numbers:
+                numbers.append(number)
     if numbers:
         lines += ["", "## 前の担当の記録が指している投稿"]
         try:
@@ -2730,8 +2759,32 @@ def read_decisions(directory):
     return decisions
 
 
+def decision_words(record, limit=None):
+    """A decision's words on one line (its lines joined with ' / '), cut to ``limit`` characters when given."""
+    words = " / ".join(line.strip() for line in str(record.get("quote") or "").splitlines() if line.strip())
+    return words if limit is None or len(words) <= limit else words[:limit - 1] + "…"
+
+
+def decision_line(record):
+    """A kept decision for decide --list: its number, when and whose, its words, and its note with any correction."""
+    lines = ["%s %s by %s%s: %s" % (record.get("id"), shown_time(record.get("at"))[:16], record.get("by") or OWNER,
+                                   " (posted by %s)" % record["posted_by"] if record.get("posted_by") else "",
+                                   decision_words(record))]
+    if record.get("note"):
+        lines.append("    note: %s%s" % (record["note"], " (corrected %s by %s)" % (
+            shown_time(record["amended_at"])[:16], record.get("amended_by") or "-") if record.get("amended_at") else ""))
+    return "\n".join(lines)
+
+
 def cmd_decide(args):
     directory, board, members, _ = load(args.name)
+    if args.list:  # the kept decisions, oldest first; nothing is written
+        found = merged_decisions(read_decisions(directory))
+        shown = found[-args.limit:] if args.limit and args.limit > 0 else found
+        print("decisions on %s: %d%s" % (args.name, len(found), ", the newest %d of them" % len(shown) if len(shown) < len(found) else ""))
+        for record in shown:
+            print("- " + decision_line(record))
+        return
     sender = check_agent(args.sender) if args.sender else None
     if args.amend:
         return amend_decision(args, directory, board, members, sender)
@@ -4601,6 +4654,9 @@ def main(argv=None):
     p.add_argument("--quote", help="the decision in the words it was given")
     p.add_argument("--quote-file", help="the same, from a file")
     p.add_argument("--print", metavar="ID", help="print a kept decision's post again (D1, D2, ...); nothing is written")
+    p.add_argument("--list", action="store_true", help="list the kept decisions, oldest first, with their notes and "
+                                                      "corrections; nothing is written (works on a closed board too)")
+    p.add_argument("--limit", type=int, default=0, help="with --list: only the newest N")
     p.add_argument("--amend", metavar="ID", help="correct a kept decision's note (with --note); its words and the first note stay "
                                                  "in the record")
     p.add_argument("--dry-run", action="store_true", help="print the post without keeping the decision")

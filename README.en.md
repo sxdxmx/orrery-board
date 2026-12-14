@@ -128,7 +128,7 @@ orrery-board close grayscott --why "The demo is finished" --from MerryCopernicus
 orrery-board reopen grayscott --why "A high-resolution version too" --from MerryCopernicus   # use a closed board again: a post saying its rules hold again ([reopened])
 ```
 
-- On a closed board, the commands that post or change it (`members`, `set`, `add`, plan changes, `decide`, `adopt`, `brief`, `handover`, pausing and resuming) refuse, saying the board is closed and to mail directly. `status`, `posts`, the plan and its history, and `usage` still read it as a record.
+- On a closed board, the commands that post or change it (`members`, `set`, `add`, plan changes, `decide`, `adopt`, `brief`, `handover`, pausing and resuming) refuse, saying the board is closed and to mail directly. `status`, `posts`, the plan and its history, the decisions (`decide --list`) and `usage` still read it as a record.
 - Its rounds stop; the viewer shows a lock and the reason and lists it after the open boards, and still opens it (members, plan, posts, history).
 - The closing stays in `board.json` under `closings` after `reopen`. Direct mail between members while it was closed does not count as outside the board, and posts from before the closing do not wait for answers.
 
@@ -157,6 +157,7 @@ orrery-board plan grayscott diff 3 5             # what changed from v3 to v5 (l
 # the owner's decisions
 orrery-board decide grayscott --quote "The movie may run up to 45 seconds" --from MerryCopernicus   # post the owner's decision as a quote and keep it
 orrery-board decide grayscott --print D3                 # print a decision's post again when it was not sent (--dry-run: the words only, nothing kept)
+orrery-board decide grayscott --list                     # the decisions, oldest first, with notes and corrections (--limit 5: the newest five; a closed board reads too)
 ```
 
 - With `--body-out <file>`, a command that prints a post (`members`, `plan ... --announce` and the like) writes the body to that file as plain text and leaves it out of the JSON: easier to copy a long body into send_message from there.
@@ -194,6 +195,7 @@ orrery-board handover nlfem LushGoodall LushLavoisier --role "material and eleme
 ```
 
 - The brief includes the old member's record, the plan, and the bodies of the posts its record names as `#<number>` (up to five), since the new agent's inbox does not hold them.
+- It includes the decisions (`decide`) too: those the old member's record, tasks and runs name as `D<number>` (up to five) and the newest five. `decide --list` lists them all, and `status` shows how many there are and the newest.
 - `handover` keeps the brief as the new member's first brief. Handing over the coordinator's role makes the new member the board's coordinator.
 - The runs the old member put on the roster go on as the new member's (what runs, its log, process, start, task and job numbers stay as they were). `runs` keeps showing each of them once, and when one ends it goes into the history once. The brief lists them too.
 

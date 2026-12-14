@@ -2167,3 +2167,39 @@ def test_exit_codes_tell_a_failed_run_from_a_finished_one(env, tmp_path):
                                  "tail": "[queue] job-1 end 2026-12-01T01:00:00Z exit=3", "how": "cleared"}) + "\n")
     history = json.loads(board(env, "runs", "demo", "--json", "--all").stdout)["history"]
     assert next(entry for entry in history if entry["what"] == "old")["exit"] == 3
+
+
+def test_decisions_reach_a_new_member_through_the_brief_status_and_a_list(env, tmp_path):
+    """A new member's inbox holds none of the board's decisions, and teams name them by number (D19): the hand-over
+    brief gives the ones its record and tasks name and the newest, status counts them, and decide --list lists them."""
+    team(env, tmp_path)
+    chief = ("--from", "CoolChief")
+    for number in range(1, 8):
+        board(env, "decide", "demo", "--quote", "rule %d" % number, "--note", "context %d" % number, *chief)
+    board(env, "decide", "demo", "--quote", "first line\nsecond line", "--by", "CoolChief", *chief)
+    board(env, "decide", "demo", "--amend", "D2", "--note", "context 2, corrected", *chief)
+    board(env, "set", "demo", "AceAlpha", "--task", "D2 に沿って格子を作る（D2 の範囲で、#1271 と #1271 を見て）")
+    board(env, "plan", "demo", "task", "t1", "--title", "mesh", "--owner", "AceAlpha", "--note", "D1 の条件で", *chief)
+
+    text = board(env, "brief", "demo", "AceAlpha").stdout
+    section = text[text.index("## 決定事項"):]
+    assert "全 8 件" in section and "orrery-board decide demo --list" in section
+    assert "- D2（" in section and "［前の担当の記録が指す］：rule 2" in section and "補足：context 2, corrected" in section
+    assert section.index("- D2（") < section.index("- D1（") < section.index("- D8（") < section.index("- D4（")
+    assert "first line / second line" in section and "- D3（" not in section  # the newest five, and those it names
+    assert section.count("- D2（") == 1 and text.count("### #1271") <= 1  # named twice, given once
+
+    listed = board(env, "decide", "demo", "--list").stdout
+    assert listed.startswith("decisions on demo: 8") and listed.count("\n- D") == 8
+    assert "- D8 " in listed and "by CoolChief (posted by CoolChief): first line / second line" in listed
+    assert "note: context 2, corrected (corrected " in listed
+    newest = board(env, "decide", "demo", "--list", "--limit", "3").stdout
+    assert "the newest 3 of them" in newest and "- D6 " in newest and "- D5 " not in newest
+
+    assert "decisions: 8, the newest D8" in board(env, "status", "demo").stdout
+    state = json.loads(board(env, "status", "demo", "--json").stdout)["decisions"]
+    assert state["count"] == 8 and state["newest"]["id"] == "D8"
+
+    board(env, "close", "demo", "--why", "done", *chief)
+    assert "decisions on demo: 8" in board(env, "decide", "demo", "--list").stdout  # a record still reads
+    assert board(env, "decide", "demo", "--quote", "late", *chief, check=False).returncode != 0

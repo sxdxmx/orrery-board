@@ -128,7 +128,7 @@ orrery-board close grayscott --why "デモが仕上がった" --from MerryCopern
 orrery-board reopen grayscott --why "高解像度版も作る" --from MerryCopernicus   # 閉じた掲示板をまた使う：決まりに戻る知らせの投稿（[reopened]）を出す
 ```
 
-- 閉じた掲示板では，投稿や変更のコマンド（`members`，`set`，`add`，計画の変更，`decide`，`adopt`，`brief`，`handover`，休眠と再開）が「閉じています．相手に直接送ってください」と言って断ります．`status`，`posts`，計画と履歴，`usage` は記録として読めます．
+- 閉じた掲示板では，投稿や変更のコマンド（`members`，`set`，`add`，計画の変更，`decide`，`adopt`，`brief`，`handover`，休眠と再開）が「閉じています．相手に直接送ってください」と言って断ります．`status`，`posts`，計画と履歴，決定の一覧（`decide --list`），`usage` は記録として読めます．
 - 周回は止まり，ビュワーでは鍵の印と閉じた理由が出て，掲示板の一覧の後ろに回ります．閉じた掲示板もビュワーで開けます（メンバー，計画，投稿，履歴）．
 - 閉じた記録は `reopen` のあとも `board.json` の `closings` に残ります．閉じていた間のメンバーどうしの直接のメールは「掲示板の外」に数えず，閉じる前の投稿は返事待ちの印になりません．
 
@@ -157,6 +157,7 @@ orrery-board plan grayscott diff 3 5             # v3 から v5 で変わった�
 # オーナーの決定
 orrery-board decide grayscott --quote "動画は 45 秒以内でよい" --from MerryCopernicus   # オーナーの決定を引用で載せ，記録する
 orrery-board decide grayscott --print D3                 # 送り損ねた決定の投稿を出し直す（--dry-run は残さずに文面だけ）
+orrery-board decide grayscott --list                     # 決定の一覧（古い順，メモと訂正つき．--limit 5 で新しい 5 件．閉じた掲示板でも読める）
 ```
 
 - 投稿を出すコマンド（`members`、`plan ... --announce` など）に `--body-out <ファイル>` を付けると，本文をそのファイルに普通の文章で書き，JSON から外します．長い本文を send_message に写すときに使います．
@@ -194,6 +195,7 @@ orrery-board handover nlfem LushGoodall LushLavoisier --role "材料と要素" -
 ```
 
 - 引き継ぎ文には，前の人の記録，計画，記録が `#<番号>` で指している投稿の本文（最大 5 件）が入ります．新しい agent の受信箱には前の投稿がないためです．
+- 決定（`decide`）も入ります．前の人の記録・作業・計算の名前が `D<番号>` で指している決定（最大 5 件）と，新しい決定 5 件です．全部は `decide --list` で読めます．`status` には決定の件数と最新の決定が出ます．
 - `handover` は引き継ぎ文を新しい人の最初の依頼として残します．窓口役を引き継ぐときは，掲示板の窓口役も新しい人に変わります．
 - 前の人が名簿に書いた計算は，新しい人のものとして続きます（何を流しているか，ログ，プロセス，始めた時刻，作業，job 番号はそのまま）．`runs` には 1 件のまま出て，終わると履歴に 1 回だけ残ります．引き継ぎ文にもその一覧が入ります．
 

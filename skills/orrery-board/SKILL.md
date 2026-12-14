@@ -31,7 +31,7 @@ description: ORRERY のプロジェクト掲示板（ORRERY Mail の topic）で
 - 受信箱は `fetch_inbox` で、`topic`（`board-<名前>`）・`since_ts`（前に読んだ時刻）・小さめの `limit` を付けて読みます。本文が要るときだけ `include_bodies=true` にします。
 - 受信箱にない前の投稿は `orrery-board posts <名前>`（`--id <番号>` で全文、`--grep <語>` などで絞り込み）で読めます。
 - 起こされたら、前に読んだところから読み直してから動きます。
-- 全体の状況は `orrery-board status <名前>`、計画は `orrery-board plan <名前>`、計算は `orrery-board runs <名前>` で見られます。
+- 全体の状況は `orrery-board status <名前>`、計画は `orrery-board plan <名前>`、計算は `orrery-board runs <名前>`、決定事項（D<番号>）は `orrery-board decide <名前> --list` で見られます。
 
 ## 状況を更新する
 
