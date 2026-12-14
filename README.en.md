@@ -88,8 +88,10 @@ orrery-board runs grayscott                           # the runs now (time so fa
 ```
 
 - Finished runs are kept in `runs.jsonl` in the board's folder (git keeps it too).
-- An entry is added when `--running ""` clears a run, when a run moves to another process or log, and when a round notices that its process has ended. It holds when the run began and ended (the end judged from the log's last write), how long it took, its CPU time, the log's last line, its task (`--for`) and its jobs (`--job`).
+- An entry is added when `--running ""` clears a run, when a run moves to another process or log, and when a round notices that its process has ended. It holds when the run began and ended (the end judged from the log's last write), how long it took, its CPU time, the log's last line, its exit code, its task (`--for`) and its jobs (`--job`).
+- The exit code is read off the log's last line: `ALL_DONE exit=1` as `launch` writes it, a job queue's end line such as `[queue] <job> end <time> exit=1`, and also `exit code 1`, `exit status: 1` and `exited with code 1`. 0 is a success, anything else a failure.
 - In the viewer, "Runs" in the plan pane (on a phone, the bottom tab) shows the runs now and the finished ones. The finished ones are folded under "Finished", below a line; a click opens them, and the browser keeps them open or folded per board.
+- A finished run shows ✓ for exit code 0 and ✗ for any other, and the "Finished" heading says how many failed. A run still on the roster whose log says it ended shows "ended, exit 1" or the like.
 
 ### Seeing where things stand, and rounds
 
@@ -108,7 +110,7 @@ orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   
 | Screen and notices | waiting at a prompt on its screen (posts reach it as copies)<br>a notice not confirmed delivered (press Enter if text is left in its input box; it clears once that mail is read; see the dashboard's `/api/mail-watcher-health`) |
 | Activity | working with no activity for 20 minutes<br>stopped without being marked paused<br>stalled at the model provider |
 | Answers | idle for 30 minutes after being called, with no post, no change to its plan tasks, and no change to its own roster record or run noted for it (except [done] and [paused] reports and posts that say no reply is needed; for the coordinator, its own round counts too when it read the posts; a round that could not read them says the posts are unconfirmed and does not count) |
-| Long runs | a run that ended (its `--pid` process is gone, or its log's last line has read DONE, PASS, FAIL or the like, ALL_DONE included, for 5 minutes, or past its `--log-every` interval)<br>a run log not written for 30 minutes (or its `--log-every` interval) |
+| Long runs | a run that ended (its `--pid` process is gone, or its log's last line has read DONE, PASS, FAIL or the like, ALL_DONE included, for 5 minutes, or past its `--log-every` interval)<br>a run log whose last line has given an exit code for 5 minutes, whatever its `--log-every` (for a code other than 0, the round asks what failed)<br>a run log not written for 30 minutes (or its `--log-every` interval)<br>a run that ended with a code other than 0 and was taken off the roster, with no post and no new run from its member since (it goes after a day) |
 | Outside the board | mail between members outside the board (copy it with `adopt`)<br>a bcc-only member woken by mail outside the board |
 | Plan and roster | a task past its ETA<br>a roster status that disagrees with the plan<br>working while all its own tasks are done (help the plan does not show: record it with `--helpers`)<br>files owned by more than one member |
 | Delivery | a post since the last round that did not reach every member (a forgotten bcc; the round asks its poster to send it on) |

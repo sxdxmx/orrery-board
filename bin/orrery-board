@@ -56,6 +56,10 @@ LOG_QUIET_MINUTES = 30  # a long run whose log has not been written for this lon
 END_QUIET_MINUTES = 5  # a run log this still (and past its --log-every) whose last line reads like an end may be over
 END_WORDS = re.compile(r"(?<![A-Za-z0-9])(DONE|PASS(ED)?|FAIL(ED|URE)?|ERROR|Traceback|Killed|Aborted|[Ff]inished|[Cc]ompleted)"
                        r"(?![A-Za-z0-9])")  # DONE, PASS, FAIL... on their own or joined with underscores (ALL_DONE)
+# The exit code a run log's last line gives: launch ends a log with "ALL_DONE exit=<code>", a job queue with a line such as
+# "[queue] <job> end <time> exit=<code>"; "exit code 2", "exit status: 1", "exited with code 1" and "exit_code=0" count too.
+EXIT_CODE = re.compile(r"(?<![A-Za-z0-9])exit(?:\s*[=:]\s*|(?:ed with |[ _]?)(?:code|status)\s*[=:]?\s*)(-?\d+)(?![0-9])", re.I)
+FAILED_RUN_HOURS = 24  # a run that ended with a failing exit code and was taken off the roster without a word: flagged this long
 JUST_ENDED_MINUTES = 10  # a run whose log was written this recently before its process ended: its member is likely checking it
 NEW_RUN_MINUTES = 5  # a run this new may not have made its log yet
 NOTE_FLAGS = ("run_just_ended", "log_pending")  # flags that only tell: nothing to do yet, so no warning and no round item
@@ -1206,6 +1210,9 @@ FLAG_TEXT = {"blocked": "blocked", "not_listed": "not on the dashboard",
              "log_quiet": "its run log has not been written for {minutes} min",
              "run_ended": "its run has ended (process {pid} is gone): wake it to check the result, post [done] and take the run off the roster",
              "run_maybe_ended": "its run log reads like an end and has been still for {minutes} min: the run may be over",
+             "run_exited": "its run log says the run ended with exit {exit}, {minutes} min ago: wake it to check the result, "
+                           "post [done] and take the run off the roster",
+             "run_failed": "its run ended with exit {exit} at {when} and was taken off the roster, with no post from it since",
              "run_just_ended": "its run ended {minutes} min ago (process {pid} is gone): it is likely checking the result",
              "log_missing": "its run log {log} is missing",
              "log_pending": "its run log {log} is not there yet (a new run, or output still in a buffer: python -u writes at once)",
@@ -1279,8 +1286,8 @@ def run_alive(record):
     return bool(started) and started == record.get("pid_started", started)
 
 
-def log_tail(record):
-    """The last line of the member's run log (control characters out, at most 120 characters), or ""."""
+def log_line(record):
+    """The last line of the member's run log, control characters out, or ""."""
     try:
         with open(os.path.expanduser(record["log"]), "rb") as handle:
             handle.seek(0, os.SEEK_END)
@@ -1288,8 +1295,23 @@ def log_tail(record):
             lines = [line.strip() for line in handle.read().decode("utf-8", "replace").splitlines() if line.strip()]
     except (OSError, KeyError):
         return ""
-    line = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]", "", lines[-1]) if lines else ""
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]", "", lines[-1]) if lines else ""
+
+
+def shortened(line):
+    """A log line as shown: at most 120 characters."""
     return line[:117] + "..." if len(line) > 120 else line
+
+
+def log_tail(record):
+    """The last line of the member's run log (control characters out, at most 120 characters), or ""."""
+    return shortened(log_line(record))
+
+
+def exit_of(line):
+    """The exit code a run log's last line gives (the last one, if it gives several), or None."""
+    found = EXIT_CODE.findall(line or "")
+    return int(found[-1]) if found else None
 
 
 def member_runs(record):
@@ -1388,9 +1410,10 @@ def iso_time(stamp):
 
 def finished_run(agent, name, run, how, now_ts=None, table=None):
     """A run for the board's history once it is over: who, what, when it began and ended, how long, how it ended
-    (cleared, replaced, or its process gone), its CPU time, and its log's last line. It ended when its log was last
-    written, if that came after its start; else now."""
+    (cleared, replaced, or its process gone), its CPU time, its log's last line and the exit code that line gives. It
+    ended when its log was last written, if that came after its start; else now."""
     now_ts, began = now_ts or time.time(), run_began(run)
+    line = log_line(run) if run.get("log") else ""
     try:
         written = os.path.getmtime(os.path.expanduser(run["log"])) if run.get("log") else None
     except OSError:
@@ -1404,7 +1427,7 @@ def finished_run(agent, name, run, how, now_ts=None, table=None):
     entry = {"at": now(), "agent": agent, "run": name, "what": run.get("running"), "for": run.get("for"), "job": run.get("job"),
              "began": iso_time(began), "ended": iso_time(ended), "minutes": int(round((ended - began) / 60)) if began else None,
              "how": how, "ended_by": "log" if ended == written else "now", "pid": run.get("pid"), "cpu_seconds": cpu,
-             "cpu_last_seen": True if last_seen else None, "log": run.get("log"), "tail": log_tail(run) if run.get("log") else ""}
+             "cpu_last_seen": True if last_seen else None, "log": run.get("log"), "tail": shortened(line), "exit": exit_of(line)}
     return {key: value for key, value in entry.items() if value not in (None, "")}
 
 
@@ -1416,7 +1439,8 @@ def keep_run(directory, entry):
 
 
 def read_runs(directory):
-    """The board's finished runs, oldest first."""
+    """The board's finished runs, oldest first, each with the exit code its log's last line gave (read off the kept
+    line for runs kept before the history held it)."""
     try:
         lines = (directory / "runs.jsonl").read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
@@ -1424,9 +1448,13 @@ def read_runs(directory):
     entries = []
     for line in lines:
         try:
-            entries.append(json.loads(line))
+            entry = json.loads(line)
         except ValueError:
             continue
+        if isinstance(entry, dict):
+            if "exit" not in entry and exit_of(entry.get("tail")) is not None:
+                entry["exit"] = exit_of(entry.get("tail"))
+            entries.append(entry)
     return entries
 
 
@@ -1442,10 +1470,11 @@ def runs_now(members, now_ts=None, table=None):
         if record.get("desired") == "left":
             continue
         for name, run in member_runs(record):
-            began = run_began(run)
+            began, line = run_began(run), log_line(run) if run.get("log") else ""
             row = {"agent": agent, "run": name, "what": run.get("running"), "for": run.get("for"), "job": run.get("job"),
                    "began": iso_time(began), "minutes": int((now_ts - began) // 60) if began else None, "pid": run.get("pid"),
-                   "log": run.get("log"), "log_minutes": log_minutes(run, now_ts), "tail": log_tail(run) if run.get("log") else ""}
+                   "log": run.get("log"), "log_minutes": log_minutes(run, now_ts), "tail": shortened(line),
+                   "exit": exit_of(line)}  # its log says it ended, though it is still on the roster
             alive = table_alive(table, run)
             if alive is not None:
                 row["alive"] = alive
@@ -1508,9 +1537,16 @@ def run_line(row):
         parts.append("CPU %s, %d%%, %d MB%s" % (cpu_span(row["cpu_seconds"]), row["cpu_percent"], row["rss_mb"],
                                                 ", %d processes" % row["processes"] if row["processes"] > 1 else ""))
     parts += ["%s %s" % (key, row[key]) for key in ("for", "job", "pid") if row.get(key)]
+    if row.get("exit") is not None:
+        parts.append("its log says it ended: %s" % exit_words(row["exit"]))
     if row.get("log_minutes") is not None:
         parts.append('log %s min ago: "%s"' % (row["log_minutes"], row.get("tail") or ""))
     return " — ".join(parts)
+
+
+def exit_words(code):
+    """An exit code in words: 0 is a success, anything else a failure."""
+    return "exit 0, ok" if code == 0 else "exit %s, FAILED" % code
 
 
 HOW_ENDED = {"cleared": "cleared by its member", "replaced": "replaced", "gone": "its process was gone"}
@@ -1524,6 +1560,8 @@ def history_line(entry):
              "%s (%s to %s%s), %s" % (span(entry.get("minutes")), began[6:] if same_day else began, ended[6:] if same_day else ended,
                                       ", the end from its log" if entry.get("ended_by") == "log" else "",
                                       HOW_ENDED.get(entry.get("how"), entry.get("how")))]
+    if entry.get("exit") is not None:
+        parts.append(exit_words(entry["exit"]))
     if entry.get("cpu_seconds") is not None:
         parts.append("CPU %s%s" % (">= " if entry.get("cpu_last_seen") else "", cpu_span(entry["cpu_seconds"])))
     parts += ["%s %s" % (key, entry[key]) for key in ("for", "job") if entry.get(key)]
@@ -1545,7 +1583,9 @@ def cmd_runs(args):
     print("runs on %s now: %d" % (args.name, len(current)))
     for row in current:
         print("- " + run_line(row))
-    print("history: %s" % ("none yet" if not history else "%d of %d, newest first" % (len(shown), len(history))))
+    failed = sum(1 for entry in shown if entry.get("exit") not in (None, 0))
+    print("history: %s%s" % ("none yet" if not history else "%d of %d, newest first" % (len(shown), len(history)),
+                             ", %d of them failed (exit code other than 0)" % failed if failed else ""))
     for entry in shown:
         print("- " + history_line(entry))
 
@@ -1559,15 +1599,19 @@ def run_flags(record, now_ts):
 
 
 def one_run_flags(run, now_ts):
-    """Flags for one long run, each with its log's last line and when the run began: its process has ended (--pid);
-    its log reads like an end and has been still a few minutes (without --pid or --log-every, which say when it is
-    over or that it writes rarely); its log has not moved for longer than it said (--log-every; else
-    LOG_QUIET_MINUTES); or its log is missing. Two only tell (NOTE_FLAGS): a run that ended minutes ago, whose member
-    is likely checking the result, and a new run whose log is not there yet."""
+    """Flags for one long run, each with its log's last line, the exit code that line gives and when the run began:
+    its process has ended (--pid); its log's last line gives an exit code (a job queue's or launch's end line) and has
+    been still a few minutes; its log reads like an end and has been still a few minutes (without --pid or
+    --log-every, which say when it is over or that it writes rarely); its log has not moved for longer than it said
+    (--log-every; else LOG_QUIET_MINUTES); or its log is missing. Two only tell (NOTE_FLAGS): a run that ended
+    minutes ago, whose member is likely checking the result, and a new run whose log is not there yet."""
     if not run.get("running"):
         return []
-    tail = log_tail(run) if run.get("log") else ""
+    line = log_line(run) if run.get("log") else ""
+    tail, code = shortened(line), exit_of(line)
     extra = dict({"tail": tail} if tail else {}, **({"since": run["running_since"]} if run.get("running_since") else {}))
+    if code is not None:
+        extra["exit"] = code
     alive, minutes = run_alive(run), log_minutes(run, now_ts) if run.get("log") else None
     if alive is False:
         if minutes is not None and minutes < JUST_ENDED_MINUTES:
@@ -1580,6 +1624,8 @@ def one_run_flags(run, now_ts):
         if began and now_ts - began < (LOG_QUIET_MINUTES if alive else NEW_RUN_MINUTES) * 60:  # not made (or flushed) yet
             return [dict({"code": "log_pending", "log": run["log"]}, **extra)]
         return [dict({"code": "log_missing", "log": run["log"]}, **extra)]
+    if code is not None and not run.get("pid") and minutes >= END_QUIET_MINUTES:  # an exit code ends the run, not a stage
+        return [dict({"code": "run_exited", "minutes": minutes}, **extra)]
     if (tail and not run.get("pid") and minutes >= max(END_QUIET_MINUTES, run.get("log_every") or 0)
             and END_WORDS.search(tail)):  # a log that writes rarely may have ended a stage only, until its time is past
         return [dict({"code": "run_maybe_ended", "minutes": minutes}, **extra)]
@@ -1658,6 +1704,8 @@ def member_warnings(agent, record, item, now_ts, plan, blocked=frozenset(), last
 
 def flag_text(flag):
     text = FLAG_TEXT.get(flag["code"], flag["code"]).format(**flag)
+    if flag.get("exit") is not None and "{exit}" not in FLAG_TEXT.get(flag["code"], ""):
+        text += " (%s)" % exit_words(flag["exit"])
     if flag.get("self_post"):
         text = ("its own post #{0} went to itself, so ORRERY holds its notices until that post is read: it should mark "
                 "#{0} read (ORRERY Mail acknowledge_message or mark_message_read)").format(flag["self_post"])
@@ -1688,6 +1736,7 @@ def member_rows(name, directory, board, members, plan):
     handled = round_state.get("compacted") if isinstance(round_state.get("compacted"), dict) else {}
     began = max([stamp for stamp in (epoch(board.get("created_at")), reopened_at(board)) if stamp] or [0])
     last_round = epoch(round_state["last"]) if round_state.get("last") else None
+    finished_runs = [] if closed else read_runs(directory)
     if live is not None and not closed:
         try:
             mail = board_mail(name)
@@ -1728,6 +1777,10 @@ def member_rows(name, directory, board, members, plan):
         if tasks:
             flags.append({"code": "done_unmarked", "id": last_posts[agent]["id"], "tasks": ", ".join(
                 "%s (%s)" % (task["id"], task.get("status") or "todo") for task in tasks)})
+        failed = failed_run(agent, record, finished_runs, last_posts.get(agent), now_ts, began) \
+            if read and record.get("desired") != "left" else None  # a post it may have made is known only when posts were read
+        if failed:
+            flags.append(failed)
         since = compacted_since(handled.get(agent), began, last_round)
         found = [] if closed or record.get("desired") == "left" or not item else compactions(item, since)
         if found:
@@ -1743,6 +1796,32 @@ def member_rows(name, directory, board, members, plan):
                      "log_every": record.get("log_every"), "pid": record.get("pid"), "runs": run_rows(record, now_ts),
                      "turn": bool(item and item.get("running") and item.get("act_state") == "work")})
     return rows, outside, live, read
+
+
+def failed_run(agent, record, finished, last_post, now_ts, since=0):
+    """The flag for a member whose newest finished run ended with an exit code other than 0 (in the last
+    FAILED_RUN_HOURS, since the board began) and left the roster without a word: no post of its own since that run
+    ended, and no run started since (a new run is its answer). None otherwise; a run still on the roster has its own
+    flag."""
+    entry = None
+    for item in finished:  # oldest first: of two runs that ended in the same second, the one kept later is the newer
+        if item.get("agent") == agent and epoch(item.get("ended") or "") is not None and (
+                entry is None or epoch(item["ended"]) >= epoch(entry["ended"])):
+            entry = item
+    if entry is None:
+        return None
+    code, ended = entry.get("exit"), epoch(entry["ended"])
+    if code in (None, 0) or ended < since or now_ts - ended > FAILED_RUN_HOURS * 3600:  # times are kept to the second
+        return None
+    if last_post and (last_post.get("ts_unix") or 0) > ended:
+        return None
+    for _, run in member_runs(record):
+        began = run_began(run)
+        if run.get("end_logged") or (began is not None and began >= ended):  # still on the roster (flagged), or a new run
+            return None
+    flag = {"code": "run_failed", "exit": code, "when": shown_time(ended)[5:16], "at": ended}
+    flag.update({key: entry[key] for key in ("run", "tail") if entry.get(key)})
+    return flag
 
 
 def unmarked_done(plan, agent, post, history, now_ts):
@@ -1917,6 +1996,10 @@ ROUND_ACTIONS = {  # what a round does about each flag: wake the member, tell th
     "run_ended": ("wake", "your run{named} has ended: check the result, post [done] and clear it (set{run_opt} --running '')"),
     "run_maybe_ended": ("wake", "your run{named} log reads like an end: if the run is over, post [done] and clear it "
                                 "(set{run_opt} --running '')"),
+    "run_exited": ("wake", "your run{named} has ended (exit {exit}): check the result, post [done] and clear it "
+                           "(set{run_opt} --running '')"),
+    "run_failed": ("wake", "your run{named} ended with exit {exit} at {when}: post what failed and what comes next "
+                           "(a fix, a new run, or a question)"),
     "log_quiet": ("wake", "your run{named} log has been still for a while: is the run stuck or over? "
                           "(writes rarely: set{run_opt} --log-every)"),
     "log_missing": ("wake", "your run{named} log is missing: where is it? (set{run_opt} --log)"),
@@ -1970,6 +2053,9 @@ def round_items(name, actor, members, rows, outside, previous):
             run = flag.get("run")
             action = action.format(**dict(flag, agent=row["agent"], name=name, named=" " + run if run else "",
                                           run_opt=" --run " + run if run else ""))
+            if flag["code"] in ("run_ended", "run_exited") and flag.get("exit") not in (None, 0):  # it failed: say so
+                action = ("your run%s ended with exit %s: check what failed, post what you found and what comes next, and "
+                          "clear it (set%s --running '')" % (" " + run if run else "", flag["exit"], " --run " + run if run else ""))
             command, arrow = "", None
             if flag["code"] == "mail_blocked" and flag.get("self_post"):  # it mailed itself: reading that post frees it
                 number = flag["self_post"]
@@ -1980,7 +2066,7 @@ def round_items(name, actor, members, rows, outside, previous):
                               "mark_message_read)" % (row["agent"], number, number))
             if flag["code"] == "compacted" and row["agent"] == actor:  # its own conversation: nobody to wake
                 kind, action = "look", "your own conversation was summarized: re-read `orrery-board skill --coordinator`"
-            if flag["code"] in ("status_stale", "rules_unread") and row["agent"] == actor:  # about itself: do it now
+            if flag["code"] in ("status_stale", "rules_unread", "run_failed") and row["agent"] == actor:  # about itself: do it now
                 kind = "look"
             if kind == "wake" and row.get("turn"):
                 # A post would only wait for the turn's end, and the member may be seeing to this right now.

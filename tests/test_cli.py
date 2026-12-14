@@ -2099,3 +2099,71 @@ def test_add_warns_when_the_name_has_no_portrait(env, tmp_path):
     assert "no portrait for PreciseAstra" in board(env, "add", "demo", "PreciseAstra", "--role", "worker").stderr
     assert "portrait" not in board(env, "add", "demo", "DeftGalileo", "--role", "worker").stderr
     assert "portrait" not in board(env, "add", "demo", "AceAlpha", "--role", "worker", "--no-annotate").stderr
+
+
+def test_exit_codes_tell_a_failed_run_from_a_finished_one(env, tmp_path):
+    """A run log's last line can give an exit code: launch writes ALL_DONE exit=<code>, a job queue a line such as
+    "[queue] <job> end <time> exit=<code>". The run then counts as over, a code other than 0 as a failure, and a failed
+    run taken off the roster without a word is flagged until its member posts or starts another run."""
+    work, fake = team(env, tmp_path)
+    folder, chief = work / ".orrery-board" / "demo", ("--from", "CoolChief")
+    flags = lambda: {row["agent"]: row["flags"] for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+    six_minutes_ago = time.time() - 6 * 60
+
+    log = tmp_path / "job-7.out"  # a job on a queue: no process here, so its log alone tells its end
+    log.write_text("step 1\n[queue] job-7 end 2026-12-14T12:25:29Z exit=1\n")
+    os.utime(log, (six_minutes_ago, six_minutes_ago))
+    board(env, "set", "demo", "BoldBeta", "--running", "job 7", "--log", str(log), "--job", "job-7", "--log-every", "90m")
+    ended = flags()["BoldBeta"]
+    assert [flag["code"] for flag in ended] == ["run_exited"] and ended[0]["exit"] == 1  # its interval does not matter
+    assert "its run log says the run ended with exit 1, 6 min ago" in board(env, "status", "demo").stdout
+    rounds = board(env, "rounds", "demo", *chief).stdout
+    assert "your run ended with exit 1: check what failed" in rounds and "--to BoldBeta" in rounds
+    now = json.loads(board(env, "runs", "demo", "--json").stdout)["now"]
+    assert now[0]["exit"] == 1 and "its log says it ended: exit 1, FAILED" in board(env, "runs", "demo").stdout
+
+    # Taken off the roster: the history keeps the code, and the member is flagged until it says something.
+    board(env, "set", "demo", "BoldBeta", "--running", "")
+    entry = [json.loads(line) for line in (folder / "runs.jsonl").read_text().splitlines()][-1]
+    assert entry["exit"] == 1 and entry["job"] == "job-7"
+    text = board(env, "runs", "demo").stdout
+    assert "1 of them failed" in text and "exit 1, FAILED" in text
+    failed = [flag for flag in flags()["BoldBeta"] if flag["code"] == "run_failed"]
+    assert failed and failed[0]["exit"] == 1
+    rounds = board(env, "rounds", "demo", *chief).stdout
+    assert "post what failed and what comes next" in rounds and "--to BoldBeta" in rounds
+    fake.messages = post_rows(9700, "BoldBeta", {"CoolChief": "to", "AceAlpha": "bcc"}, "[demo] @CoolChief job 7 failed",
+                              "out of memory; a smaller batch next", -1)
+    assert flags()["BoldBeta"] == []  # it posted after the run ended
+    first = tmp_path / "job-9.out"
+    first.write_text("Traceback ...\nexit code 2\n")
+    board(env, "set", "demo", "AceAlpha", "--running", "job 9", "--log", str(first))
+    board(env, "set", "demo", "AceAlpha", "--running", "")
+    assert [flag["code"] for flag in flags()["AceAlpha"]] == ["run_failed"]
+    retry = tmp_path / "job-10.out"
+    retry.write_text("step 1\n")
+    board(env, "set", "demo", "AceAlpha", "--running", "job 10", "--log", str(retry))
+    assert flags()["AceAlpha"] == []  # a new run is its answer
+    board(env, "set", "demo", "AceAlpha", "--running", "")
+    assert flags()["AceAlpha"] == []  # and its newest run gave no failing code
+
+    # The coordinator's own failed run is for it to see to, not to wake itself for; exit 0 is a plain end.
+    own = tmp_path / "own.out"
+    own.write_text("ALL_DONE exit=2\n")
+    board(env, "set", "demo", "CoolChief", "--running", "check", "--log", str(own))
+    board(env, "set", "demo", "CoolChief", "--running", "")
+    rounds = board(env, "rounds", "demo", *chief).stdout
+    assert "CoolChief: [" not in rounds and "CoolChief: its run ended with exit 2" in rounds and "--to CoolChief" not in rounds
+    fine = tmp_path / "fine.out"
+    fine.write_text("ALL_DONE exit=0\n")
+    os.utime(fine, (six_minutes_ago, six_minutes_ago))
+    board(env, "set", "demo", "AceAlpha", "--running", "maps", "--log", str(fine))
+    assert [(flag["code"], flag["exit"]) for flag in flags()["AceAlpha"]] == [("run_exited", 0)]
+    assert "your run has ended (exit 0): check the result, post [done]" in board(env, "rounds", "demo", *chief).stdout
+
+    # A run kept before the history held the code: it is read off the kept last line.
+    with open(folder / "runs.jsonl", "a") as handle:
+        handle.write(json.dumps({"agent": "AceAlpha", "what": "old", "ended": "2026-12-01T10:00:00+09:00",
+                                 "tail": "[queue] job-1 end 2026-12-01T01:00:00Z exit=3", "how": "cleared"}) + "\n")
+    history = json.loads(board(env, "runs", "demo", "--json", "--all").stdout)["history"]
+    assert next(entry for entry in history if entry["what"] == "old")["exit"] == 3

@@ -497,6 +497,10 @@ details.runs-sec[open] > summary { margin-bottom: 2px; }
 .rsub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin-top: 3px; font-size: 11.5px; color: var(--ink-dim); }
 .rtime { font-family: var(--mono); color: var(--ink); }
 .rgone { color: var(--alert); }
+.rexit { font: 500 11px var(--mono); white-space: nowrap; }
+.rexit.ok { color: var(--green); }
+.rexit.bad, .tag.fail { color: var(--alert); }
+.run-row.failed { box-shadow: inset 2px 0 0 rgb(var(--alert-rgb) / .5); }
 .rtail { margin-top: 3px; font: 11px/1.5 var(--mono); color: var(--ink-faint); overflow-wrap: anywhere; }
 .asks { margin: 0 0 12px; padding: 10px 12px 8px; border: 1px solid rgb(var(--amber-rgb) / .45); border-radius: 10px;
         background: rgb(var(--amber-rgb) / .06); }
@@ -763,7 +767,9 @@ const T = {
   runsTag: "{n} now", soFar: "{d} so far", since: "since {t}", cpuUse: "CPU {cpu} · {pct}% · {mb} MB", procGone: "process {pid} is gone",
   forTask: "for {task}", jobId: "job {id}", procs: "{n} processes", how_cleared: "cleared", how_replaced: "replaced",
   how_gone: "process gone", endFromLog: "end from its log", cpuWas: "CPU {cpu}", cpuAtLeast: "CPU ≥ {cpu}",
-  runsTitle: "Long runs the members put on the roster (set --running, --run): how long so far, and for a process on this machine its CPU time, share and memory with what it started. Finished runs come from the board's run history.",
+  exitOk: "exit 0, ok", exitFailed: "exit {code}, failed", runsFailed: "{n} failed", endedExit: "ended, exit {code}",
+  exitTitle: "The exit code the run's last log line gave (launch writes ALL_DONE exit=<code>, a job queue its end line): 0 is a success",
+  runsTitle: "Long runs the members put on the roster (set --running, --run): how long so far, and for a process on this machine its CPU time, share and memory with what it started. Finished runs come from the board's run history; ✓ and ✗ show the exit code a run's last log line gave.",
   coordinator: "coordinator", search: "Search posts (/)", updated: "Last updated", offline: "Offline", loadingBoard: "Loading {name}…", noBoards: "No boards yet",
   noPosts: "No posts yet", noMatch: "No matching posts", working: "working", waiting: "waiting", stopped: "stopped",
   resumable: "resumable", unknown: "unknown", need: "Help!", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
@@ -787,6 +793,7 @@ const T = {
   f_run_just_ended: "its run ended {minutes} min ago (process {pid} is gone): likely checking the result",
   f_log_pending: "its run log is not there yet (a new run, or output still in a buffer)",
   f_run_maybe_ended: "its run log reads like an end and has been still for {minutes} min: the run may be over", logEnds: "log ends:",
+  f_run_exited: "its run log says the run ended with exit {exit}, {minutes} min ago: it may not have reported yet",
   roundsEvery: "Rounds every {n} min", roundsStopped: "Rounds stopped", roundsLast: "last {t}", roundsOverdue: "overdue",
   roundsSettled: "plan finished, nothing left for them",
   roundsNever: "none since set", roundsTitle: "The coordinator's rounds (orrery-board rounds). Overdue: no round for two intervals (or none at all since they were set), so its schedule may be gone",
@@ -840,6 +847,7 @@ const T = {
   fx_compacted: "It should re-read `orrery-board skill` and the board lines of its task; the coordinator's round reminds it.",
   fx_run_ended: "It should check the result, post [done] and clear the run (set --running '').",
   fx_run_maybe_ended: "If the run is over, it should post [done] and clear it (set --running '').",
+  fx_run_exited: "It should check the result, post [done] (or what failed and what comes next) and clear the run (set --running '').",
   fx_log_quiet: "Stuck or over? A run that writes rarely says so with set --log-every. Its log's last lines:",
   fx_log_missing: "The member points set --log at the real log.",
   fx_eta_passed: "The member puts a new ETA in the plan (plan task <ID> --eta HH:MM).",
@@ -946,10 +954,19 @@ function flagsOf(m) {
 
 function flagText(flag) {
   const value = (key) => (key === "status" || key === "plan") ? (T["s_" + flag[key]] || flag[key]) : (flag[key] ?? "");
-  const text = (T["f_" + flag.code + (flag.self_post ? "_self" : "")] || flag.code).replace(/\{(\w+)\}/g, (_, key) => value(key));
+  const template = T["f_" + flag.code + (flag.self_post ? "_self" : "")] || flag.code;
+  const text = template.replace(/\{(\w+)\}/g, (_, key) => value(key));
+  const exit = flag.exit !== undefined && flag.exit !== null && !template.includes("{exit}") ? ` (${exitWords(flag.exit)})` : "";
   const age = flag.log_minutes !== undefined && flag.log_minutes !== null ? ", " + T.writtenAgo.replace("{n}", flag.log_minutes) : "";
-  return (flag.run ? `[${flag.run}] ` : "") + text + (flag.tail ? ` (${T.logEnds} "${flag.tail}"${age})` : "")
+  return (flag.run ? `[${flag.run}] ` : "") + text + exit + (flag.tail ? ` (${T.logEnds} "${flag.tail}"${age})` : "")
     + (flag.subject ? `: "${flag.subject}"` : "");
+}
+
+// The exit code a run's last log line gave: 0 is a success, anything else a failure.
+const hasExit = (r) => r.exit !== undefined && r.exit !== null;
+const exitWords = (code) => code === 0 ? T.exitOk : T.exitFailed.replace("{code}", code);
+function exitMark(code, words) {
+  return `<span class="rexit ${code === 0 ? "ok" : "bad"}" title="${esc(T.exitTitle)}">${code === 0 ? "✓" : "✗"} ${esc(words || "exit " + code)}</span>`;
 }
 
 function ago(seconds, fallback) {
@@ -1110,7 +1127,8 @@ function karteHtml(m) {
   const lastRun = runsNow.length ? null : (lastBoard.runs_history || []).filter((r) => r.agent === name)
     .sort((a, b) => String(b.ended || "").localeCompare(String(a.ended || "")))[0];
   const runLine = (r, label) => `<div class="k-line"><span class="role">${esc(label)}${r.run ? " " + esc(r.run) : ""}</span><span class="k-text">${esc(r.what || r.running || "")}`
-    + `<span class="k-dim">${r.minutes !== undefined ? " · " + esc(r.ended ? span(r.minutes) : T.soFar.replace("{d}", span(r.minutes))) : ""}${r.ended ? " · " + esc(stamp(r.ended)) : ""}${r.log_minutes !== undefined && r.log_minutes !== null ? " · " + esc(T.logAgo.replace("{n}", r.log_minutes)) : ""}</span></span></div>`
+    + `<span class="k-dim">${r.minutes !== undefined ? " · " + esc(r.ended ? span(r.minutes) : T.soFar.replace("{d}", span(r.minutes))) : ""}${r.ended ? " · " + esc(stamp(r.ended)) : ""}${r.log_minutes !== undefined && r.log_minutes !== null ? " · " + esc(T.logAgo.replace("{n}", r.log_minutes)) : ""}</span>`
+    + `${hasExit(r) ? " " + exitMark(r.exit, r.ended ? "" : T.endedExit.replace("{code}", r.exit)) : ""}</span></div>`
     + (r.tail ? `<div class="k-tail">${esc(r.tail)}</div>` : "")
     + (r.log ? `<button type="button" class="k-cmd flat" data-copy="${esc(r.log)}" title="${esc(T.copyText)}">${esc(r.log)}</button>` : "");
   const now = `<section class="k-sec"><h4>${esc(T.k_now)}</h4>
@@ -1435,16 +1453,17 @@ function renderRuns(data) {
     const use = r.alive === false ? `<span class="rgone">${esc(T.procGone.replace("{pid}", r.pid))}</span>`
       : r.cpu_seconds !== undefined ? `<span>${esc(T.cpuUse.replace("{cpu}", cpuSpan(r.cpu_seconds)).replace("{pct}", r.cpu_percent).replace("{mb}", r.rss_mb))}${r.processes > 1 ? " · " + esc(T.procs.replace("{n}", r.processes)) : ""}</span>` : "";
     return `<li class="run-row"><div class="rline">${who(r)}${r.run ? `<span class="rname">${esc(r.run)}</span>` : ""}<span class="rwhat">${esc(r.what || "")}</span>${r.began ? `<span class="rwhen">${esc(T.since.replace("{t}", stamp(r.began)))}</span>` : ""}</div>
-      <div class="rsub"><span class="rtime">${esc(T.soFar.replace("{d}", span(r.minutes)))}</span>${use}${ties(r)}</div>${tail(r, r.log_minutes !== undefined ? " · " + esc(T.logAgo.replace("{n}", r.log_minutes)) : "")}</li>`;
+      <div class="rsub">${hasExit(r) ? exitMark(r.exit, T.endedExit.replace("{code}", r.exit)) : ""}<span class="rtime">${esc(T.soFar.replace("{d}", span(r.minutes)))}</span>${use}${ties(r)}</div>${tail(r, r.log_minutes !== undefined ? " · " + esc(T.logAgo.replace("{n}", r.log_minutes)) : "")}</li>`;
   };
   const doneRow = (e) => {
     const cpu = e.cpu_seconds !== undefined ? `<span>${esc((e.cpu_last_seen ? T.cpuAtLeast : T.cpuWas).replace("{cpu}", cpuSpan(e.cpu_seconds)))}</span>` : "";
-    return `<li class="run-row"><div class="rline">${who(e)}${e.run ? `<span class="rname">${esc(e.run)}</span>` : ""}<span class="rwhat">${esc(e.what || "")}</span><span class="rwhen">${esc(stamp(e.ended))}</span></div>
-      <div class="rsub"><span class="rtime">${esc(span(e.minutes))}</span><span>${esc(T["how_" + e.how] || e.how || "")}${e.ended_by === "log" ? " · " + esc(T.endFromLog) : ""}</span>${cpu}${ties(e)}</div>${tail(e, "")}</li>`;
+    return `<li class="run-row${hasExit(e) && e.exit !== 0 ? " failed" : ""}"><div class="rline">${who(e)}${e.run ? `<span class="rname">${esc(e.run)}</span>` : ""}<span class="rwhat">${esc(e.what || "")}</span><span class="rwhen">${esc(stamp(e.ended))}</span></div>
+      <div class="rsub">${hasExit(e) ? exitMark(e.exit) : ""}<span class="rtime">${esc(span(e.minutes))}</span><span>${esc(T["how_" + e.how] || e.how || "")}${e.ended_by === "log" ? " · " + esc(T.endFromLog) : ""}</span>${cpu}${ties(e)}</div>${tail(e, "")}</li>`;
   };
+  const failed = done.filter((e) => hasExit(e) && e.exit !== 0).length;
   const section = (title, rows, row, empty) => `<section class="runs-sec"><h4>${esc(title)} <span class="tag">${rows.length}</span></h4>${rows.length ? `<ul class="runs">${rows.map(row).join("")}</ul>` : `<p class="empty">${esc(empty)}</p>`}</section>`;
   // The finished runs fold away, like the plan's finished threads: folded unless opened by hand on this board.
-  const finished = done.length ? `<details class="runs-sec"${foldAttrs(planFolds(), "runs:done", false)}><summary>${icon("chevron")}<span>${esc(T.runsDone)}</span><span class="tag">${done.length}</span></summary><ul class="runs">${done.map(doneRow).join("")}</ul></details>`
+  const finished = done.length ? `<details class="runs-sec"${foldAttrs(planFolds(), "runs:done", false)}><summary>${icon("chevron")}<span>${esc(T.runsDone)}</span><span class="tag">${done.length}</span>${failed ? `<span class="tag fail">${esc(T.runsFailed.replace("{n}", failed))}</span>` : ""}</summary><ul class="runs">${done.map(doneRow).join("")}</ul></details>`
     : section(T.runsDone, done, doneRow, T.noRunsDone);
   $("runs").innerHTML = section(T.runsNow, now, nowRow, T.noRuns) + finished;
   watchFolds($("runs"));
