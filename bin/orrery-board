@@ -1213,7 +1213,7 @@ FLAG_TEXT = {"blocked": "blocked", "not_listed": "not on the dashboard",
              "run_ended": "its run has ended (process {pid} is gone): wake it to check the result, post [done] and take the run off the roster",
              "run_maybe_ended": "its run log reads like an end and has been still for {minutes} min: the run may be over",
              "run_exited": "its run log says the run ended with exit {exit}, {minutes} min ago: wake it to check the result, "
-                           "post [done] and take the run off the roster",
+                           "post it and take the run off the roster",
              "run_failed": "its run ended with exit {exit} at {when} and was taken off the roster, with no post from it since",
              "run_just_ended": "its run ended {minutes} min ago (process {pid} is gone): it is likely checking the result",
              "log_missing": "its run log {log} is missing",
