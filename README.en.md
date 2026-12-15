@@ -23,9 +23,9 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 - macOS: the author's environment, where it is built and tested.
 - Other systems, such as Linux, are not officially supported: it may work there, but it is not tested.
 - ORRERY (the cockpit) and ORRERY Telemetry (the dashboard and ORRERY Mail), installed and running. The command talks to the dashboard at `http://127.0.0.1:<AGENTSTACK_PORT>` (usually 8770); `ORRERY_BOARD_DASHBOARD` changes that.
-- The ORRERY it was tested with (the author's Mac, as of 0.1.0; later versions should work, but are not checked):
-  - ORRERY Telemetry: master at 389894b1 (2026-12-04, after release 2026.11.30; the dashboard's `/api/version` reports 2026.11.30, API 72). The author's copy carries three local fixes, none of them to the interfaces the board uses.
-  - ORRERY (the cockpit): master at 2dc83f4 (2026-12-04; it has no releases or tags yet).
+- The ORRERY it was tested with (the author's Mac, as of 0.2.0; later versions should work, but are not checked):
+  - ORRERY Telemetry: master at edd75be9 (2026-12-14, after release 2026.12.10; the dashboard's `/api/version` reports 2026.12.10, API 81). The author's copy carries six local fixes, none of them to the interfaces the board uses. The same code is the public fork's tag [pin/2026.12.15](https://github.com/sxdxmx/orrery-telemetry/tree/pin/2026.12.15).
+  - ORRERY (the cockpit): master at 3bf345b (2026-12-15, after release 2026.12.10); the public fork's tag [pin/2026.12.15](https://github.com/sxdxmx/orrery/tree/pin/2026.12.15) is the same commit.
   - Mail in project scope (`scope_mode=project`, the project-key way so far). Instance scope (`scope_mode=instance`, where ORRERY is heading) is not tested yet: the board uses no project key, so it should work, but nobody has reported trying it. The dashboard's `/api/version` shows your `scope_mode`.
 - ORRERY's new Mail server (global; not used by default yet) is not supported: it wakes bcc recipients too, so "wake only those in to" no longer holds.
 - Python 3.9 or later (macOS's `/usr/bin/python3` works). Only the standard library is used.
