@@ -794,7 +794,8 @@ def next_run(old, run, how, name=""):
 
 def recipients(name, board, members, sender, to, force_wake=False):
     """The message head for a post: topic, prefix, whom to wake (``to``: comma-separated names or 'all') and whom
-    to copy. bcc-only members (unless force_wake) and members at a prompt on their screen get copies; notes say so."""
+    to copy. bcc-only members (unless force_wake) and members at a prompt on their screen get copies; notes say so.
+    Members the dashboard shows as retired get nothing, since ORRERY Mail refuses a message that names one."""
     records = members["members"]
     current = [agent for agent, record in sorted(records.items()) if record.get("desired") != "left"]
     names = [agent.strip() for agent in (to or "").split(",") if agent.strip()]
@@ -809,12 +810,18 @@ def recipients(name, board, members, sender, to, force_wake=False):
         if sender in wake:
             print("note: you are left out of to: a post does not wake its own poster", file=sys.stderr)
             wake.remove(sender)
+    live = live_states()
+    retired = [agent for agent in current if agent != sender and live and (live.get(agent) or {}).get("retired")]
+    if retired:  # a coordinator that retires its members before closing would otherwise send a close ORRERY refuses
+        print("note: %s retired, so the post leaves %s out (ORRERY Mail refuses a message to a retired agent); "
+              "orrery-board set %s <agent> --desired left takes a member off the roster"
+              % (", ".join(retired), "it" if len(retired) == 1 else "them", name), file=sys.stderr)
+    wake = [agent for agent in wake if agent not in retired]
     quiet = [] if force_wake else [agent for agent in wake if records[agent].get("wake") == "bcc-only"]
     if quiet and to != "all":
         print("note: %s gets copies only (wake bcc-only: its usage is tight), so it stays in bcc; --force-wake wakes it"
               % ", ".join(quiet), file=sys.stderr)
     wake = [agent for agent in wake if agent not in quiet]
-    live = live_states() if wake else None
     prompted = [agent for agent in wake if live and (live.get(agent) or {}).get("act_state") in PROMPT_STATES]
     if prompted:
         print("note: %s waits at a prompt on its screen, which a notice could answer; it stays in bcc until someone "
@@ -823,7 +830,7 @@ def recipients(name, board, members, sender, to, force_wake=False):
     paused = [agent for agent in wake if records[agent].get("desired") == "paused"]
     if paused and to != "all":
         print("note: %s paused; the post waits in the inbox until resumed" % ", ".join(paused), file=sys.stderr)
-    copy = [agent for agent in current if agent not in wake and agent != sender]
+    copy = [agent for agent in current if agent not in wake and agent != sender and agent not in retired]
     message = {"topic": board["topic"], "subject_prefix": board["subject_prefix"], "to": wake, "bcc": copy}
     if not wake and sender and needs_to(sender, live):
         # Its tool refuses an empty to, so the poster goes there: ORRERY then notifies it of its own post and holds its

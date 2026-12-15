@@ -783,6 +783,23 @@ def test_members_spares_tight_members_and_prompts_and_gives_the_whole_message(en
     assert "wake" not in json.loads((work / ".orrery-board" / "demo" / "members.json").read_text())["members"]["TightGemma"]
 
 
+def test_posts_leave_out_members_who_retired(env, tmp_path):
+    # ORRERY Mail refuses a message with a retired agent among its recipients: a coordinator that retired its members
+    # first and then closed the board had its close refused until it took them out of bcc by hand
+    gone = live("BoldBeta", running=False, category="retired", retired=True, act_state=None)
+    work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha"), gone)
+    everyone = board(env, "members", "demo", "--from", "CoolChief", "--to", "all")
+    post = json.loads(everyone.stdout)
+    assert post["to"] == ["AceAlpha"] and post["bcc"] == []
+    assert "BoldBeta retired, so the post leaves it out" in everyone.stderr and "--desired left" in everyone.stderr
+    assert members(env, "--from", "CoolChief", "--to", "AceAlpha,BoldBeta")["to"] == ["AceAlpha"]
+    assert members(env, "--from", "CoolChief")["bcc"] == ["AceAlpha"]  # nobody woken: copies, but none to BoldBeta
+    closing = json.loads(board(env, "close", "demo", "--why", "done", "--from", "CoolChief", "--dry-run").stdout)
+    assert "BoldBeta" not in closing["to"] + closing["bcc"] and closing["bcc"] == ["AceAlpha"]
+    board(env, "set", "demo", "BoldBeta", "--desired", "left")
+    assert "retired" not in board(env, "members", "demo", "--from", "CoolChief", "--to", "all").stderr  # off the roster
+
+
 def test_standby_and_folders_left_to_others(env, tmp_path):
     work, _ = team(env, tmp_path)
     board(env, "plan", "demo", "task", "t1", "--title", "check", "--owner", "BoldBeta", "--status", "done", "--from", "CoolChief")

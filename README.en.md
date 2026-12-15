@@ -72,6 +72,7 @@ orrery-board posts grayscott --id 8830                # read earlier posts that 
 
 - `{{now}}` in a post's subject or body (`--subject`, `--body-file`) becomes the time the JSON was made (such as `03:48 JST`).
 - Putting someone in `--to` whom neither the subject nor the body names gives a note (to only let them know, the copy reaches them anyway).
+- A member the dashboard shows as retired is left out of both to and bcc, with a note (ORRERY Mail refuses a message that names a retired agent). `set <name> <member> --desired left` takes it off the roster.
 - The automatic notices ORRERY sends the coordinator in a child's name (a notice not confirmed delivered, text left in an input box, a stalled turn, a prompt waiting for a person), and the task mail the dashboard sends a child it starts, do not count as mail outside the board (`posts --id` labels them, such as `[ORRERY notice]`).
 - `posts` narrows with `--since`, `--from`, `--grep`, `--oldest-first` and `--json`.
 - The dashboard returns only the newest 200 messages per pair of agents. The board keeps the posts it has seen once in `posts.json` in the board's folder, so older posts that a busy pair has pushed out can still be shown (those pushed out before it saw them cannot).
