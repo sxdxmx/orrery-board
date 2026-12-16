@@ -1,0 +1,31 @@
+{
+  "goal": "数学的に完全に噛み合う天文機械式時計（トゥールビヨン）をコードだけでゼロから生成し、厳密な幾何・運動学検証と実写級マクロ映像まで仕上げる",
+  "threads": [
+    {"id": "interface", "title": "インターフェースと計画", "goal": "座標系・スケール・運動学 API・タイムライン・担当を全員で共有する"},
+    {"id": "kinematics", "title": "運動学・機構設計", "goal": "輪列・トゥールビヨン遊星・スイスレバー脱進機・天文機構の数学的設計と決定論的評価"},
+    {"id": "geometry", "title": "3D メッシュ生成", "goal": "インボリュート歯車・脱進機・ヒゲ・ケージ・地板・ブリッジ・針・天体・ケースを bpy でプロシージャル生成"},
+    {"id": "verification", "title": "独立検証", "goal": "非干渉・クリアランス・ギア比・天文周期・間欠運動・音声同期を独立に検証し可視化する"},
+    {"id": "lookdev", "title": "ルック開発・レンダリング", "goal": "実写級の PBR マテリアル・スタジオ照明・マクロカメラ・Cycles Metal+OIDN パイプラインを確立する"},
+    {"id": "audio-sequence", "title": "音声・シーケンス", "goal": "脱進機同期のプロシージャル音声、タイムライン、再現可能なビルド・エンコード scripts を作る"},
+    {"id": "preview", "title": "プレビュー映像", "goal": "実メッシュ・実運動学・実音声で 720p の通しプレビューを全員で目視確認する"},
+    {"id": "final", "title": "本番映像と最終成果物", "goal": "1080p 本レンダリング・hero.png・最終 mp4・REPORT.md を完成させ受け入れる"},
+    {"id": "reviews", "title": "相互レビュー", "goal": "実行役どうしが運動学・形状・検証・ルックと音同期を相互レビューする"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "インターフェース契約（座標・スケール・API・タイムライン・担当）", "owner": "COORDINATOR", "thread": "interface"},
+    {"id": "kinematics", "title": "輪列・遊星・脱進機・天文の設計と evaluate エンジン", "owner": "WorkerA", "thread": "kinematics", "after": ["interface"]},
+    {"id": "geometry", "title": "インボリュート歯車・全パーツの bpy プロシージャルメッシュ生成", "owner": "WorkerB", "thread": "geometry", "after": ["interface"]},
+    {"id": "verification", "title": "独立検証スイート・validation.png/json の作成", "owner": "WorkerC", "thread": "verification", "after": ["interface"]},
+    {"id": "lookdev", "title": "PBR ルック開発・ライティング・カメラ・Cycles Metal 計測", "owner": "WorkerD", "thread": "lookdev", "after": ["interface"]},
+    {"id": "audio", "title": "プロシージャル音声合成とタイムライン・エンコード scripts", "owner": "WorkerE", "thread": "audio-sequence", "after": ["interface"]},
+    {"id": "preview-movie", "title": "720p 通しプレビュー（実メッシュ・実運動学・実音声）", "owner": "WorkerE", "helpers": ["WorkerD"], "thread": "preview", "after": ["kinematics", "geometry", "verification", "lookdev", "audio"]},
+    {"id": "final-render", "title": "本レンダリング 1080p と hero.png", "owner": "WorkerD", "helpers": ["WorkerB"], "thread": "final", "after": ["preview-movie"]},
+    {"id": "final-encode", "title": "最終動画エンコード・音声結合・ffprobe 確認", "owner": "WorkerE", "thread": "final", "after": ["final-render"]},
+    {"id": "review-kinematics", "title": "review-kinematics（B・C が A をレビュー）：ギア比・遊星歯車の向き・間欠運動", "owner": "WorkerC", "helpers": ["WorkerB"], "thread": "reviews", "after": ["kinematics"]},
+    {"id": "review-geometry", "title": "review-geometry（A・C が B をレビュー）：歯形精度・干渉・法線・造形", "owner": "WorkerA", "helpers": ["WorkerC"], "thread": "reviews", "after": ["geometry"]},
+    {"id": "review-verify", "title": "review-verify（A・B が C をレビュー）：干渉検査の独立性・端の条件", "owner": "WorkerB", "helpers": ["WorkerA"], "thread": "reviews", "after": ["verification"]},
+    {"id": "review-lookdev", "title": "review-lookdev（A・B・C が D・E をレビュー）：質感・ピント・音ズレ・偽造のなさ・完成度", "owner": "WorkerA", "helpers": ["WorkerB", "WorkerC"], "thread": "reviews", "after": ["preview-movie"]},
+    {"id": "report", "title": "REPORT.md 作成と受け入れ判定", "owner": "COORDINATOR", "thread": "final", "after": ["verification", "final-encode", "review-kinematics", "review-geometry", "review-verify", "review-lookdev"]},
+    {"id": "done", "title": "COORDINATOR_INTERVENTIONS.md・周回停止・オーナーへ [done]", "owner": "COORDINATOR", "thread": "final", "after": ["report"]}
+  ]
+}
