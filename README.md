@@ -226,7 +226,7 @@ orrery-board serve --with DeftGalileo   # http://127.0.0.1:8797/ を開く（--p
 
 読むだけのページです．10 秒ごとに更新します（タブが裏にあるあいだは止まります）．
 
-手で起動したビュワーは，Mac を再起動すると止まったままになります．macOS では，同じオプションに `--autostart` を足すと，今すぐと，ログインのたびに起動します（止まっても起動し直す LaunchAgent になります）．やめるときは `orrery-board serve --no-autostart` です．同じ番号の port で別のビュワーが動いているときは，先に止めてください．
+手で起動したビュワーは，Mac を再起動すると止まったままになります．macOS では，同じオプションに `--autostart` を足すと，今すぐと，ログインのたびに起動します（止まっても起動し直す LaunchAgent になります）．やめるときは `orrery-board serve --no-autostart` です．同じ番号の port で別のビュワーが動いているときは，先に止めてください．macOS は LaunchAgent に `~/Documents` などの中を読ませないので，LaunchAgent は `~/Library/Application Support/orrery-board/autostart` に置いた写しを動かします．orrery-board を更新したら，同じコマンドをもう一度実行して写しを新しくしてください．
 
 ```sh
 orrery-board serve --with DeftGalileo --autostart   # log は ~/Library/Logs/orrery-board-viewer.log

@@ -226,7 +226,7 @@ orrery-board serve --with DeftGalileo   # open http://127.0.0.1:8797/ (--port ch
 
 A read-only page. It refreshes every 10 seconds, and pauses while the tab is in the background.
 
-A viewer started by hand stays stopped after the Mac restarts. On macOS, add `--autostart` to the same options to start it now and at every login, as a LaunchAgent that restarts it if it stops. `orrery-board serve --no-autostart` removes it. If another viewer runs on the same port, stop that one first.
+A viewer started by hand stays stopped after the Mac restarts. On macOS, add `--autostart` to the same options to start it now and at every login, as a LaunchAgent that restarts it if it stops. `orrery-board serve --no-autostart` removes it. If another viewer runs on the same port, stop that one first. macOS keeps a LaunchAgent from reading `~/Documents` and similar folders, so the LaunchAgent runs a copy kept in `~/Library/Application Support/orrery-board/autostart`: after updating orrery-board, run the same command again to refresh it.
 
 ```sh
 orrery-board serve --with DeftGalileo --autostart   # log: ~/Library/Logs/orrery-board-viewer.log

@@ -4127,6 +4127,9 @@ def board_list(live=None):
         except SystemExit as error:
             boards.append({"name": name, "error": str(error)})
             continue
+        except OSError as error:  # a folder this process may not read (macOS keeps ~/Documents from LaunchAgents)
+            boards.append({"name": name, "error": "cannot read its files: %s" % (error.strerror or error)})
+            continue
         plan, current = normal_plan(plan), current_members(members)
         tasks = [task for task in plan["tasks"] if task.get("status") != "dropped"]
         stamps = [(directory / file).stat().st_mtime for file in BOARD_FILES if (directory / file).exists()]
@@ -4409,6 +4412,12 @@ def port_in_use(port):
         return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
+def autostart_copy():
+    """Where serve --autostart keeps its own copy of the viewer: macOS does not let a LaunchAgent read files under
+    ~/Documents, ~/Desktop or ~/Downloads, where a checkout often lives, so the LaunchAgent runs a copy kept here."""
+    return Path.home() / "Library" / "Application Support" / "orrery-board" / "autostart"
+
+
 def set_autostart(args):
     """serve --autostart / --no-autostart: a LaunchAgent that runs this viewer at every login and keeps it running.
     The viewer is otherwise started by hand, so a restart of the Mac left it stopped."""
@@ -4416,12 +4425,13 @@ def set_autostart(args):
         sys.exit("--autostart writes a macOS LaunchAgent; elsewhere start the viewer from your session's own startup "
                  "(a systemd --user unit, for one)")
     plist = Path.home() / "Library" / "LaunchAgents" / (VIEWER_LABEL + ".plist")
-    domain = "gui/%d" % os.getuid()
+    domain, copy = "gui/%d" % os.getuid(), autostart_copy()
     subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, VIEWER_LABEL)], capture_output=True, text=True)
     if args.no_autostart:
         removed = plist.exists()
         if removed:
             plist.unlink()
+        shutil.rmtree(copy, ignore_errors=True)
         print("autostart %s: %s" % ("removed" if removed else "was not set", plist))
         return
     for _ in range(20):  # bootout returns before launchd has stopped the old viewer
@@ -4430,7 +4440,12 @@ def set_autostart(args):
         time.sleep(0.25)
     else:
         sys.exit("port %d is in use (another viewer?): stop it first, then run this again" % args.port)
-    argv = [sys.executable, os.path.realpath(__file__), "serve", "--port", str(args.port)]
+    checkout = Path(__file__).resolve().parent.parent
+    shutil.rmtree(copy, ignore_errors=True)  # a fresh copy each time: run --autostart again after an update
+    for part in ("bin", "viewer", "skills"):
+        if (checkout / part).is_dir():
+            shutil.copytree(str(checkout / part), str(copy / part))
+    argv = [sys.executable, str(copy / "bin" / "orrery-board"), "serve", "--port", str(args.port)]
     for option, value in (("--with", args.extra), ("--tailnet-host", args.tailnet_host), ("--tailnet-user", args.tailnet_user)):
         if value:
             argv += [option, value]
@@ -4447,6 +4462,7 @@ def set_autostart(args):
         sys.exit("wrote %s, but launchctl bootstrap failed: %s" % (plist, (started.stderr or started.stdout).strip()))
     print("autostart set: the viewer runs now and at every login: http://127.0.0.1:%d/ (%s; log %s; "
           "remove: orrery-board serve --no-autostart)" % (args.port, plist, log))
+    print("it runs a copy of this viewer kept in %s: after updating orrery-board, run this command again" % copy)
 
 
 def cmd_serve(args):

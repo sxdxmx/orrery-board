@@ -2336,13 +2336,18 @@ def test_serve_autostart_writes_and_removes_a_launch_agent(env, tmp_path):
     import plistlib
     data = plistlib.loads(agent.read_bytes())
     assert data["Label"] == "local.orrery-board.viewer" and data["RunAtLoad"] and data["KeepAlive"]
-    assert data["ProgramArguments"][1:] == [os.path.realpath(CLI), "serve", "--port", str(port), "--with", "DeftGalileo"]
+    copy = Path(env["HOME"]) / "Library" / "Application Support" / "orrery-board" / "autostart"
+    # The LaunchAgent runs its own copy: macOS keeps a LaunchAgent from reading a checkout under ~/Documents.
+    assert data["ProgramArguments"][1:] == [str(copy / "bin" / "orrery-board"), "serve", "--port", str(port),
+                                            "--with", "DeftGalileo"]
+    assert (copy / "viewer" / "index.html").read_bytes() == (ROOT / "viewer" / "index.html").read_bytes()
+    assert "run this command again" in result.stdout
     lines = calls.read_text().splitlines()
     assert lines[0] == "bootout gui/%d/local.orrery-board.viewer" % os.getuid()
     assert lines[1] == "bootstrap gui/%d %s" % (os.getuid(), agent)
 
     result = board(env, "serve", "--no-autostart")
-    assert "autostart removed" in result.stdout and not agent.exists()
+    assert "autostart removed" in result.stdout and not agent.exists() and not copy.exists()
     assert "was not set" in board(env, "serve", "--no-autostart").stdout
 
     with socket.socket() as busy:  # another viewer holds the port: nothing is written
@@ -2351,3 +2356,22 @@ def test_serve_autostart_writes_and_removes_a_launch_agent(env, tmp_path):
         result = board(env, "serve", "--port", str(busy.getsockname()[1]), "--autostart", check=False)
     assert result.returncode != 0 and "is in use" in result.stderr and not agent.exists()
     assert board(env, "serve", "--autostart", "--no-autostart", check=False).returncode != 0
+
+
+def test_viewer_board_list_keeps_going_past_a_board_it_cannot_read(env, tmp_path):
+    readable, hidden = tmp_path / "work", tmp_path / "hidden"
+    for folder, name in ((readable, "demo"), (hidden, "locked")):
+        folder.mkdir()
+        board(env, "init", name, "--dir", str(folder), "--goal", "ship it", "--coordinator", "CoolChief", "--no-annotate")
+    (hidden / ".orrery-board").chmod(0)  # as a LaunchAgent finds a board under ~/Documents
+    try:
+        script = ("import importlib.machinery as m, importlib.util as u, json\n"
+                  "l = m.SourceFileLoader('board', %r); s = u.spec_from_loader('board', l); b = u.module_from_spec(s)\n"
+                  "l.exec_module(b); print(json.dumps(b.board_list()))" % str(CLI))
+        found = json.loads(subprocess.run([PYTHON, "-c", script], env=env, capture_output=True, text=True,
+                                          check=True, timeout=30).stdout)
+    finally:
+        (hidden / ".orrery-board").chmod(0o755)
+    by_name = {entry["name"]: entry for entry in found}
+    assert by_name["demo"]["goal"] == "ship it"
+    assert by_name["locked"]["error"].startswith("cannot read its files")
