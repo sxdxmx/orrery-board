@@ -22,6 +22,7 @@ import gzip
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -64,7 +65,10 @@ EXIT_CODE = re.compile(r"(?<![A-Za-z0-9])exit(?:\s*[=:]\s*|(?:ed with |[ _]?)(?:
 FAILED_RUN_HOURS = 24  # a run that ended with a failing exit code and was taken off the roster without a word: flagged this long
 JUST_ENDED_MINUTES = 10  # a run whose log was written this recently before its process ended: its member is likely checking it
 NEW_RUN_MINUTES = 5  # a run this new may not have made its log yet
-NOTE_FLAGS = ("run_just_ended", "log_pending")  # flags that only tell: nothing to do yet, so no warning and no round item
+NOTE_FLAGS = ("run_just_ended", "log_pending", "folder_elsewhere")  # flags that only tell: no warning and no round item
+# Harnesses whose agents write only inside their own folder (and what ORRERY adds for them): Codex runs in its
+# workspace-write sandbox, and dsh's shell writes its folder and /tmp. A Claude agent has no such limit.
+FOLDER_BOUND = ("codex", "codex-cli", "dsh")
 COMPACT_MARKS = {"claude": '"compact_boundary"', "dsh": '"compaction/end"'}  # a summarized conversation, as each record notes it
 DONE_MINUTES = 5  # a [done] post this old with no change to its sender's tasks in the plan around it is worth a reminder
 DONE_BEFORE_MINUTES = 15  # a change this long before the post still counts: marked done first, then reported
@@ -142,6 +146,8 @@ POSTS_SECONDS = float(os.environ.get("ORRERY_BOARD_POSTS_SECONDS", 8))  # an ope
 CLOSED_POSTS_SECONDS = 600  # a closed board's posts barely change: gathered at most this often
 FULL_GATHER_SECONDS = 600  # pairs with a member who has left are asked again at most this often (they hardly change)
 PROCESS_SECONDS = float(os.environ.get("ORRERY_BOARD_PROCESS_SECONDS", 5))  # one ps call serves every run check this long
+RESUME_SETTLE_SECONDS = float(os.environ.get("ORRERY_BOARD_RESUME_SETTLE_SECONDS", 8))  # after resume, a question on a
+# member's screen (Codex asks whether to trust the folder again) shows within a few seconds: look once after this long
 HEALTH_SECONDS = float(os.environ.get("ORRERY_BOARD_HEALTH_SECONDS", 8))  # the mail watcher's health, asked at most this often
 
 
@@ -1167,6 +1173,52 @@ def own_post(agent):
     return max(own, key=lambda mail: mail.get("ts_unix") or 0).get("id") if own else None
 
 
+def inside(path, root):
+    """Whether ``path`` is ``root`` or lies under it, after both are resolved."""
+    path, root = (os.path.realpath(os.path.expanduser(str(value))) for value in (path, root))
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def agentstack_settings(*names):
+    """ORRERY's own settings, as its launcher reads them for the next launch: each name from ~/.agentstack/env.sh
+    (as the installer writes it: export NAME='value'), else from the environment; empty when neither has it. env.sh
+    comes first because a running shell keeps the value it started with, which a later edit of env.sh does not reach."""
+    env_file = Path(os.environ.get("AGENTSTACK_HOME") or Path.home() / ".agentstack") / "env.sh"
+    try:
+        text = env_file.read_text()
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    values = {}
+    for name in names:
+        found = re.search(r"^export %s=(.*)$" % re.escape(name), text, re.M)
+        if found:
+            try:
+                words = shlex.split(found.group(1))
+            except ValueError:
+                words = []
+            values[name] = words[0] if words else ""
+        else:
+            values[name] = os.environ.get(name, "")
+    return values
+
+
+def folder_flag(record, item, folder):
+    """A note when a member that writes only inside its own folder works outside the board's folder: it cannot write
+    the board's files (seen when a Codex member that works in another folder had to write the board's logs). Codex
+    may also write the project key folder and AGENTSTACK_CODEX_ADD_DIRS, which ORRERY adds for its children."""
+    if record.get("desired") == "left" or not item:
+        return None
+    harness, cwd = item.get("harness") or item.get("program") or "", item.get("cwd")
+    if harness not in FOLDER_BOUND or not cwd or inside(folder, cwd):
+        return None
+    if harness != "dsh":
+        settings = agentstack_settings("AGENTSTACK_PROJECT_KEY", "AGENTSTACK_CODEX_ADD_DIRS")
+        roots = [settings["AGENTSTACK_PROJECT_KEY"]] + settings["AGENTSTACK_CODEX_ADD_DIRS"].split(":")
+        if any(root and inside(folder, root) for root in roots):
+            return None
+    return {"code": "folder_elsewhere", "cwd": cwd, "folder": str(folder), "harness": harness}
+
+
 def member_flags(record, item, now_ts=None, implied=None, blocked=False, helps=False, waits=False, working_since=None):
     """What about a current member is worth a look; ``item`` is its dashboard row (None when unknown), ``implied``
     the status its plan tasks imply, ``blocked`` whether the mail watcher cannot reach it, ``helps`` whether it
@@ -1214,6 +1266,10 @@ FLAG_TEXT = {"blocked": "blocked", "not_listed": "not on the dashboard",
              "unanswered": "idle; woken by #{id} {minutes} min ago; no post, task, run or roster change of its own since",
              "mail_blocked": "a notice is not confirmed delivered: if text is left in its input box, press Enter there (clears once it reads that mail)",
              "on_prompt": "waits at a prompt on its screen; answer it in its terminal (posts reach it as copies meanwhile)",
+             "folder_elsewhere": "works in {cwd}, outside the board folder {folder}: a {harness} agent writes only in its own "
+                                 "folder, so it cannot write the board's files (Codex: add the folder to "
+                                 "AGENTSTACK_CODEX_ADD_DIRS in ~/.agentstack/env.sh and start it again; or give that work "
+                                 "to a member that works in the folder)",
              "eta_passed": "task {task} is {minutes} min past its ETA",
              "woken_quiet": "woken by #{id} from {sender} outside the board, though it is bcc-only",
              "log_quiet": "its run log has not been written for {minutes} min",
@@ -1771,6 +1827,9 @@ def member_rows(name, directory, board, members, plan):
             state += "/" + item["act_state"]
         flags = [] if closed else member_warnings(agent, record, item, now_ts, plan, blocked, last_posts.get(agent),
                                                   working.get(agent))
+        elsewhere = None if closed else folder_flag(record, item, directory.parent.parent)
+        if elsewhere:
+            flags.append(elsewhere)
         due = epoch(record.get("rules_due")) if record.get("rules_due") else None
         if (due is not None and read and not closed and board.get("coordinator") == agent
                 and record.get("desired") != "left" and rules_read.get(agent, 0) < due):
@@ -2599,8 +2658,30 @@ def cmd_resume(args):
         wake = [coordinator] if coordinator in resumed and caller != coordinator else resumed
         print("resumed agents wait until woken; post on the board to the ones that should work now:")
         print("  orrery-board members %s --from %s --to %s" % (args.name, caller or "<you>", ",".join(wake)))
+        resumed_checks(directory, records, resumed)  # tells only: the resume itself went through
     if problems:
         sys.exit(1)
+
+
+def resumed_checks(directory, records, resumed):
+    """After a resume, what may still keep a member from working: a question on its screen (Codex asks again whether
+    to trust the folder, and waits there) and a folder it cannot write. Prints each."""
+    time.sleep(RESUME_SETTLE_SECONDS)
+    live = live_states() or {}
+    asked = [agent for agent in resumed if (live.get(agent) or {}).get("act_state") in PROMPT_STATES]
+    for agent in asked:
+        print("question   %s: waits at a question on its screen (a resumed Codex agent asks again whether to trust "
+              "its folder): answer it in the cockpit or its terminal" % agent)
+    rows = {agent: live.get(agent) or {} for agent in resumed}
+    codex = [agent for agent in resumed if agent not in asked
+             and (rows[agent].get("harness") or rows[agent].get("program")) in ("codex", "codex-cli")]
+    if codex:
+        print("note: %s may still stop at Codex's folder-trust question: status shows it as waiting at a prompt"
+              % ", ".join(codex))
+    for agent in resumed:
+        note = folder_flag(records[agent], live.get(agent), directory.parent.parent)
+        if note:
+            print("note       %s: %s" % (agent, flag_text(note)))
 
 
 def cmd_restart(args):
@@ -4317,12 +4398,67 @@ def mark(name):
     return found[1] if found and found[0].startswith("image/svg") else None
 
 
+VIEWER_LABEL = "local.orrery-board.viewer"  # the LaunchAgent that serve --autostart writes
+
+
+def port_in_use(port):
+    """Whether something already answers on 127.0.0.1:``port``."""
+    import socket
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def set_autostart(args):
+    """serve --autostart / --no-autostart: a LaunchAgent that runs this viewer at every login and keeps it running.
+    The viewer is otherwise started by hand, so a restart of the Mac left it stopped."""
+    if sys.platform != "darwin":
+        sys.exit("--autostart writes a macOS LaunchAgent; elsewhere start the viewer from your session's own startup "
+                 "(a systemd --user unit, for one)")
+    plist = Path.home() / "Library" / "LaunchAgents" / (VIEWER_LABEL + ".plist")
+    domain = "gui/%d" % os.getuid()
+    subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, VIEWER_LABEL)], capture_output=True, text=True)
+    if args.no_autostart:
+        removed = plist.exists()
+        if removed:
+            plist.unlink()
+        print("autostart %s: %s" % ("removed" if removed else "was not set", plist))
+        return
+    for _ in range(20):  # bootout returns before launchd has stopped the old viewer
+        if not port_in_use(args.port):
+            break
+        time.sleep(0.25)
+    else:
+        sys.exit("port %d is in use (another viewer?): stop it first, then run this again" % args.port)
+    argv = [sys.executable, os.path.realpath(__file__), "serve", "--port", str(args.port)]
+    for option, value in (("--with", args.extra), ("--tailnet-host", args.tailnet_host), ("--tailnet-user", args.tailnet_user)):
+        if value:
+            argv += [option, value]
+    log = Path.home() / "Library" / "Logs" / "orrery-board-viewer.log"
+    environment = {key: os.environ[key] for key in ("PATH", "ORRERY_BOARD_HOME", "ORRERY_BOARD_DASHBOARD", "AGENTSTACK_HOME",
+                                                    "AGENTSTACK_PORT") if os.environ.get(key)}
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with plist.open("wb") as out:
+        plistlib.dump({"Label": VIEWER_LABEL, "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": True,
+                       "EnvironmentVariables": environment, "StandardOutPath": str(log), "StandardErrorPath": str(log)}, out)
+    started = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+    if started.returncode != 0:
+        sys.exit("wrote %s, but launchctl bootstrap failed: %s" % (plist, (started.stderr or started.stdout).strip()))
+    print("autostart set: the viewer runs now and at every login: http://127.0.0.1:%d/ (%s; log %s; "
+          "remove: orrery-board serve --no-autostart)" % (args.port, plist, log))
+
+
 def cmd_serve(args):
     extra, lock = agent_list(args.extra), threading.Lock()
     tailnet_host = (args.tailnet_host or "").rstrip(".")
     tailnet_users = {user.strip() for user in (args.tailnet_user or "").split(",") if user.strip()}
     if bool(tailnet_host) != bool(tailnet_users):
         sys.exit("--tailnet-host and --tailnet-user go together")
+    if args.autostart and args.no_autostart:
+        sys.exit("--autostart and --no-autostart: choose one")
+    if args.autostart or args.no_autostart:
+        return set_autostart(args)
     seen_users, pictures, packed = set(), {}, {}
 
     def picture(key, fetch):
@@ -4903,6 +5039,10 @@ def main(argv=None):
     p.add_argument("--with", dest="extra", help="comma-separated agents outside the boards whose posts to show too (their tokens are not counted)")
     p.add_argument("--tailnet-host", help="this machine's tailnet name, when tailscale serve forwards to the viewer")
     p.add_argument("--tailnet-user", help="comma-separated tailnet logins that may open the viewer through tailscale serve")
+    p.add_argument("--autostart", action="store_true",
+                   help="macOS: instead of serving here, start this viewer (with these options) now and at every login, "
+                        "as a LaunchAgent that restarts it if it stops")
+    p.add_argument("--no-autostart", action="store_true", help="macOS: stop that LaunchAgent and remove it")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("skill", help="print the board's rules (the skill) for an agent to read; --coordinator adds the coordinator's")

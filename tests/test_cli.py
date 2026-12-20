@@ -29,7 +29,8 @@ def env(tmp_path):
             # Nothing listens on port 9: annotation and live state fail fast and are reported, not fatal.
             "ORRERY_BOARD_DASHBOARD": "http://127.0.0.1:9",
             # Each change shows at once (the viewer's own caching has its own test).
-            "ORRERY_BOARD_POSTS_SECONDS": "0", "ORRERY_BOARD_HEALTH_SECONDS": "0", "ORRERY_BOARD_PROCESS_SECONDS": "0"}
+            "ORRERY_BOARD_POSTS_SECONDS": "0", "ORRERY_BOARD_HEALTH_SECONDS": "0", "ORRERY_BOARD_PROCESS_SECONDS": "0",
+            "ORRERY_BOARD_RESUME_SETTLE_SECONDS": "0"}
 
 
 def board(env, *args, check=True):
@@ -64,6 +65,7 @@ class FakeDashboard:
         self.messages = []  # one row per recipient, as the Mail database keeps them
         self.health = {"status": "green", "stuck_recipients": [], "blocked_recipients": [], "stalled_recipients": []}
         self.calls = []
+        self.after_resume = {}  # fields a member's row takes once resumed (a question on its screen)
         self.agent_lists = 0  # how often /api/agents was asked
         self.edge_calls = 0  # how often /api/edge-messages was asked
         self.edge_down = False  # /api/edge-messages fails while its agents still answer
@@ -141,6 +143,7 @@ class FakeDashboard:
         if row.get("resume_capability") not in ("ready", "verification_required"):
             return 400, {"ok": False, "error": "refused", "resume_capability": row.get("resume_capability")}
         row.update(running=True, category="agent", act_state="wait", resume_capability="not_required")
+        row.update(self.after_resume.get(payload["session"], {}))
         return 200, {"ok": True, "actions": ["resume-command-accepted"]}
 
     def posted(self, path):
@@ -2268,3 +2271,83 @@ def test_usage_limits_are_read_only_when_asked(env, tmp_path):
 
     board(env, "close", "demo", "--why", "done", *chief)
     assert board(env, "rounds", "demo", "--quota", "on", *chief, check=False).returncode != 0
+
+
+def test_status_and_resume_tell_about_a_folder_outside_and_a_question_on_screen(env, tmp_path):
+    work, elsewhere = tmp_path / "work", tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _, fake = team(env, tmp_path,
+                   live("CoolChief", harness="claude-code", cwd=str(elsewhere)),  # Claude writes anywhere: no note
+                   live("AceAlpha", harness="codex", cwd=str(elsewhere)),
+                   live("BoldBeta", program="codex-cli", cwd=str(work)))
+
+    def notes():
+        rows = json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+        return {row["agent"]: [flag for flag in row["flags"] if flag["code"] == "folder_elsewhere"] for row in rows}
+
+    found = notes()
+    assert [flag["cwd"] for flag in found["AceAlpha"]] == [str(elsewhere)]
+    assert found["CoolChief"] == [] and found["BoldBeta"] == []
+    text = board(env, "status", "demo").stdout
+    assert "· works in %s, outside the board folder" % elsewhere in text and "AGENTSTACK_CODEX_ADD_DIRS" in text
+
+    # A folder ORRERY adds for its Codex children counts as writable, from the environment or from env.sh.
+    env["AGENTSTACK_CODEX_ADD_DIRS"] = "%s:%s" % (tmp_path / "nothing-here", work)
+    assert notes()["AceAlpha"] == []
+    del env["AGENTSTACK_CODEX_ADD_DIRS"]
+    settings = Path(env["HOME"]) / ".agentstack" / "env.sh"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("export AGENTSTACK_PROJECT_KEY='%s'\nexport AGENTSTACK_CODEX_ADD_DIRS='%s'\n" % (tmp_path / "p", work))
+    env["AGENTSTACK_CODEX_ADD_DIRS"] = ""  # a shell started before env.sh changed keeps the old value: env.sh wins
+    assert notes()["AceAlpha"] == []
+    fake.rows["AceAlpha"]["harness"] = "dsh"  # dsh's shell writes only its own folder: added folders do not help
+    assert [flag["harness"] for flag in notes()["AceAlpha"]] == ["dsh"]
+    settings.unlink()
+    fake.rows["AceAlpha"]["harness"] = "codex"
+
+    # After a reboot: resume names the member waiting at a question and the Codex members that may stop at one.
+    for agent in ("CoolChief", "AceAlpha", "BoldBeta"):
+        fake.rows[agent].update(running=False, category="gone", act_state=None, resume_capability="ready")
+    fake.after_resume["AceAlpha"] = {"act_state": "ask"}
+    result = board(env, "resume", "demo")
+    assert "question   AceAlpha: waits at a question on its screen" in result.stdout
+    assert "note: BoldBeta may still stop at Codex's folder-trust question" in result.stdout
+    assert "note       AceAlpha: works in %s" % elsewhere in result.stdout
+    assert "CoolChief may" not in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="serve --autostart writes a macOS LaunchAgent")
+def test_serve_autostart_writes_and_removes_a_launch_agent(env, tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    calls = tmp_path / "launchctl.log"
+    launchctl = tools / "launchctl"
+    launchctl.write_text("#!/bin/sh\necho \"$@\" >> '%s'\n" % calls)
+    launchctl.chmod(0o755)
+    env["PATH"] = "%s:%s" % (tools, env["PATH"])
+    import socket
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        port = spare.getsockname()[1]
+    agent = Path(env["HOME"]) / "Library" / "LaunchAgents" / "local.orrery-board.viewer.plist"
+
+    result = board(env, "serve", "--port", str(port), "--with", "DeftGalileo", "--autostart")
+    assert "autostart set" in result.stdout and "orrery-board serve --no-autostart" in result.stdout
+    import plistlib
+    data = plistlib.loads(agent.read_bytes())
+    assert data["Label"] == "local.orrery-board.viewer" and data["RunAtLoad"] and data["KeepAlive"]
+    assert data["ProgramArguments"][1:] == [os.path.realpath(CLI), "serve", "--port", str(port), "--with", "DeftGalileo"]
+    lines = calls.read_text().splitlines()
+    assert lines[0] == "bootout gui/%d/local.orrery-board.viewer" % os.getuid()
+    assert lines[1] == "bootstrap gui/%d %s" % (os.getuid(), agent)
+
+    result = board(env, "serve", "--no-autostart")
+    assert "autostart removed" in result.stdout and not agent.exists()
+    assert "was not set" in board(env, "serve", "--no-autostart").stdout
+
+    with socket.socket() as busy:  # another viewer holds the port: nothing is written
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        result = board(env, "serve", "--port", str(busy.getsockname()[1]), "--autostart", check=False)
+    assert result.returncode != 0 and "is in use" in result.stderr and not agent.exists()
+    assert board(env, "serve", "--autostart", "--no-autostart", check=False).returncode != 0

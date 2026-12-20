@@ -187,6 +187,8 @@ orrery-board resume grayscott                         # 動いていないメン
 - `pause` は，作業中の人をターンが終わるまで最大 `--wait` 秒待ってから終了します．`--wait` がないとき，作業中の人と印のない人は終了せず，一覧に出します（終了コード 1）．`--dry-run` で何をするかだけを見られます．
 - `resume` は再起動のあとも使えます．戻った人は起こされるまで待っているので，窓口役に再開を投稿します（コマンドが投稿の宛先を出します）．
 - 戻せるかどうかは ORRERY が決めます（`resume_capability`）．子の記録の保持は 30 日です（`AGENTSTACK_CHILD_RESUME_RETENTION_DAYS`）．
+- `resume` は最後に数秒待って，画面で質問を待っているメンバーを出します．戻った Codex は，フォルダを信頼するかをもう一度聞いて止まることがあります．cockpit か端末で答えてください．
+- 自分のフォルダの中にしか書けないメンバー（Codex，dsh）が掲示板のフォルダの外で動いているときは，`resume` と `status` が知らせます．掲示板のファイルを書けないためです．Codex なら，そのフォルダを `~/.agentstack/env.sh` の `AGENTSTACK_CODEX_ADD_DIRS` に足して起動し直すか，その仕事をフォルダの中で動くメンバーに回します．
 
 ## 引き継ぎ（新しい agent に仕事を渡す）
 
@@ -223,6 +225,12 @@ orrery-board serve --with DeftGalileo   # http://127.0.0.1:8797/ を開く（--p
 ```
 
 読むだけのページです．10 秒ごとに更新します（タブが裏にあるあいだは止まります）．
+
+手で起動したビュワーは，Mac を再起動すると止まったままになります．macOS では，同じオプションに `--autostart` を足すと，今すぐと，ログインのたびに起動します（止まっても起動し直す LaunchAgent になります）．やめるときは `orrery-board serve --no-autostart` です．同じ番号の port で別のビュワーが動いているときは，先に止めてください．
+
+```sh
+orrery-board serve --with DeftGalileo --autostart   # log は ~/Library/Logs/orrery-board-viewer.log
+```
 
 - 投稿は，いくつのページで開いていても，開いている掲示板で 8 秒に 1 回（閉じた掲示板は 10 分に 1 回）だけ集めます．退役したメンバーとの組は 10 分に 1 回だけ問い合わせます．
 - 中身が変わっていなければ，ページは「変わっていない」（304）だけを受け取ります．送るときは gzip で縮めます．

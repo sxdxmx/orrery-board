@@ -187,6 +187,8 @@ orrery-board resume grayscott                         # bring back the members t
 - `pause` waits up to `--wait` seconds for a working member's turn to end before exiting it. Without `--wait`, working members and unmarked ones are not exited but listed (exit code 1). `--dry-run` only shows what it would do.
 - `resume` also works after a reboot. Members come back waiting until they are woken, so post the resumption as the coordinator (the command prints the recipients).
 - ORRERY decides whether a member can come back (`resume_capability`). A child's record is kept for 30 days (`AGENTSTACK_CHILD_RESUME_RETENTION_DAYS`).
+- `resume` waits a few seconds at the end and names the members waiting at a question on their screen. A resumed Codex agent may ask again whether to trust its folder and wait there: answer it in the cockpit or its terminal.
+- `resume` and `status` tell when a member that writes only inside its own folder (Codex, dsh) works outside the board's folder, since it cannot write the board's files. For Codex, add that folder to `AGENTSTACK_CODEX_ADD_DIRS` in `~/.agentstack/env.sh` and start it again, or give the work to a member that works in the folder.
 
 ## Hand-over (passing work to a new agent)
 
@@ -223,6 +225,12 @@ orrery-board serve --with DeftGalileo   # open http://127.0.0.1:8797/ (--port ch
 ```
 
 A read-only page. It refreshes every 10 seconds, and pauses while the tab is in the background.
+
+A viewer started by hand stays stopped after the Mac restarts. On macOS, add `--autostart` to the same options to start it now and at every login, as a LaunchAgent that restarts it if it stops. `orrery-board serve --no-autostart` removes it. If another viewer runs on the same port, stop that one first.
+
+```sh
+orrery-board serve --with DeftGalileo --autostart   # log: ~/Library/Logs/orrery-board-viewer.log
+```
 
 - However many pages are open, an open board's posts are gathered at most once every 8 seconds (a closed board's once every 10 minutes); pairs with a retired member are asked only once every 10 minutes.
 - When nothing changed, the page gets only "not modified" (304); what is sent is gzipped.
