@@ -137,7 +137,7 @@
 - 作ったら名簿に入れる：`orrery-board add tourbillon-watch <子> --role <役割> --owns <担当ファイル…> --task "担当を1行で" --brief-file <渡した依頼文>`
 - 子の task には、次の 5 行を必ず入れる：
   - 「掲示板 tourbillon-watch のメンバーです。掲示板の決まりを orrery-board skill で読んで従ってください。」
-  - 「掲示板に送るときは、返事や見廻役への報告も含めて毎回 orrery-board members tourbillon-watch --from <自分> --to <相手> --subject "…" --body-file <本文> を実行し、出力の topic・to・bcc・subject・body_md をそのまま send_message に使ってください。」
+  - 「掲示板に送るときは、返事や見廻役への報告も含めて毎回 orrery-board members tourbillon-watch --from <自分> --to <相手> --subject "…" --body-file <本文> を実行し、出力の JSON を（wake があればそれも含めて）丸ごと、そのまま send_message に使ってください。」
   - 「ほかの実行役（4 体）とは、見廻役を通さずに掲示板で直接相談してください。見廻役に送るのは、実行役どうしで決まらないことと、仕上がりの報告だけです。」
   - 「コマンドの時間の上限（dsh なら 120 秒）を超えそうな実行は orrery-board launch tourbillon-watch <自分> --log out/<名前>.log --running "…" --for <作業> -- <コマンド> で流してからターンを終えてください（ターンが終わっても止まらず、名簿にも書かれ、ログの最後に ALL_DONE が出ます）。」
   - 「Blender のヘッドレス実行・Metal レンダリング・スケールの落とし穴は、BRIEF.md の『道具』の節にあります。」

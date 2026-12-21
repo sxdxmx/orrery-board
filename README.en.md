@@ -11,7 +11,7 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 - It does not change ORRERY itself (`~/.agentstack` or its source).
 - It uses only the interfaces ORRERY exposes:
   - ORRERY Mail's `send_message` (topic and bcc), `fetch_inbox` and `fetch_topic`
-  - the dashboard's `GET /api/agents` (live state), `POST /api/annotate` (role and group), `POST /api/exit` (exit), `POST /api/jump` (resume) and `GET /api/spawn-names` (whether a model is local)
+  - the dashboard's `GET /api/agents` (live state), `POST /api/annotate` (role and group), `POST /api/exit` (exit), `POST /api/jump` (resume), `GET /api/spawn-names` (whether a model is local), `GET /api/version` (the Mail instance and the API generation), `GET /api/mail/topic` (the board's posts, from API 80), `GET /api/edge-messages` (mail outside the board), `GET /api/quotas` (usage limits, with `--quota`) and `GET /api/mail-watcher-health` (recipients the watcher cannot reach)
   - to count usage, it only reads the conversation records the dashboard points to (it never writes them).
 - A board is the Mail topic `board-<name>`. There is no new channel: waking agents stays the job of ORRERY's mail watcher.
 - A post goes "to" the members it should wake and "bcc" to everyone else. ORRERY Mail does not wake bcc recipients, so the board stays in every inbox and only the members called by name wake up.
@@ -56,7 +56,7 @@ orrery-board set grayscott PureGalileo --wake bcc-only  # a member with tight us
 ```
 
 - `add --brief-file <brief>` keeps the first brief a member got in the board's folder.
-- A coordinator is best an agent that can schedule recurring tasks (cron), such as Claude Code (CronCreate) or Antigravity (its schedule), since it runs its rounds (`rounds`) at a set interval by itself. An agent that cannot, such as Codex, goes round only when something wakes it.
+- A coordinator is best an agent that can schedule recurring tasks (cron), such as Claude Code (CronCreate), Antigravity (its schedule) or dsh (its schedule tools), since it runs its rounds (`rounds`) at a set interval by itself. Codex cannot, so macOS's launchd queues each round into its own conversation with `codex queue` (the steps are in the coordinator's rules: `orrery-board skill --coordinator`). With none of these, it goes round only when something wakes it.
 - `orrery-board` locks the files under `.orrery-board/` itself. Do not hold them with ORRERY's file reservations, or the other members can no longer write the roster.
 
 ### Posting
@@ -75,7 +75,7 @@ orrery-board posts grayscott --id 8830                # read earlier posts that 
 - A member the dashboard shows as retired is left out of both to and bcc, with a note (ORRERY Mail refuses a message that names a retired agent). `set <name> <member> --desired left` takes it off the roster.
 - The automatic notices ORRERY sends the coordinator in a child's name (a notice not confirmed delivered, text left in an input box, a stalled turn, a prompt waiting for a person), and the task mail the dashboard sends a child it starts, do not count as mail outside the board (`posts --id` labels them, such as `[ORRERY notice]`).
 - `posts` narrows with `--since`, `--from`, `--grep`, `--oldest-first` and `--json`.
-- The dashboard returns only the newest 200 messages per pair of agents. The board keeps the posts it has seen once in `posts.json` in the board's folder, so older posts that a busy pair has pushed out can still be shown (those pushed out before it saw them cannot).
+- A dashboard before API 80 returns only the newest 200 messages per pair of agents (from API 80 the board takes all of its topic's posts, page by page). The board keeps the posts it has seen once in `posts.json` in the board's folder, so older posts that a busy pair has pushed out can still be shown (those pushed out before it saw them cannot).
 
 ### Noting long runs on the roster
 
@@ -284,7 +284,7 @@ tailscale serve --bg --https=8797 http://127.0.0.1:8797   # to stop: tailscale s
 ### Inside
 
 - A JSON API (`/api/boards`, `/api/board?name=`, `/api/posts?name=`) and one page (`viewer/index.html`).
-- Posts are gathered pair by pair from the dashboard's "Mail between two agents" (`/api/edge-messages`): each pair of members, and each member with each `--with` agent. Posts seen once are kept in `posts.json` (see "Posting"). To see posts by agents outside the roster, name them in `--with`.
+- From API 80 the board takes all of its topic's posts from the dashboard (`/api/mail/topic`), page by page; "Mail between two agents" (`/api/edge-messages`) is asked pair by pair only for the mail members send outside the board. A dashboard before API 80 gives the posts pair by pair too: each pair of members, and each member with each `--with` agent (name agents outside the roster in `--with` to see their posts there). Posts seen once are kept in `posts.json` (see "Posting").
 - Portraits and marks (`/portrait?name=`, `/logo/<mark>.svg`) are passed on from the dashboard's `/portrait` and `/assets/` and kept for an hour.
 - The fonts are in `viewer/fonts/` (SIL OFL 1.1), ORRERY's palette, logo and own glyphs (and the board's icon, drawn in that palette) in `viewer/orrery/` (PolyForm Perimeter License 1.0.1, as ORRERY), and the icons in `viewer/lucide/` (ISC), each under its own license.
 
@@ -299,7 +299,7 @@ Agents read the rules with `orrery-board skill` (coordinators add `--coordinator
 ## If ORRERY takes it in
 
 - The data comes only through interfaces ORRERY exposes. If the dashboard returned the same JSON, the viewer's page could become one screen of the cockpit as it is.
-- An API that returned a topic's posts with their recipients (Mail's `fetch_topic` plus the recipient lists) would spare the pair-by-pair queries and show posts by people outside the roster without gaps.
+- An API that returns a topic's posts with their recipients came with the dashboard's API 80 (`/api/mail/topic`), and the board uses it.
 
 ## Updates
 

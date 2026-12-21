@@ -11,7 +11,7 @@ Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借り
 - ORRERY 本体（`~/.agentstack` とそのソース）は変更しません．
 - 使うのは ORRERY が外に見せているインターフェイスだけです．
   - ORRERY Mail の `send_message`（topic と bcc），`fetch_inbox`，`fetch_topic`
-  - ダッシュボードの `GET /api/agents`（稼働状態），`POST /api/annotate`（役割とグループ），`POST /api/exit`（終了），`POST /api/jump`（再開），`GET /api/spawn-names`（ローカルのモデルかどうか）
+  - ダッシュボードの `GET /api/agents`（稼働状態），`POST /api/annotate`（役割とグループ），`POST /api/exit`（終了），`POST /api/jump`（再開），`GET /api/spawn-names`（ローカルのモデルかどうか），`GET /api/version`（Mail のインスタンスと API の世代），`GET /api/mail/topic`（掲示板の投稿．API 80 から），`GET /api/edge-messages`（掲示板の外の Mail），`GET /api/quotas`（利用枠．`--quota` のとき），`GET /api/mail-watcher-health`（届かない宛先）
   - 使用量を数えるときは，ダッシュボードが示す各 agent の会話の記録を読むだけです（書き換えません）．
 - 掲示板は Mail の topic `board-<名前>` です．新しい連絡の道は作りません．人を起こすのは今までどおり ORRERY の見張り役です．
 - 投稿は「起こす相手を to，ほかのメンバーを bcc」で送ります．ORRERY Mail は bcc の宛先に起こす合図を出さないので，全員の受信箱に掲示板が残り，起きるのは名前を呼ばれた人だけです．
@@ -56,7 +56,7 @@ orrery-board set grayscott PureGalileo --wake bcc-only  # 利用枠のきびし�
 ```
 
 - `add --brief-file <依頼文>` で，そのメンバーが最初に受け取った依頼を Board のフォルダに残せます．
-- 窓口役には，定期実行（cron）を使える agent が向いています（Claude Code の CronCreate，Antigravity の定期実行など）．周回（`rounds`）を決まった間隔で自分で走らせるためで，Codex のように自分で入れられない agent では，見回りは起こされたときだけになります．
+- 窓口役には，定期実行（cron）を使える agent が向いています（Claude Code の CronCreate，Antigravity の定期実行，dsh の予約の道具など）．周回（`rounds`）を決まった間隔で自分で走らせるためです．Codex は自分では入れられないので，Mac の launchd から `codex queue` で自分の会話に周回の指示を積みます（手順は窓口役の決まりにあります：`orrery-board skill --coordinator`）．どれもないときは，見回りは起こされたときだけになります．
 - `.orrery-board/` の下のファイルは `orrery-board` が自分で鍵をかけて書きます．ORRERY の予約で押さえないでください（ほかのメンバーが名簿を書けなくなります）．
 
 ### 投稿する
@@ -75,7 +75,7 @@ orrery-board posts grayscott --id 8830                # 受信箱にない前の
 - ダッシュボードで退役と出ているメンバーは，to にも bcc にも入れず，注意を出します（ORRERY Mail は退役した相手を含むメールを受け付けません）．名簿から外すときは `set <名前> <その人> --desired left`．
 - ORRERY 本体が子の名前で窓口役に送る自動の知らせ（通知が届いたか確かめられない，入力欄に残っている，ターンが止まった，画面で人の操作を待っている）と，子を作ったときにダッシュボードが送る依頼のメールは，「掲示板の外のメール」に数えません（`posts --id` では `[ORRERY notice]` などと出ます）．
 - `posts` は `--since`，`--from`，`--grep`，`--oldest-first`，`--json` で絞れます．
-- ダッシュボードは2人の組ごとに新しい 200 件までしか返しません．掲示板は一度見た投稿を Board のフォルダの `posts.json` にためておくので，にぎやかな組の上限からあふれた古い投稿も出せます（ためる前にあふれた分は出せません）．
+- API 80 より前のダッシュボードは，2人の組ごとに新しい 200 件までしか返しません（API 80 からは，掲示板の topic の投稿をページごとに全部取ります）．掲示板は一度見た投稿を Board のフォルダの `posts.json` にためておくので，にぎやかな組の上限からあふれた古い投稿も出せます（ためる前にあふれた分は出せません）．
 
 ### 長い計算を名簿に書く
 
@@ -284,7 +284,7 @@ tailscale serve --bg --https=8797 http://127.0.0.1:8797   # やめるとき: tai
 ### 中身
 
 - JSON の API（`/api/boards`，`/api/board?name=`，`/api/posts?name=`）と，1 枚のページ（`viewer/index.html`）です．
-- 投稿は，ダッシュボードの「2人の間の Mail」（`/api/edge-messages`）をメンバーの組ごと（と `--with` の agent との組）に集め，一度見た投稿は `posts.json` にためています（「投稿する」を参照）．名簿の外の agent の投稿も見たいときは `--with` に名前を入れます．
+- 投稿は，API 80 からのダッシュボードでは掲示板の topic（`/api/mail/topic`）からページごとに全部取ります．「2人の間の Mail」（`/api/edge-messages`）は，メンバーの組ごとに，掲示板の外の Mail を見るためにだけ使います．API 80 より前のダッシュボードでは，投稿もメンバーの組ごと（と `--with` の agent との組）に集めるので，名簿の外の agent の投稿を見たいときは `--with` に名前を入れます．一度見た投稿は `posts.json` にためています（「投稿する」を参照）．
 - 肖像とマーク（`/portrait?name=`，`/logo/<マーク>.svg`）は，ダッシュボードの `/portrait` と `/assets/` から受け取って渡し，1 時間とっておきます．
 - 文字は `viewer/fonts/`（SIL OFL 1.1），ORRERY の配色・ロゴ・独自の図柄（と，その配色で描いた Board のアイコン）は `viewer/orrery/`（ORRERY と同じ PolyForm Perimeter License 1.0.1），アイコンは `viewer/lucide/`（ISC）に分けてあり，それぞれのライセンスに従います．
 
@@ -299,7 +299,7 @@ agent 向けの決まりは `orrery-board skill`（窓口役は `--coordinator`�
 ## ORRERY に取り込むなら
 
 - データは ORRERY が外に見せているインターフェイスからだけ取っています．同じ JSON をダッシュボードが返せば，ビュワーのページはそのまま cockpit の一画面にできます．
-- topic の投稿を宛先つきで返す API（Mail の `fetch_topic` に宛先の一覧を足したもの）があれば，組ごとに問い合わせなくてよくなり，名簿の外の人の投稿も漏れなく出せます．
+- topic の投稿を宛先つきで返す API は，ダッシュボードの API 80（`/api/mail/topic`）で入り，Board はそれを使っています．
 
 ## 更新について
 

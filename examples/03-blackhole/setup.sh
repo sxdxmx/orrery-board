@@ -28,7 +28,15 @@ PY
 # The brief names ~/black-hole; another folder takes its place there.
 SHOWN="$DIR"
 case "$DIR" in "$HOME"/*) SHOWN="~${DIR#"$HOME"}" ;; esac
-sed "s#~/black-hole#$SHOWN#g" "$HERE/BRIEF.md" > "$DIR/BRIEF.md"
+python3 - "$HERE/BRIEF.md" "$DIR/BRIEF.md" '~/black-hole' "$SHOWN" <<'PY'
+# A folder name with & or # in it stays as it is (a sed expression would read them).
+import sys
+source, target, old, new = sys.argv[1:]
+with open(source, encoding="utf-8") as text:
+    brief = text.read().replace(old, new)
+with open(target, "w", encoding="utf-8") as out:
+    out.write(brief)
+PY
 cp "$HERE/plan.json" "$DIR/plan.json"
 printf '.venv/\n__pycache__/\n.pytest_cache/\nout/\n' > "$DIR/.gitignore"
 if git -C "$DIR" init -q && git -C "$DIR" add BRIEF.md plan.json .gitignore \

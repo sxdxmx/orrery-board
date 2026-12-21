@@ -82,7 +82,7 @@
 - 子を作る：実行役を 2 体、新しく作る。`/delegate` の skill の手順で、provider `<provider>`、model `<model>`、harness `<harness>`、dir `~/karman-vortex`、parent は自分の名前で作る（作者は native の手順で `POST /api/spawn` に provider `strata-256k`、model `qwen3.8-flash-next-iq3_xxs`、harness `dsh` を使った）。今の環境でこの指定が使えるかを `GET /api/spawn-names` で確かめ、起動に失敗したら無断で別のモデルに切り替えない。作ったら `orrery-board add karman <子> --role <役割> --owns <担当ファイル…> --task "担当を1行で" --brief-file <渡した依頼文>`。
   - 子の task には、次の 4 行を必ず入れる。
     - 「掲示板 karman のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。」
-    - 「掲示板に送るときは、返事や見廻役への報告も含めて毎回 `orrery-board members karman --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の topic・to・bcc・subject・body_md をそのまま send_message に使ってください。」
+    - 「掲示板に送るときは、返事や見廻役への報告も含めて毎回 `orrery-board members karman --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON を（wake があればそれも含めて）丸ごと、そのまま send_message に使ってください。」
     - 「相方（もう 1 体）とは、見廻役を通さずに掲示板で直接相談してください。見廻役に送るのは、2 人で決まらないことと、仕上がりの報告だけです。」
     - 「60 秒を超えそうな計算は `nohup .venv/bin/python -u <スクリプト> > out/<名前>.log 2>&1 &` で裏に流し、`echo $!` の番号を `orrery-board set karman <自分> --running "…" --log out/<名前>.log --pid <番号> --for <作業>` に書いてからターンを終えてください。`--pid` が断られたら（ps の使えないサンドボックスなど）`--pid` なしで書き、計算の最後にログへ `ALL_DONE` を出してください。」
 - 担当は下の段取りを基本とする。担当ファイルを明確にし、同じファイルを無断で同時に編集しない。相方の成果物の不具合は、まず相方に直接伝える。設計やインターフェースの変更も直接相談する。

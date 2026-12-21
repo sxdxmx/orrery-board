@@ -19,7 +19,7 @@
 - 子を作る：ワーカーを 2 体。`/delegate` の skill の手順で、provider `<provider>`、model `<model>`、harness `<harness>`、dir `~/gray-scott`、parent は自分の名前で作る（作者は native の手順で `POST /api/spawn` に provider `strata-256k`、model `qwen3.8-flash-next-iq3_xxs`、harness `dsh` を使った）。作ったら `orrery-board add grayscott <子> --role <役割> --owns <担当ファイル…> --task "担当を1行で" --brief-file <渡した依頼文>`。
   - 子の task には、次の 3 行を必ず入れる。
     - 「掲示板 grayscott のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。」
-    - 「掲示板に送るときは、返事も含めて毎回 `orrery-board members grayscott --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の topic・to・bcc・subject・body_md をそのまま send_message に使ってください。」
+    - 「掲示板に送るときは、返事も含めて毎回 `orrery-board members grayscott --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON を（wake があればそれも含めて）丸ごと、そのまま send_message に使ってください。」
     - 「相方（もう 1 体）とは、案内役を通さずに掲示板で直接相談してください。案内役に送るのは、2 人で決まらないことと、仕上がりの報告だけです。」
   - dsh の子には、次の 1 行も入れるとよい（dsh の bash は 60 秒ほどで打ち切られることがある）。
     - 「60 秒を超えそうな計算は `nohup .venv/bin/python -u <スクリプト> > out/<名前>.log 2>&1 &` で裏に流し、`echo $!` の番号を `orrery-board set grayscott <自分> --running "…" --log out/<名前>.log --pid <番号> --for <作業>` に書いてからターンを終えてください。」

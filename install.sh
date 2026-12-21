@@ -46,4 +46,23 @@ for pair in "${LINKS[@]}"; do
         echo "$(done_word linked) $link -> $target"
     fi
 done
+# The viewer's autostart copy (serve --autostart) does not follow this checkout: say when it is another version.
+COPY="$HOME/Library/Application Support/orrery-board/autostart"
+if ! $UNINSTALL && [ -f "$COPY/meta.json" ]; then
+    python3 - "$REPO" "$COPY" <<'PY' || true
+import hashlib, json, pathlib, sys
+def fingerprint(root):
+    digest = hashlib.sha256()
+    for part in ("bin/orrery-board", "viewer/index.html"):
+        try:
+            digest.update((pathlib.Path(root) / part).read_bytes())
+        except OSError:
+            digest.update(b"-")
+    return digest.hexdigest()[:12]
+here, copy = fingerprint(sys.argv[1]), json.loads((pathlib.Path(sys.argv[2]) / "meta.json").read_text()).get("fingerprint")
+if copy != here:
+    print("note: the viewer's autostart copy (%s) is not this checkout (%s): run orrery-board serve --autostart again, "
+          "with the options it was set with" % (copy, here), file=sys.stderr)
+PY
+fi
 exit "$status"

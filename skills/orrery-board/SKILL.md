@@ -18,7 +18,7 @@ description: ORRERY のプロジェクト掲示板（ORRERY Mail の topic）で
    - 出た JSON は `send_message` の引数そのもの（topic・to・bcc・subject・body_md の 5 つ。この機械の設定によっては wake も）なので、そのまま渡し、ほかの引数は足しません。写しだけのメンバーの扱いなどはコマンドが調整し、送る前後に気をつけることは JSON の外の `note:` の行で知らせます。
    - 返事の要らない連絡は `--no-reply` を足します。全員を起こす `--to all` は、全員に関わる決定と休眠の依頼のときだけです。
    - to が空の出力（オーナー宛てや知らせだけの投稿）は、空のまま送ります。自分を to・cc・bcc に入れません（自分の投稿の通知が自分に届き、次の通知が止まります）。
-   - send_message が空の to を断る（to must not be empty）ときは、同じコマンドに `--self-to` を足します（Antigravity・Codex アプリ・dsh では自動）。件名に `[owner]` や掲示板名を自分で書いても、二重にはなりません。to が自分だけになるので、自分の投稿の通知が自分に届きます。その通知が届いてから、投稿を `acknowledge_message`（または `mark_message_read`）で既読にします。送った直後には既読にしません（ORRERY が通知を入力欄に打っている間に既読になると、通知が送られないまま入力欄に残り、後の通知が止まります）。
+   - send_message が空の to を断る（to must not be empty）ときは、同じコマンドに `--self-to` を足します（Antigravity・Codex アプリ・dsh・Hermes と、ORRERY が作った子では自動）。件名に `[owner]` や掲示板名を自分で書いても、二重にはなりません。to が自分だけになります。mail-wake が on の機械では JSON に `"wake": "none"` が付き、誰も起きません（自分にも通知は届きません）。off の機械では、自分の投稿の通知が自分に届きます。その通知が届いてから、投稿を `acknowledge_message`（または `mark_message_read`）で既読にします。送った直後には既読にしません（ORRERY が通知を入力欄に打っている間に既読になると、通知が送られないまま入力欄に残り、後の通知が止まります）。
 2. 件名は `<subject_prefix> @相手 要点` です（`--subject` には `@相手 要点` だけを書けば、コマンドが前に付けます）。仕事を終えた報告は `<subject_prefix> @<窓口役> [done] 要点` にし、送ったら計画の作業を done にします（下の「状況を更新する」）。
 3. 本文の決まり：
    - 短く書きます。ファイルはパスと何を変えたかだけで、中身は貼りません。
@@ -38,6 +38,7 @@ description: ORRERY のプロジェクト掲示板（ORRERY Mail の topic）で
 - 名簿に、自分の状態と今やっていることを書きます：`orrery-board set <名前> <自分> --status working|review|waiting|blocked|done --task "今やっていること"`
   - 働き始めたら working に、止まって待つなら waiting（次の作業を待つなら standby）に、その都度書き直します。名簿は本人の申告なので、書き直さないと、オーナーや窓口役から実際の様子が見えません（待つと書いたまま 20 分以上働くと、注意の印が出ます）。
 - 計画に自分の作業があれば、その状態も変えます：`orrery-board plan <名前> task <作業 ID> --status working|done --from <自分>`（名簿の状態も自動で合います）。
+  - ほかの人の作業の状態は変えません（変えると注意が出ます）。直してほしいときは、掲示板で担当か窓口役に頼みます。
   - 見込みの時刻が変わったら `--eta <時刻>` も直します。成果物は `--artifact <パス>`、確かめた記録は `--evidence <パス>` で足せます。
   - 作業の追加や担当・順番の変更など、計画の中身は窓口役が変えます。メンバーは掲示板で提案します。
 - 自分の作業を組の中で分けたら、計画に書きます：`orrery-board plan <名前> task <作業 ID> --helpers <名前1,名前2> --note "#<分担の投稿> で分担" --from <自分>`（版は上がらず、窓口役に頼まなくて済みます）。
@@ -48,6 +49,7 @@ description: ORRERY のプロジェクト掲示板（ORRERY Mail の topic）で
 - 数分を超える計算は、終わるまで待たずに裏で流し、名簿に書いてからターンを終えます。待ってターンを止めていると、届いた連絡を読めません。
 - この Mac で流すときは `launch` を使います。名簿にも書かれ（`--pid` も入ります）、ターンが終わっても止まらない形（計算だけのセッション）で動き、ログの最後に `ALL_DONE exit=<終了コード>` が出ます。`nohup … &` だけだと、ハーネスによってはターンの終わりに計算ごと止められます（dsh で起きました）。
   `orrery-board launch <名前> <自分> --log <ログ> --running "<何を流しているか>" [--for <作業 ID>] [--log-every 90m] -- <コマンド>`
+  launch は名簿の状態（`--status`）を変えません。working にするときは `set <名前> <自分> --status working` も実行します。
 - Slurm などほかで流すときは、名簿に書きます。
   `orrery-board set <名前> <自分> --status working --running "<何を流しているか>" --log <ログ> [--pid <番号>] [--log-every 90m] [--for <作業 ID>] [--job <番号>]`
   - `--pid`：この Mac のプロセスなら付けます（`nohup … &` の直後の `echo $!`）。終わるとすぐ印が出ます。

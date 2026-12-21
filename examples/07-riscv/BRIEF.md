@@ -155,7 +155,7 @@
 - 窓口役の決まりにある CronCreate・CronList・CronDelete は、あなたの定期実行の道具に読み替える（dsh なら `schedule_create`・`schedule_list`・`schedule_delete`。dsh の予約は、セッションを再開しても残る）。
 - 例 06（橋）で分かったこと：
   - **オーナーへの投稿**：dsh では `--to owner` の出力の `to` に自分が入る（そのままでは空の `to` を断られるため）。自分に届いた通知は、届いてから既読（acknowledge）にする。届く前に既読にすると、通知が取り残される。
-  - **計画を入れるとき**：`plan apply` は、`--announce --body-file <本文>` を付けて、投稿まで 1 回で出す。あとから別の投稿を結ぶ（`link`）ことはできない。
+  - **計画を入れるとき**：`plan apply` は、`--announce --body-file <本文>` を付けて、投稿まで 1 回で出す。送ったら、得た番号で `orrery-board plan riscv-os link --post <番号>` と版を結ぶ（版の上がらない `[plan] v<版>+:` の投稿は結ばない）。
   - **送り先**：知らせるだけの相手は bcc（`members` が自動で入れる）、動いてほしい相手だけ `--to`。6 体では特に大事。
   - **止まった計算**：`orrery-board rounds` は、掲示板の上の状態（未返信・未投稿）しか見ない。計算が途中で死んでいる、ハングしているといった止まり方は出てこないので、周回のときに、走っている実行のログも見る。
   - **一度仕上がったあと**：オーナーから作業の追加があったら、消した周回の予約を入れ直す。
@@ -172,7 +172,7 @@
 
 子の task には、次の 5 行を必ず入れる。
 - 「掲示板 riscv-os のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。」
-- 「掲示板に送るときは、返事や見廻役への報告も含めて毎回 `orrery-board members riscv-os --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の topic・to・bcc・subject・body_md をそのまま send_message に使ってください。」
+- 「掲示板に送るときは、返事や見廻役への報告も含めて毎回 `orrery-board members riscv-os --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON を（wake があればそれも含めて）丸ごと、そのまま send_message に使ってください。」
 - 「ほかの実行役（4 体）とは、見廻役を通さずに掲示板で直接相談してください。見廻役に送るのは、実行役どうしで決まらないことと、仕上がりの報告だけです。」
 - 「120 秒を超えそうな実行は `orrery-board launch riscv-os <自分> --log out/<名前>.log --running "…" --for <作業> -- <コマンド>` で流してからターンを終えてください（ターンが終わっても止まらず、名簿にも書かれ、ログの最後に ALL_DONE が出ます）。」
 - 「ゲストのビルドの道具と落とし穴（浮動小数点が使えない、memcpy を自分で用意する、など）は、BRIEF.md の『道具』の節にあります。」

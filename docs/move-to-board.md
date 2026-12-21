@@ -20,7 +20,7 @@ ORRERY で，オーケストレーター役の agent が子を作って進めて
 - orrery-board を入れておきます（README の「入れ方」）．Claude・Codex・Antigravity の agent には skill として入ります．skill の仕組みのない DeepSeek や Strata の agent は，`orrery-board skill` で決まりを読みます．
 - 決めておくこと：
   - 掲示板の名前（例 `nlfem`）と作業フォルダ．
-  - 窓口役：ふつうは今のオーケストレーターです．定期実行（cron）を使える agent が向いています（Claude Code の CronCreate，Antigravity の定期実行など）．Codex のように自分で定期実行を入れられない agent では，見回りは起こされたときだけになります．
+  - 窓口役：ふつうは今のオーケストレーターです．定期実行（cron）を使える agent が向いています（Claude Code の CronCreate，Antigravity の定期実行，dsh の予約の道具など）．Codex は Mac の launchd から `codex queue` で周回の指示を受けます（手順は `orrery-board skill --coordinator`）．どれもないときは，見回りは起こされたときだけになります．
   - メンバー：今動いている子のうち，掲示板に入れる人．
 - 今までのやりとりは，それぞれの受信箱に残ります．掲示板を始める前のメールは，「掲示板の外のメール」に数えません．
 

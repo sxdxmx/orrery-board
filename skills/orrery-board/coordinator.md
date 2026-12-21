@@ -10,8 +10,8 @@ SKILL.md の決まりに加えて、窓口役はこれに従います。どの�
 - 子を `/delegate` で作ったら、すぐに：`orrery-board add <名前> <子> --role <役割> --owns <担当ファイル…> --task "担当を1行で" --brief-file <渡した依頼文>`（すでに動いている agent も同じ）。
   - 子の task には次の 2 行を必ず入れます。依頼の要点も掲示板に投稿します。
     - 「掲示板 <名前> のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。」（skill の仕組みのない DeepSeek や Strata の子も、コマンドなら読めます）
-    - 「掲示板に送るときは、返事も含めて毎回 `orrery-board members <名前> --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON（topic・to・bcc・subject・body_md）をそのまま send_message の引数に使ってください。」
-- 窓口役は `fetch_topic` で掲示板の全投稿を読めます。bcc の付け忘れに気づいたら、送り主に知らせます。
+    - 「掲示板に送るときは、返事も含めて毎回 `orrery-board members <名前> --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON を（wake があればそれも含めて）丸ごと、そのまま send_message の引数に使ってください。」
+- 窓口役は `orrery-board posts <名前>` で掲示板の全投稿を読めます（ORRERY が作った子の Mail には `fetch_topic` がないことがあります）。bcc の付け忘れに気づいたら、送り主に知らせます。
 - 利用枠のきびしいメンバーは `set <名前> <その人> --wake bcc-only` にします（写しだけ届き、`--force-wake` のときだけ起こします）。担当フォルダの中に別の人の担当フォルダがあるときは `set <名前> <外側の人> --except <内側>` にします。
 - 子は使い回し、ラウンドの終わりに消しません。
 
@@ -64,7 +64,7 @@ SKILL.md の決まりに加えて、窓口役はこれに従います。どの�
 
 ### Codex の窓口役の周回（macOS）
 
-Codex には定期実行の道具がないので、Mac の launchd から Codex CLI の `codex queue` で、自分の会話に周回の指示を積みます。開いている自分の画面がそれを受け取って動きます。`<名前>` は掲示板、`<自分>` は自分の名前です。
+Codex には定期実行の道具がないので、Mac の launchd から Codex CLI の `codex queue` で、自分の会話に周回の指示を積みます。開いている自分の画面がそれを受け取って動きます。`<名前>` は掲示板、`<自分>` は自分の名前です。workspace-write のサンドボックスで動いている Codex は `~/Library/LaunchAgents/` に書けないので、2 と 3 はオーナーに頼みます。
 1. 自分の会話の ID と CODEX_HOME を確かめます。
    - 会話の ID：`curl -s "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/agents" | python3 -c 'import json,sys; print(next(r["history_session_id"] for r in json.load(sys.stdin)["agents"] if r["name"] == "<自分>"))'`
    - CODEX_HOME：`echo "$CODEX_HOME"`（空なら、下の `CODEX_HOME=…` の引数を入れません）。codex の場所は `command -v codex` で確かめます。
@@ -72,6 +72,7 @@ Codex には定期実行の道具がないので、Mac の launchd から Codex 
    - Label：`local.orrery-board.<名前>.<自分>.rounds`
    - ProgramArguments：`/usr/bin/env`、`CODEX_HOME=<1 の値>`、`<codex の絶対パス>`、`queue`、`--thread`、`<1 の会話の ID>`、`--message`、`【<名前> 周回】<自分> が窓口役のときだけ orrery-board rounds <名前> --from <自分> を 1 回実行し、出た項目だけ手当てする。窓口役でなければ何もしない。`
    - StartInterval：`--every` と同じ秒数（30m なら 1800）。StandardOutPath と StandardErrorPath は `~/Library/Logs/` の下にします。
+   - EnvironmentVariables：PATH に codex と node のある場所を入れます（Homebrew の codex は node で動き、launchd の既定の PATH には入っていません。例：`/opt/homebrew/bin:/usr/bin:/bin`）。
    - `--resume` は付けません。画面が閉じているとき、ORRERY の外で会話を動かし始めてしまうからです（付けなければ、画面を開き直したときに受け取ります）。
 3. 入れます：`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.orrery-board.<名前>.<自分>.rounds.plist`
 4. 確かめます：`launchctl print gui/$(id -u)/local.orrery-board.<名前>.<自分>.rounds`。次の周回の時刻に自分が起こされるのを見届けます。

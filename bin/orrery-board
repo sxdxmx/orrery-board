@@ -10,7 +10,8 @@ tells a poster whom to wake and whom to copy, lets any member read the board's e
 everyone's state from the dashboard with warnings for stalls and overlapping files, hands a member's work
 to a new agent, pauses and resumes the team, adds up each member's token use, and serves a read-only
 viewer for people. It uses only public interfaces (dashboard ``/api/agents``, ``/api/annotate``,
-``/api/exit``, ``/api/jump``, ``/api/spawn-names``, ``/api/edge-messages``, ``/api/mail-watcher-health``, and
+``/api/exit``, ``/api/jump``, ``/api/spawn-names``, ``/api/version``, ``/api/mail/topic`` (API 80 on),
+``/api/edge-messages``, ``/api/quotas``, ``/api/mail-watcher-health``, and
 ``/portrait`` and ``/assets/`` for the viewer's pictures) and never changes ``~/.agentstack``; ``usage`` reads only the usage numbers in the conversation records that the dashboard
 points to.
 Written for Python 3.9 (macOS /usr/bin/python3).
@@ -3604,7 +3605,8 @@ def resumed_checks(directory, records, resumed):
     codex = [agent for agent in resumed if agent not in asked and codex_like(live.get(agent) or {})]
     if codex:
         print("note: %s may still stop at Codex's folder-trust question (\"Trust this folder?\", answered with Enter): "
-              "status shows it as waiting at a prompt" % ", ".join(codex))
+              "status shows it as waiting at a prompt once the dashboard recognizes that screen (look at it in the cockpit "
+              "if unsure)" % ", ".join(codex))
     for agent in resumed:
         note = folder_flag(records[agent], live.get(agent), directory.parent.parent)
         if note:
@@ -3837,7 +3839,7 @@ def brief_text(name, agent, reason=None):
     # The board's own record says who coordinates; a role can read "窓口役 + coordinator" or anything else.
     coordinator = board.get("coordinator") == agent or record.get("role") == "coordinator"
     if coordinator:
-        history = "前の投稿は fetch_topic（topic %s）か `orrery-board posts %s` で読めます。" % (board["topic"], name)
+        history = "前の投稿は `orrery-board posts %s` で読めます（fetch_topic が使えるなら topic %s でも）。" % (name, board["topic"])
     else:
         history = ("受信箱にない前の投稿も `orrery-board posts %s` で読めます（1 件の全文は `--id <番号>`）。"
                    "分からないことは窓口役 %s に聞いてください。" % (name, board.get("coordinator") or "-"))
