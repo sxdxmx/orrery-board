@@ -2930,3 +2930,95 @@ def test_posts_fails_alike_with_and_without_json_when_one_number_is_not_found(en
     for extra in ((), ("--json",)):
         result = board(env, "posts", "demo", "--id", "623", "899", *extra, check=False)
         assert result.returncode == 1 and "899" in result.stderr
+
+
+# ── round 1, HeartyMendel's REVIEW-r1b: the last ends ──
+
+def test_pause_looks_again_after_its_wait_before_it_exits(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"),
+                      live("AceAlpha", act_state="work", session_action_revision="rev1"))
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    process = subprocess.Popen([PYTHON, str(CLI), "pause", "demo", "--from", "CoolChief", "--wait", "20"], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    board(env, "set", "demo", "AceAlpha", "--desired", "active")  # it takes its pause back while pause waits
+    fake.rows["AceAlpha"].update(act_state="wait")
+    out, _err = process.communicate(timeout=60)
+    assert "changed    AceAlpha" in out and fake.posted("/api/exit") == []
+    assert roster_of(work)["AceAlpha"]["desired"] == "active"
+
+
+def test_an_init_that_makes_nothing_leaves_no_registration(env, tmp_path):
+    work = tmp_path / "work"
+    folder = work / ".orrery-board" / "demo"
+    folder.mkdir(parents=True)
+    (folder / "plan-history.jsonl").write_text('{"kind": "init", "version": 1}\n', encoding="utf-8")
+    result = board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--no-annotate", check=False)
+    assert result.returncode != 0
+    registry = Path(env["ORRERY_BOARD_HOME"]) / "boards.json"
+    assert "demo" not in (json.loads(registry.read_text()) if registry.exists() else {})
+
+
+def test_a_closed_board_on_another_mail_still_reads_as_a_record(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    fake.messages = post_rows(541, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] last", "x", 1)
+    board(env, "decide", "demo", "--quote", "we stop here", "--from", "CoolChief")
+    board(env, "posts", "demo")
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    before = (folder / "board.json").read_text()
+    fake.instance = "instance-b"
+    assert board(env, "status", "demo").returncode == 0
+    assert "we stop here" in board(env, "decide", "demo", "--list").stdout
+    assert "#541" in board(env, "posts", "demo").stdout  # the posts it kept, not gathered on the other Mail
+    assert (folder / "board.json").read_text() == before
+
+
+def test_the_viewer_does_not_show_another_mails_kept_posts_while_the_dashboard_is_down(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    fake.messages = post_rows(551, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 1)
+    board(env, "posts", "demo")
+    folder = work / ".orrery-board" / "demo"
+    bound = json.loads((folder / "board.json").read_text())
+    bound["mail_instance_id"] = "instance-b"  # restored from a backup of another Mail's board
+    (folder / "board.json").write_text(json.dumps(bound), encoding="utf-8")
+    server, fetch = viewer(dict(env, ORRERY_BOARD_DASHBOARD="http://127.0.0.1:9"))
+    try:
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and data["stale"] and data["posts"] == []
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_the_viewer_opens_a_closed_board_on_another_mail_from_what_it_kept(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    fake.messages = post_rows(561, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] last", "x", 1)
+    board(env, "posts", "demo")
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    fake.instance = "instance-b"  # the same names on the other Mail are other agents
+    fake.rows["AceAlpha"].update(act_state="work", model="other-agents-model")
+    server, fetch = viewer(env)
+    try:
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and data["stale"] and [post["id"] for post in data["posts"]] == [561]
+        status, data = fetch("/api/board?name=demo")
+        assert status == 200 and all(member["live"] is None for member in data["members"])
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_decide_list_reads_the_decisions_without_asking_the_mail(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    board(env, "decide", "demo", "--quote", "keep going", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    bound = json.loads((folder / "board.json").read_text())
+    bound.pop("mail_instance_id", None)  # a board from before the record
+    (folder / "board.json").write_text(json.dumps(bound), encoding="utf-8")
+    fake.instance = "instance-b"
+    assert "keep going" in board(env, "decide", "demo", "--list").stdout
+    assert "mail_instance_id" not in json.loads((folder / "board.json").read_text())

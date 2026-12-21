@@ -667,6 +667,14 @@ def bound_instance(directory, board, seen=None, strict=False):
         pass  # a folder this process may only read keeps no record: the next command that can write keeps it
 
 
+def other_mail(board, seen=None):
+    """Whether the dashboard serves another Mail than the one the board records. Nothing is recorded or refused: a
+    closed board is a record, read on any Mail, and on another Mail only its rows there (other agents) are left out."""
+    answered, current = seen or dashboard_instance()
+    recorded = board.get("mail_instance_id")
+    return bool(answered and recorded and current != recorded)
+
+
 def cmd_rebind(args):
     """Tell the board it now lives on the Mail the dashboard serves: its record of the instance changes, and what it
     kept of the old Mail's posts (posts, acks, mail outside the board, who was seen working) goes."""
@@ -733,7 +741,17 @@ def cmd_init(args):
     if args.coordinator:
         check_agent(args.coordinator)  # a bad name stops here, before anything is written
     # The registry first: when it cannot be written (a sandbox that writes only inside the work folder), nothing is left.
-    register(registry, name, workdir, "board %s was not made" % name)
+    added = register(registry, name, workdir, "board %s was not made" % name)
+    try:
+        init_board(args, name, workdir, directory)
+    except SystemExit:
+        if added and not (directory / "board.json").exists():  # nothing was made: no registration left behind
+            unregister(name, workdir)
+        raise
+
+
+def init_board(args, name, workdir, directory):
+    """The board's files, made under its lock (cmd_init has registered it)."""
     with locked(directory):
         # Under the board's lock: another init of the same board may have made it while this one waited, and what the
         # folder holds is read now, not before the wait.
@@ -792,12 +810,23 @@ def register(registry, name, workdir, failed):
             registry = read_json(registry_path(), {})
             if name in registry and Path(registry[name]["dir"]) != workdir:
                 sys.exit("board %s already belongs to %s" % (name, registry[name]["dir"]))
+            added = name not in registry
             registry[name] = {"dir": str(workdir)}
             write_json(registry_path(), registry)
+            return added
     except OSError as error:
         sys.exit("%s: the board registry %s could not be written (%s). In a sandbox that lets a command write only "
                  "inside the work folder (dsh, Codex), run this init with permission to write outside it, such as dsh's "
                  "sandbox_permissions \"danger-full-access\" with a justification" % (failed, registry_path(), error))
+
+
+def unregister(name, workdir):
+    """Take a board out of the registry again (an init that stopped after registering it, with nothing made)."""
+    with registry_locked():
+        registry = read_json(registry_path(), {})
+        if registry.get(name, {}).get("dir") == str(workdir):
+            del registry[name]
+            write_json(registry_path(), registry)
 
 
 def add_member(name, agent, role, owns, task, do_annotate, brief=None, not_owns=None):
@@ -2095,7 +2124,10 @@ def member_rows(name, directory, board, members, plan, live=FETCH, mail=FETCH):
     live = live_states() if live is FETCH else live
     now_ts, missed, outside, quiet, last_posts, short, read = time.time(), {}, [], {}, {}, {}, False
     closed = bool(board.get("closed"))  # a closed board is a record: its warnings ask nothing any more
-    if live is not None:  # another Mail's rows are other agents: stop before anything is kept from them (seen.json)
+    if live is not None and closed:
+        if other_mail(board):  # a record read on another Mail: the rows there are other agents, so none are shown
+            live = None
+    elif live is not None:  # another Mail's rows are other agents: stop before anything is kept from them (seen.json)
         bound_instance(directory, board)
     blocked = mail_blocked() if live is not None and not closed else set()
     working = seen_working(directory, members, live) if live is not None and not closed else {}
@@ -2772,13 +2804,15 @@ def check_mail_first(args):
     command = args.command
     if command == "plan" and (getattr(args, "announce", False) or getattr(args, "plan_command", None) == "link"):
         pass
-    elif command not in MAIL_FIRST:
-        return
+    elif command not in MAIL_FIRST or (command == "decide" and getattr(args, "list", False)):
+        return  # decide --list reads the board's own decisions only
     try:
         directory = board_dir(args.name)
         board = read_json(directory / "board.json", {})
     except (SystemExit, OSError):
         return  # the command itself says what is wrong with the board
+    if board.get("closed"):
+        return  # a closed board is a record: reading it needs no Mail (the commands that post to it refuse anyway)
     if getattr(args, "dry_run", False) and not board.get("mail_instance_id"):
         return
     bound_instance(directory, board, strict=command in MAIL_ACTS)
@@ -2923,6 +2957,20 @@ def exit_request(agent, row):
     return dashboard_call("/api/exit", payload)
 
 
+def moved_on(directory, board, agent, before, row, force):
+    """Why ``agent`` is not to be exited after all: the roster's wish changed (it took its pause back, or left), it
+    was restarted as another launch than the one in ``before``, or its row is on another Mail. (label, words) or None."""
+    record = read_json(directory / "members.json", {"members": {}})["members"].get(agent) or {}
+    if record.get("desired") == "left" or (record.get("desired") != "paused" and not force):
+        return "changed", "its roster says %s now" % (record.get("desired") or "-")
+    revision = (before or {}).get("session_action_revision")
+    if row is not None and revision and row.get("session_action_revision") not in (None, revision):
+        return "changed", "it was restarted as another launch meanwhile"
+    if row is not None and not same_mail(board, row):
+        return "other Mail", "its row is on another ORRERY Mail than the board's"
+    return None
+
+
 def cmd_pause(args):
     directory, board, members, _ = load(args.name)
     bound_instance(directory, board, strict=True)  # an exit request on another Mail would reach a namesake
@@ -2953,24 +3001,15 @@ def cmd_pause(args):
             # The first look was for everyone, and the members before this one may have taken a while: look again
             # just before acting, at the roster (it may have taken its pause back, or left) and at the dashboard (it
             # may have started working, or been restarted as another launch).
-            record = read_json(directory / "members.json", {"members": {}})["members"].get(agent) or {}
-            if record.get("desired") == "left" or (record.get("desired") != "paused" and not args.force):
-                print("changed    %s: its roster says %s now; nothing was done" % (agent, record.get("desired") or "-"))
-                problems += 1
-                continue
             fresh = live_states()
             if fresh is None:
                 print("unknown    %s: the dashboard did not answer; nothing was done (run pause again)" % agent)
                 problems += 1
                 continue
             row = fresh.get(agent)
-            revision = (seen or {}).get("session_action_revision")
-            if row is not None and revision and row.get("session_action_revision") not in (None, revision):
-                print("changed    %s: it was restarted as another launch meanwhile; nothing was done (run pause again)" % agent)
-                problems += 1
-                continue
-            if row is not None and not same_mail(board, row):
-                print("other Mail %s: its row is on another ORRERY Mail than the board's; nothing was done" % agent)
+            moved = moved_on(directory, board, agent, seen, row, args.force)
+            if moved:
+                print("%-10s %s: %s; nothing was done (run pause again)" % (moved[0], agent, moved[1]))
                 problems += 1
                 continue
         else:
@@ -2988,6 +3027,11 @@ def cmd_pause(args):
             state, waited = wait_idle(agent, args.wait)
             if state == "missing":
                 print("missing    %s: it left the dashboard while waiting; nothing was done" % agent)
+                problems += 1
+                continue
+            moved = moved_on(directory, board, agent, row, waited, args.force) if state == "rest" else None
+            if moved:  # the wait was long: its wish, its launch or its Mail may have changed meanwhile
+                print("%-10s %s: %s; nothing was done (run pause again)" % (moved[0], agent, moved[1]))
                 problems += 1
                 continue
             row = waited if state else row  # on timeout the last row stands, and it shows busy below
@@ -4658,8 +4702,7 @@ def board_entry(name, live, seen, mail):
     if mail is not None:
         given = mail(name)
     else:
-        saved = read_cache(directory / "posts.json", {}).get("posts") or {}
-        given = {"posts": newest_first(post for post in saved.values() if isinstance(post, dict)), "outside": []}
+        given = {"posts": saved_posts(directory, board), "outside": []}
     if given is None:
         entry["finished"] = False
         return entry
@@ -4682,6 +4725,8 @@ def board_members(name, states=live_states, mail=FETCH):
               "ctx_window", "ctx_window_tokens", "provider_stall", "stall_reason", "stall_reason_code", "stall_reset",
               "retired", "retired_but_alive")
     now_ts, rows, flagged, read = time.time(), [], {}, False
+    if board.get("closed") and live is not None and other_mail(board):
+        live = None  # a record read on another Mail: the rows there are other agents
     if not board.get("closed"):
         found, _outside, _live, read = member_rows(name, directory, board, members, plan, live=live, mail=mail)
         flagged = {row["agent"]: [dict(flag, text=flag_text(flag)) for flag in row["flags"]] for row in found}
@@ -4770,7 +4815,11 @@ def board_mail(name, extra=(), skip_left=False, loaded=None, with_outside=True, 
     and members leaves it out on purpose, so a post that did not reach it lists it under ``retired``, not ``missing``.
     """
     directory, board, members, _ = loaded or load(name)
-    bound_instance(directory, board)  # posts of another Mail would mix into the ones kept here
+    if board.get("closed"):
+        if other_mail(board):  # a closed board is a record: on another Mail its posts are the ones it kept, not gathered there
+            return {"posts": saved_posts(directory, board), "outside": [], "stale": True}
+    else:
+        bound_instance(directory, board)  # posts of another Mail would mix into the ones kept here
     instance = board.get("mail_instance_id")  # the Mail these posts are gathered from (kept_posts checks it again)
     topic = topic_posts(board)  # None on an older dashboard: the posts are then gathered with the pairs below
     roster = sorted(agent for agent, record in members["members"].items()
@@ -4829,6 +4878,16 @@ def newest_first(mails):
         except (TypeError, ValueError):
             return 0
     return sorted(mails, key=lambda mail: (mail.get("ts_unix") or 0, number(mail)), reverse=True)
+
+
+def saved_posts(directory, board):
+    """The posts the board kept (posts.json), newest first, for when none can be gathered; none when they were
+    gathered from another Mail than the one the board records."""
+    cache = read_cache(directory / "posts.json", {})
+    recorded = board.get("mail_instance_id")
+    if cache.get("instance") and recorded and cache.get("instance") != recorded:
+        return []
+    return newest_first(post for post in (cache.get("posts") or {}).values() if isinstance(post, dict))
 
 
 def kept_posts(directory, posts, instance=None):
@@ -5121,7 +5180,8 @@ def cmd_serve(args):
             if full:
                 gathered[name] = time.monotonic()
         # Once the board is closed, members mail each other directly: that is no longer mail outside the board.
-        return {"posts": mail["posts"], "outside": [] if board.get("closed") else outside_since_start(board, mail, directory),
+        stale = {"stale": True} if mail.get("stale") else {}  # a closed board on another Mail: the posts it kept
+        return {**stale, "posts": mail["posts"], "outside": [] if board.get("closed") else outside_since_start(board, mail, directory),
                 "guests": extra,
                 "unanswered": {} if board.get("closed") else unanswered_map(members, mail["posts"], history=read_history(directory),
                                                                             since=reopened_at(board), acked=read_acks(directory),
@@ -5140,8 +5200,7 @@ def cmd_serve(args):
                 raise
             # Nothing gathered yet and the dashboard does not answer (an ORRERY update stops it for a while): the
             # posts this board kept on disk, marked stale, so the page still opens instead of failing on a 500.
-            saved = read_cache(directory / "posts.json", {}).get("posts") or {}
-            return {"posts": newest_first(post for post in saved.values() if isinstance(post, dict)), "outside": [],
+            return {"posts": saved_posts(directory, read_json(directory / "board.json", {})), "outside": [],
                     "guests": extra, "unanswered": {}, "stale": True, "error": "dashboard unreachable: %s" % error}
         age = kept_age(key)
         if age is not None and age > max(STALE_SECONDS, 2 * fresh):
