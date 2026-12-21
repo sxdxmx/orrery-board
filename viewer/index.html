@@ -869,7 +869,7 @@ const T = {
 // Only the owner can clear these, at the member's terminal (the CLI's ROUND_ACTIONS of kind "owner"): the red "Help!".
 // The rest are for the coordinator's rounds.
 const HARD = new Set(["not_listed", "not_running", "retired", "retired_alive", "stalled", "provider_stall", "mail_blocked", "on_prompt"]);
-const NOTE = new Set(["run_just_ended", "log_pending", "folder_elsewhere", "state_unknown"]);  // these only tell: no warning sign, not counted in "Help!"
+const NOTE = new Set(["run_just_ended", "log_pending", "folder_elsewhere"]);  // these only tell: no warning sign, not counted in "Help!"
 const BUSY_STATUS = ["working", "review", "waiting", "blocked"];  // a member the roster marks busy keeps a board from finished, tasks or not
 const RESUMABLE = ["ready", "verification_required"];
 const MARK_LABEL = { anthropic: "Claude", openai: "Codex (OpenAI)", google: "Gemini", deepseek: "DeepSeek", qwen: "Qwen", glm: "GLM",
@@ -961,7 +961,8 @@ function stateOf(live) {
 
 function flagsOf(m) {
   const flags = (m.flags || []).slice(), missed = unanswered[m.agent];
-  if (missed && m.live && m.live.running && m.live.act_state === "wait") flags.push(Object.assign({ code: "unanswered" }, missed));
+  if (missed && !flags.some((f) => f.code === "unanswered") && m.live && m.live.running && m.live.act_state === "wait")
+    flags.push(Object.assign({ code: "unanswered" }, missed));
   return flags;
 }
 
@@ -1106,7 +1107,8 @@ function renderStats(active, data) {
   $("tabAlert").hidden = !need;  // the members tab lights up only for what needs the owner
   // Finished as status says it: nobody the roster marks busy, no files two members own, no mail outside the board
   // left unhandled, and posts that are current.
-  const busy = active.some((m) => BUSY_STATUS.includes(m.status)), away = posts.some((p) => p.outside && !p.handled);
+  const busy = active.some((m) => BUSY_STATUS.includes(m.status) || stateOf(m.live).cls === "unknown"),
+        away = posts.some((p) => p.outside && !p.handled);
   const finished = planDone(data.plan) && !need && !rounds && !work && !busy && !away && !(data.overlaps || []).length
     && !postsStale && active.some((m) => m.live) && !data.board.closed;
   $("finished").hidden = !finished;  // a state, not news: it stays until new tasks or new work take it off
@@ -1368,7 +1370,7 @@ function planDone(plan) {
   return tasks.length > 0 && tasks.every((t) => t.status === "done");
 }
 function roundsSettled(data) {
-  return planDone(data.plan) && !(data.overlaps || []).length
+  return planDone(data.plan) && !(data.overlaps || []).length && !postsStale && !posts.some((p) => p.outside && !p.handled)
     && !data.members.some((m) => m.desired !== "left" && (BUSY_STATUS.includes(m.status) || flagsOf(m).some((f) => !NOTE.has(f.code) && !HARD.has(f.code))));
 }
 function closedFact(c) {
@@ -1715,7 +1717,7 @@ function showBoardName() {
 function renderBoardMenu() {
   const day = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getMonth() + 1}/${d.getDate()}`; };
   $("boardMenu").innerHTML = `<button type="button" class="menu-item mi-home" role="option" data-home="1">${icon("grid")}${esc(T.allBoards)}</button>`
-    + boards.map((b) => `<button type="button" class="menu-item" role="option" data-board="${esc(b.name)}" aria-selected="${b.name === current}">
+    + boards.filter((b) => !b.error).map((b) => `<button type="button" class="menu-item" role="option" data-board="${esc(b.name)}" aria-selected="${b.name === current}">
     <span class="mi-name">${esc(b.name)}${b.closed ? `<span class="mi-closed">${esc(T.closed)}</span>` : ""}</span><span class="mi-when">${esc(day(b.created_at))}</span>
     ${b.goal ? `<span class="mi-goal">${esc(b.goal)}</span>` : ""}
     <span class="mi-meta">${b.coordinator ? `${face(b.coordinator, "mini")}${esc(b.coordinator)} · ` : ""}${Number(b.members) || 0} ${esc(T.member)}${Number(b.members) === 1 ? "" : "s"}</span></button>`).join("");
@@ -2252,7 +2254,7 @@ const sortBoards = (list) => list.slice()
 async function loadBoards() {
   boards = sortBoards((await get("/api/boards")).boards);
   const wanted = hashName();
-  current = boards.some((b) => b.name === wanted) ? wanted : null;  // no board named: the page of boards
+  current = boards.some((b) => b.name === wanted && !b.error) ? wanted : null;  // no board named (or one that cannot be read): the page of boards
   showBoardName();
 }
 
