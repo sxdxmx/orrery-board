@@ -48,7 +48,7 @@ for pair in "${LINKS[@]}"; do
 done
 # The viewer's autostart copy (serve --autostart) does not follow this checkout: say when it is another version.
 COPY="$HOME/Library/Application Support/orrery-board/autostart"
-if ! $UNINSTALL && [ -f "$COPY/meta.json" ]; then
+if ! $UNINSTALL && [ -f "$COPY/bin/orrery-board" ]; then
     python3 - "$REPO" "$COPY" <<'PY' || true
 import hashlib, json, pathlib, sys
 def fingerprint(root):
@@ -59,7 +59,7 @@ def fingerprint(root):
         except OSError:
             digest.update(b"-")
     return digest.hexdigest()[:12]
-here, copy = fingerprint(sys.argv[1]), json.loads((pathlib.Path(sys.argv[2]) / "meta.json").read_text()).get("fingerprint")
+here, copy = fingerprint(sys.argv[1]), fingerprint(sys.argv[2])  # its files, also for a copy made before meta.json
 if copy != here:
     print("note: the viewer's autostart copy (%s) is not this checkout (%s): run orrery-board serve --autostart again, "
           "with the options it was set with" % (copy, here), file=sys.stderr)

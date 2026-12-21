@@ -311,6 +311,12 @@ def load(name):
     return directory, board, full_logs(directory, members), current_plan(directory)
 
 
+def behind(version, known):
+    return ("plan.json is v%d, but the plan's history and kept versions go to v%d: a change from it would write over them, "
+            "so nothing was changed. Restore plan.json, plan-history.jsonl and plan-versions/ together from git"
+            % (version, known))
+
+
 def latest_version(directory):
     """The newest version the plan's history or its kept versions know (0: none)."""
     numbers = [entry["version"] for entry in read_history(directory) if isinstance(entry.get("version"), int)]
@@ -576,9 +582,7 @@ def revise_plan(directory, actor, change, why=None, post=None, allowed=False):
         plan = normal_plan(raw)
         known = latest_version(directory)
         if "version" in raw and plan["version"] < known:
-            sys.exit("plan.json is v%d, but the plan's history and kept versions go to v%d: a change from it would write "
-                     "over them, so nothing was changed. Restore plan.json, plan-history.jsonl and plan-versions/ together "
-                     "from git" % (plan["version"], known))
+            sys.exit(behind(plan["version"], known))
         keep_git_rules(directory)
         if "version" not in raw:
             # A plan from before the history: keep it as version 1, so that every later change has a base.
@@ -1253,7 +1257,11 @@ def cmd_launch(args):
 
 
 def plan_takes_changes(directory):
-    """Stop before anything changes when the plan's history or its kept versions cannot be written."""
+    """Stop before anything changes when the plan's history or its kept versions cannot be written, or when plan.json
+    is behind them (a change from it would write over them: revise_plan refuses it, after the others had written)."""
+    raw, known = current_plan(directory), latest_version(directory)
+    if "version" in raw and normal_plan(raw)["version"] < known:
+        sys.exit(behind(normal_plan(raw)["version"], known))
     try:
         with open(directory / "plan-history.jsonl", "a", encoding="utf-8"):
             pass
@@ -3651,7 +3659,8 @@ def cmd_resume(args):
             print("  orrery-board members %s --from %s --to %s" % (args.name, caller if caller and caller != OWNER else "<you>",
                                                                   ",".join(wake)))
         if asked:
-            print("wake %s only once its question is answered" % ", ".join(asked))
+            print("wake %s only once you have looked at its screen (a question there, or a state the dashboard could "
+                  "not tell)" % ", ".join(asked))
     if problems:
         sys.exit(1)
 
@@ -3667,29 +3676,32 @@ def resumed_checks(directory, records, resumed, board=None):
               "look at them in the cockpit before posting (status flags a prompt once it answers)")
         return None
     codex_like = lambda row: (row.get("harness") or row.get("program")) in ("codex", "codex-cli")
-    asked = [agent for agent in resumed if (live.get(agent) or {}).get("act_state") in PROMPT_STATES]
-    for agent in asked:
-        why = " (a resumed Codex agent asks again whether to trust its folder)" if codex_like(live.get(agent) or {}) else ""
-        print("question   %s: waits at a question on its screen%s: answer it in the cockpit or its terminal" % (agent, why))
-    for agent in resumed:  # one the last look cannot tell about is not woken as ready either
+    unchecked = {}  # one the last look cannot tell about: neither a question nor ready, and nothing of its row is read
+    for agent in resumed:
         row = live.get(agent)
         why = ("it is not on the dashboard" if row is None else "the dashboard cannot tell whether it runs"
                if row.get("running") is None else "it is not running" if not row.get("running")
                else "its row is on another ORRERY Mail" if board is not None and not same_mail(board, row)
                else "it runs without Mail (%s)" % mail_words(row) if without_mail(row) else None)
-        if agent not in asked and why:
-            print("unchecked  %s: %s: look at it in the cockpit before posting to it" % (agent, why))
-            asked.append(agent)
-    codex = [agent for agent in resumed if agent not in asked and codex_like(live.get(agent) or {})]
+        if why:
+            unchecked[agent] = why
+    checked = [agent for agent in resumed if agent not in unchecked]
+    asked = [agent for agent in checked if live[agent].get("act_state") in PROMPT_STATES]
+    for agent in asked:
+        why = " (a resumed Codex agent asks again whether to trust its folder)" if codex_like(live[agent]) else ""
+        print("question   %s: waits at a question on its screen%s: answer it in the cockpit or its terminal" % (agent, why))
+    for agent, why in unchecked.items():
+        print("unchecked  %s: %s: look at it in the cockpit before posting to it" % (agent, why))
+    codex = [agent for agent in checked if agent not in asked and codex_like(live[agent])]
     if codex:
         print("note: %s may still stop at Codex's folder-trust question (\"Trust this folder?\", answered with Enter): "
               "status shows it as waiting at a prompt once the dashboard recognizes that screen (look at it in the cockpit "
               "if unsure)" % ", ".join(codex))
-    for agent in resumed:
-        note = folder_flag(records[agent], live.get(agent), directory.parent.parent)
+    for agent in checked:
+        note = folder_flag(records[agent], live[agent], directory.parent.parent)
         if note:
             print("note       %s: %s" % (agent, flag_text(note)))
-    return asked
+    return asked + list(unchecked)
 
 
 def cmd_restart(args):
@@ -4243,7 +4255,7 @@ def cmd_handover(args):
                 moved.append(task["id"])
                 edits.append({"kind": "task", "id": task["id"], "action": "change", "before": {"owner": old},
                               "after": {"owner": new}, "owner": new, "structural": True})
-            if old in (task.get("helpers") or []):
+            if old in (task.get("helpers") or []) or task.get("owner") in (task.get("helpers") or []):
                 helpers = list(dict.fromkeys(new if agent == old else agent for agent in task["helpers"]
                                              if (new if agent == old else agent) != task.get("owner")))
                 edits.append({"kind": "task", "id": task["id"], "action": "change", "before": {"helpers": task["helpers"]},
@@ -4507,14 +4519,14 @@ def cmd_plan(args):
     directory, board, members, plan = load(args.name)
     if getattr(args, "announce", False) and getattr(args, "body_file", None):
         text_from(args.body_file)  # a body that cannot be read stops the change before it is saved (and it is kept)
-    if getattr(args, "announce", False) and getattr(args, "announce_to", None):
-        named = [agent.strip() for agent in args.announce_to.split(",") if agent.strip() and agent.strip() not in ("all", OWNER)]
+    if getattr(args, "announce", False) and getattr(args, "announce_to", None) and args.announce_to != "all":
+        named = [agent.strip() for agent in args.announce_to.split(",") if agent.strip() and agent.strip() != OWNER]
         unknown = [agent for agent in named if agent not in current_members(members)]
         if unknown:  # as recipients() would say once the change is saved: said before it is
             sys.exit("not on board %s: %s; nothing was changed" % (args.name, ", ".join(unknown)))
     command = getattr(args, "plan_command", None)
     if command in ("goal", "thread", "task"):
-        actor, owners = actor_of(args), []
+        actor, owners, others_task = actor_of(args), [], None
         if command == "goal":
             change = lambda current: change_goal(current, args.text)
         elif command == "thread":
@@ -4526,14 +4538,16 @@ def cmd_plan(args):
             shown = next((task for task in normal_plan(plan)["tasks"] if task["id"] == args.id), None)
             if args.status and shown and actor not in (None, OWNER, board.get("coordinator")) \
                     and actor != shown.get("owner") and actor not in (shown.get("helpers") or []):
-                print("note: %s sets the status of task %s, which %s owns: the board keeps it, but a task's status is "
-                      "its owner's and the coordinator's to set (tell them on the board)"
-                      % (actor, args.id, shown.get("owner") or "nobody"), file=sys.stderr)
+                others_task = shown  # said once the status has changed
             change = lambda current: ordered(current, change_item(current, "tasks", with_note_added(args, current),
                                                                   TASK_FIELDS))
         plan, entry = revise_plan(directory, actor, change, args.why, args.post)
         if entry:
             warn_losses(entry["edits"])
+        if others_task and entry and any("status" in (edit.get("after") or {}) for edit in entry["edits"]):
+            print("note: %s set the status of task %s, which %s owns: the board keeps it, but a task's status is its "
+                  "owner's and the coordinator's to set (tell them on the board)"
+                  % (actor, args.id, others_task.get("owner") or "nobody"), file=sys.stderr)
         if command == "task" and entry:
             # The roster follows the plan, so the two cannot drift apart when a task moves or changes state.
             owners += task_people(plan, [args.id])
@@ -5690,7 +5704,7 @@ def viewer_meta():
     return dict(meta, version=VERSION, fingerprint=copy_fingerprint(root))
 
 
-def put_back(copy, old, fresh, plist, earlier_bytes, domain):
+def put_back(copy, old, fresh, plist, earlier_bytes, domain, switched=False):
     """The earlier autostart again after a failed switch (its copy, its LaunchAgent, launchd running it): what came
     back, and what did not."""
     back, trouble = [], []
@@ -5700,6 +5714,8 @@ def put_back(copy, old, fresh, plist, earlier_bytes, domain):
             shutil.rmtree(copy, ignore_errors=True)
             os.replace(str(old), str(copy))
             back.append("its copy")
+        elif switched:  # no earlier copy: the new one goes too, or it would stay as if set
+            shutil.rmtree(copy, ignore_errors=True)
         if earlier_bytes is not None:
             write_bytes(plist, earlier_bytes, ".plist")
             back.append("its LaunchAgent")
@@ -5781,7 +5797,10 @@ def set_autostart(args):
     old = copy.with_name(copy.name + ".old")
     earlier_bytes = plist.read_bytes() if earlier is not None else None
     python = sys.executable
-    if any(str(Path(python).resolve()).startswith(str(Path.home() / place) + os.sep) for place in ("Documents", "Desktop", "Downloads")):
+    kept_away = [form for place in ("Documents", "Desktop", "Downloads")
+                 for form in (str(Path.home() / place), str((Path.home() / place).resolve()))]
+    if any(form.startswith(folder + os.sep) for form in {os.path.abspath(python), str(Path(python).resolve())}
+           for folder in kept_away):  # a venv's python is a link: its own path is the one launchd opens
         print("note: %s is in a folder macOS keeps from LaunchAgents; the viewer runs with /usr/bin/python3" % python,
               file=sys.stderr)
         python = "/usr/bin/python3"
@@ -5795,6 +5814,7 @@ def set_autostart(args):
     agent_bytes = plistlib.dumps({"Label": VIEWER_LABEL, "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": True,
                                   "EnvironmentVariables": environment, "StandardOutPath": str(log),
                                   "StandardErrorPath": str(log)})
+    switched = False
     try:  # the switch; anything failing from here on puts the earlier autostart back
         plist.parent.mkdir(parents=True, exist_ok=True)
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -5802,13 +5822,14 @@ def set_autostart(args):
         if copy.exists():
             os.replace(str(copy), str(old))
         os.replace(str(fresh), str(copy))
+        switched = True
         write_bytes(plist, agent_bytes, ".plist")
         started = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
         problem = None if started.returncode == 0 else "launchctl bootstrap failed: %s" % (started.stderr or started.stdout).strip()
     except OSError as error:
         problem = "cannot switch to the new copy (%s)" % error
     if problem:
-        sys.exit("%s; %s" % (problem, put_back(copy, old, fresh, plist, earlier_bytes, domain)))
+        sys.exit("%s; %s" % (problem, put_back(copy, old, fresh, plist, earlier_bytes, domain, switched)))
     shutil.rmtree(old, ignore_errors=True)
     print("autostart set: the viewer runs now and at every login: http://127.0.0.1:%d/ (%s; log %s; "
           "remove: orrery-board serve --no-autostart)" % (args.port, plist, log))

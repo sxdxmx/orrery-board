@@ -4071,3 +4071,45 @@ def test_serve_autostart_puts_the_earlier_one_back_when_the_switch_fails(env, tm
     copy = Path(env["HOME"]) / "Library" / "Application Support" / "orrery-board" / "autostart"
     assert result.returncode != 0 and "put back" in result.stderr
     assert (agents / "local.orrery-board.viewer.plist").read_bytes() == first and (copy / "bin" / "orrery-board").exists()
+
+
+# ── round 3, HeartyMendel's REVIEW-r3 ──
+
+def test_link_undo_and_handover_stop_before_writing_when_plan_json_is_behind(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    v1 = (folder / "plan.json").read_text()
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")  # v2
+    (folder / "plan.json").write_text(v1, encoding="utf-8")
+    lines = len((folder / "plan-history.jsonl").read_text().splitlines())
+    for command in (("plan", "demo", "link", "--version", "2", "--post", "7001", "--force", "--from", "CoolChief"),
+                    ("handover", "demo", "AceAlpha", "NewNova", "--from", "CoolChief", "--no-annotate")):
+        result = board(env, *command, check=False)
+        assert result.returncode != 0 and "go to v2" in result.stderr
+    assert len((folder / "plan-history.jsonl").read_text().splitlines()) == lines
+    assert roster_of(work)["AceAlpha"]["desired"] != "left" and "NewNova" not in roster_of(work)
+
+
+def test_a_helper_that_takes_the_task_over_is_no_longer_its_helper(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "t1", "--title", "T1", "--owner", "AceAlpha", "--helpers", "BoldBeta",
+          "--from", "CoolChief")
+    board(env, "handover", "demo", "AceAlpha", "BoldBeta", "--from", "CoolChief", "--no-annotate")
+    task = json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())["tasks"][0]
+    assert task["owner"] == "BoldBeta" and "BoldBeta" not in (task.get("helpers") or [])
+
+
+def test_the_note_on_anothers_task_status_comes_only_when_it_changed(env, tmp_path):
+    _work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "t1", "--title", "T1", "--owner", "AceAlpha", "--from", "CoolChief")
+    assert "which AceAlpha owns" not in board(env, "plan", "demo", "task", "t1", "--status", "todo", "--from", "BoldBeta").stderr
+    result = board(env, "plan", "demo", "task", "t1", "--status", "dropped", "--why", "nope", "--from", "BoldBeta", check=False)
+    assert result.returncode != 0 and "which AceAlpha owns" not in result.stderr
+
+
+def test_announce_to_all_with_a_name_is_checked_as_recipients_reads_it(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    result = board(env, "plan", "demo", "task", "t1", "--title", "T1", "--owner", "AceAlpha", "--announce",
+                   "--to", "all,AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0
+    assert json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())["version"] == 1
