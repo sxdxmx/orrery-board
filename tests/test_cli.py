@@ -3109,8 +3109,8 @@ def test_a_dashboard_that_does_not_say_its_mail_gets_no_posts_kept_and_no_annota
     assert board(env, "posts", "demo", check=False).returncode != 0
     kept = json.loads((work / ".orrery-board" / "demo" / "posts.json").read_text())
     assert "105" not in kept["posts"] and kept["instance"] == "instance-a"
-    assert board(env, "add", "demo", "CalmGamma", "--role", "worker", check=False).returncode != 0
-    assert fake.posted("/api/annotate") == []
+    result = board(env, "add", "demo", "CalmGamma", "--role", "worker", check=False)  # the roster changes, unlabelled
+    assert result.returncode == 0 and "no annotation was sent" in result.stderr and fake.posted("/api/annotate") == []
 
 
 def test_pause_exits_nobody_while_the_mail_cannot_be_told_or_recorded(env, tmp_path):
@@ -3298,7 +3298,7 @@ def test_init_with_a_coordinator_makes_the_whole_board_when_the_dashboard_cannot
     work = tmp_path / "work"
     work.mkdir()  # the env's dashboard is port 9: nothing answers
     result = board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--coordinator", "CoolChief", check=False)
-    assert result.returncode == 0 and "could not annotate CoolChief" in result.stderr
+    assert result.returncode == 0 and "no annotation was sent" in result.stderr
     assert roster_of(work)["CoolChief"]["role"] == "coordinator"
     fake = FakeDashboard([live("CoolChief")])
     fake.version_down = True  # it answers, but does not say which Mail it serves
@@ -3306,7 +3306,7 @@ def test_init_with_a_coordinator_makes_the_whole_board_when_the_dashboard_cannot
     other.mkdir()
     result = board(dict(env, ORRERY_BOARD_DASHBOARD=fake.url), "init", "other", "--dir", str(other), "--goal", "g",
                    "--coordinator", "CoolChief", check=False)
-    assert result.returncode == 0 and "was not annotated" in result.stderr and fake.posted("/api/annotate") == []
+    assert result.returncode == 0 and "no annotation was sent" in result.stderr and fake.posted("/api/annotate") == []
     roster = json.loads((other / ".orrery-board" / "other" / "members.json").read_text())["members"]
     assert roster["CoolChief"]["role"] == "coordinator"
 
@@ -3539,7 +3539,7 @@ def test_posts_kept_before_the_board_knew_its_mail_are_set_aside_not_merged(env,
     fake.messages = post_rows(110, "BoldBeta", {"CoolChief": "to"}, "[demo] other", "z", 0)
     posts = json.loads(board(env, "posts", "demo", "--json").stdout)
     assert [post["id"] for post in posts] == [110] and sorted(posts[0]["recipients"]) == ["CoolChief"]
-    assert (work / ".orrery-board" / "demo" / "posts.unbound.json").exists()
+    assert list((work / ".orrery-board" / "demo").glob("posts.unbound.*.json"))  # set aside, under the time it was
 
 
 def test_reopen_on_another_mail_leaves_the_board_closed(env, tmp_path):
@@ -3895,3 +3895,179 @@ def test_a_post_to_oneself_only_wakes_nobody_where_mail_takes_wake(env, tmp_path
     assert message["to"] == ["CoolChief"] and message["wake"] == "none"
     board(env, "mail-wake", "off")
     assert "wake" not in members(env, "--from", "CoolChief", "--to", "")
+
+
+# ── round 2, SandyFeynman's REVIEW-r2 ──
+
+def plan_of(work):
+    return json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())
+
+
+def test_a_plan_json_behind_its_history_takes_no_change(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    v1 = (folder / "plan.json").read_text()
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")  # v2
+    (folder / "plan.json").write_text(v1, encoding="utf-8")  # only plan.json came back from git, as v1
+    result = board(env, "plan", "demo", "goal", "changed", "--why", "review", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "go to v2" in result.stderr
+    assert kept_version(folder, 2)["tasks"][0]["id"] == "a"
+
+
+def test_launch_and_handover_check_the_histories_they_write_before_anything_changes(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    board(env, "set", "demo", "AceAlpha", "--running", "old", "--log", str(tmp_path / "old.log"))
+    runs = folder / "runs.jsonl"
+    runs.write_text("", encoding="utf-8")
+    runs.chmod(0o444)
+    marker = tmp_path / "started"
+    try:
+        result = board(env, "launch", "demo", "AceAlpha", "--log", str(tmp_path / "new.log"), "--",
+                       "touch", str(marker), check=False)
+    finally:
+        runs.chmod(0o644)
+    time.sleep(0.5)
+    assert result.returncode != 0 and "nothing was started" in result.stderr and not marker.exists()
+    history = folder / "plan-history.jsonl"
+    history.chmod(0o444)
+    try:
+        result = board(env, "handover", "demo", "AceAlpha", "NewNova", "--from", "CoolChief", "--no-annotate", check=False)
+    finally:
+        history.chmod(0o644)
+    assert result.returncode != 0 and "nothing was changed" in result.stderr
+    assert roster_of(work)["AceAlpha"]["desired"] != "left" and "NewNova" not in roster_of(work)
+
+
+def test_posts_set_aside_twice_keep_both(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    for number, instance in ((110, None), (210, "instance-b"), (112, None), (212, "instance-b")):
+        fake.instance = instance
+        if instance is None:
+            record = json.loads((folder / "board.json").read_text())
+            record.pop("mail_instance_id", None)
+            (folder / "board.json").write_text(json.dumps(record), encoding="utf-8")
+        fake.messages = post_rows(number, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] p", "x", 0)
+        board(env, "posts", "demo", check=False)
+        time.sleep(1.1)  # set aside under the second it happens
+    kept = sorted(path.name for path in folder.glob("posts.*.json"))
+    numbers = set()
+    for name in kept:
+        numbers |= set(json.loads((folder / name).read_text())["posts"])
+    assert {"110", "112"} <= numbers
+
+
+def test_init_checks_what_the_folder_holds_before_it_writes(env, tmp_path):
+    work = tmp_path / "work"
+    folder = work / ".orrery-board" / "demo"
+    folder.mkdir(parents=True)
+    (folder / "members.json").write_text(json.dumps({"members": 3}), encoding="utf-8")
+    result = board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--coordinator", "CoolChief", "--no-annotate",
+                   check=False)
+    assert result.returncode != 0 and not (folder / "board.json").exists()
+    registry = Path(env["ORRERY_BOARD_HOME"]) / "boards.json"
+    assert "demo" not in (json.loads(registry.read_text()) if registry.exists() else {})
+
+
+def test_link_and_undo_change_only_the_notes_their_version_set(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--note", "old #POST", "--why", "one",
+          "--from", "CoolChief")  # v2
+    board(env, "plan", "demo", "task", "a", "--title", "A2", "--note", "new #POST", "--why", "two", "--from", "CoolChief")  # v3
+    board(env, "plan", "demo", "link", "--version", "2", "--post", "2001", "--force", "--from", "CoolChief")
+    assert plan_of(work)["tasks"][0]["note"] == "new #POST" and kept_version(folder, 2)["tasks"][0]["note"] == "old #2001"
+    board(env, "plan", "demo", "link", "--version", "3", "--post", "2002", "--force", "--from", "CoolChief")
+    assert plan_of(work)["tasks"][0]["note"] == "new #2002"
+    board(env, "plan", "demo", "task", "b", "--title", "B", "--owner", "BoldBeta", "--note",
+          "related #1234, original #123. link #POST", "--why", "three", "--from", "CoolChief")  # v4
+    board(env, "plan", "demo", "link", "--version", "4", "--post", "123", "--force", "--from", "CoolChief")
+    board(env, "plan", "demo", "link", "--post", "123", "--undo", "--from", "CoolChief")
+    note = next(task["note"] for task in plan_of(work)["tasks"] if task["id"] == "b")
+    assert note == "related #1234, original #123. link #POST"
+
+
+def test_link_and_undo_change_nothing_when_the_kept_versions_cannot_be_written(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--note", "see #POST", "--from", "CoolChief")
+    lines = len((folder / "plan-history.jsonl").read_text().splitlines())
+    (folder / "plan-versions").chmod(0o555)
+    try:
+        result = board(env, "plan", "demo", "link", "--post", "7001", "--force", "--from", "CoolChief", check=False)
+    finally:
+        (folder / "plan-versions").chmod(0o755)
+    assert result.returncode != 0 and len((folder / "plan-history.jsonl").read_text().splitlines()) == lines
+    assert plan_of(work)["tasks"][0]["note"] == "see #POST"
+
+
+def test_a_version_linked_to_its_announcement_takes_no_joined_change(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--why", "same", "--post", "440",
+          "--from", "CoolChief")  # v2, decided in #440
+    board(env, "plan", "demo", "link", "--post", "441", "--force", "--from", "CoolChief")  # announced in #441
+    board(env, "plan", "demo", "task", "b", "--title", "B", "--owner", "BoldBeta", "--why", "same", "--post", "440",
+          "--from", "CoolChief")
+    assert plan_of(work)["version"] == 3
+    assert [task["id"] for task in kept_version(work / ".orrery-board" / "demo", 2)["tasks"]] == ["a"]
+
+
+def test_an_announcement_with_a_wrong_name_saves_nothing_and_a_body_on_stdin_is_kept(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    result = board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--announce", "--to", "Typo",
+                   "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and plan_of(work)["version"] == 1
+    result = subprocess.run([PYTHON, str(CLI), "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha",
+                             "--announce", "--body-file", "/dev/stdin", "--from", "CoolChief"],
+                            env=env, input="please do A", capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and "please do A" in json.loads(result.stdout)["body_md"]
+
+
+def test_resume_wakes_nobody_it_could_not_look_at_last(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), stopped("AceAlpha"), live("BoldBeta"))
+    asked = []
+
+    def gone_at_the_last_look(path):
+        if path == "/api/agents":
+            asked.append(path)
+            if len(asked) == 3:  # the look after the resume: its row is not there
+                fake.rows["AceAlpha-away"] = fake.rows.pop("AceAlpha")
+                fake.rows["AceAlpha-away"]["name"] = "AceAlpha-away"
+    fake.on_get = gone_at_the_last_look
+    result = board(env, "resume", "demo", "--only", "AceAlpha", "--from", "CoolChief", check=False)
+    assert "unchecked  AceAlpha" in result.stdout and "--to AceAlpha" not in result.stdout
+
+
+def test_resume_does_not_take_a_member_running_without_mail_for_back(env, tmp_path):
+    work, _fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha", mail_status="unavailable"), live("BoldBeta"))
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    result = board(env, "resume", "demo", "--only", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "no Mail    AceAlpha" in result.stdout
+    assert roster_of(work)["AceAlpha"]["desired"] == "paused"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="serve --autostart writes a macOS LaunchAgent")
+def test_serve_autostart_puts_the_earlier_one_back_when_the_switch_fails(env, tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    launchctl = tools / "launchctl"
+    launchctl.write_text("#!/bin/sh\nexit 0\n")
+    launchctl.chmod(0o755)
+    env["PATH"] = "%s:%s" % (tools, env["PATH"])
+    import socket
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        port = spare.getsockname()[1]
+    agents = Path(env["HOME"]) / "Library" / "LaunchAgents"
+    board(env, "serve", "--port", str(port), "--autostart")
+    first = (agents / "local.orrery-board.viewer.plist").read_bytes()
+    agents.chmod(0o555)  # the new LaunchAgent cannot be written
+    try:
+        result = board(env, "serve", "--port", str(port), "--with", "Other", "--autostart", check=False)
+    finally:
+        agents.chmod(0o755)
+    copy = Path(env["HOME"]) / "Library" / "Application Support" / "orrery-board" / "autostart"
+    assert result.returncode != 0 and "put back" in result.stderr
+    assert (agents / "local.orrery-board.viewer.plist").read_bytes() == first and (copy / "bin" / "orrery-board").exists()

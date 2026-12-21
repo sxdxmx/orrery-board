@@ -563,6 +563,7 @@ details.history { margin-top: 4px; }
                   animation: spin .9s linear infinite; }
 .grid.loading .colhead, .grid.loading .scroll { opacity: .35; pointer-events: none; transition: opacity .2s; }
 .grid.failed .colhead, .grid.failed .scroll { visibility: hidden; }
+.board-failed #strip { visibility: hidden; }
 @media (max-width: 1179px) and (min-width: 820px) {
   .top { gap: 12px; }
   .clock, .stat .lbl { display: none; }  /* two columns: the numbers stay, their words and the clock go */
@@ -2312,6 +2313,7 @@ async function refreshOnce() {
     if (current && drawnBoard !== current) {
       // A board chosen but not drawn yet: the panes still hold the board before it, so they stay hidden under a note.
       $("grid").classList.add("loading", "failed");
+      document.documentElement.classList.add("board-failed");  // the goal, coordinator and topic above are its too
       $("loadNote").hidden = false;
       $("loadText").textContent = T.loadFailed.replace("{name}", current).replace("{e}", error.message);
     } else {
@@ -2327,7 +2329,10 @@ async function refreshOnce() {
 
 // A board not drawn yet can take seconds to gather (a big one, the first time): its panes dim and a note says so.
 function loading(name) {
-  if (!name) $("grid").classList.remove("failed");  // the board drawn last is shown again: nothing is hidden any more
+  if (!name) {  // the board drawn last is shown again: nothing is hidden any more
+    $("grid").classList.remove("failed");
+    document.documentElement.classList.remove("board-failed");
+  }
   $("grid").classList.toggle("loading", Boolean(name));
   $("loadNote").hidden = !name;
   if (name) $("loadText").textContent = T.loadingBoard.replace("{name}", name);
@@ -2359,6 +2364,7 @@ async function refreshBoard() {
   refreshQuotas();
   drawnBoard = shown;
   $("grid").classList.remove("failed");
+  document.documentElement.classList.remove("board-failed");
   loading(null);
 }
 

@@ -311,6 +311,16 @@ def load(name):
     return directory, board, full_logs(directory, members), current_plan(directory)
 
 
+def latest_version(directory):
+    """The newest version the plan's history or its kept versions know (0: none)."""
+    numbers = [entry["version"] for entry in read_history(directory) if isinstance(entry.get("version"), int)]
+    for path in (directory / "plan-versions").glob("v*.json*"):
+        found = re.match(r"v(\d+)\.json", path.name)
+        if found:
+            numbers.append(int(found[1]))
+    return max(numbers or [0])
+
+
 def current_plan(directory):
     """plan.json as the board's commands take it, read again under the lock by the ones that change it. A board with
     a plan history or kept versions needs its plan.json whole and with its version: without them a change would
@@ -504,18 +514,22 @@ def same_decision(history, plan, actor, why, post):
         return False
     if last.get("by") != (actor or "?") or last.get("why") != why or (post and last.get("post") and post != last["post"]):
         return False
+    if plan["version"] in tied_versions(history, links_only=True):
+        return False  # its announcement is out: a change after it makes the next version
     if plan["version"] in tied_versions(history) and not (post and post == last.get("post")):
         return False  # a post already tells the board of this version: a change after it makes the next one
     stamp = epoch(last.get("at"))
     return stamp is not None and time.time() - stamp <= JOIN_MINUTES * 60
 
 
-def tied_versions(history):
-    """The versions a post is tied to: named with --post when made, or linked to one afterwards (and not unlinked)."""
+def tied_versions(history, links_only=False):
+    """The versions a post is tied to: named with --post when made, or linked to one afterwards (and not unlinked).
+    ``links_only``: the versions linked to their announcement."""
     tied = {}
     for entry in history:
         key = (entry.get("version"), entry.get("post"))
-        if entry.get("post") and (entry.get("bumped") or entry.get("joined") or entry.get("kind") == "link"):
+        named = (entry.get("bumped") or entry.get("joined")) and not links_only
+        if entry.get("post") and (named or entry.get("kind") == "link"):
             tied[key] = True
         elif entry.get("kind") == "unlink":
             tied.pop(key, None)
@@ -560,6 +574,11 @@ def revise_plan(directory, actor, change, why=None, post=None, allowed=False):
         board = read_json(directory / "board.json", {})
         raw = current_plan(directory)  # as it is now, under the lock: it may have gone while this command waited
         plan = normal_plan(raw)
+        known = latest_version(directory)
+        if "version" in raw and plan["version"] < known:
+            sys.exit("plan.json is v%d, but the plan's history and kept versions go to v%d: a change from it would write "
+                     "over them, so nothing was changed. Restore plan.json, plan-history.jsonl and plan-versions/ together "
+                     "from git" % (plan["version"], known))
         keep_git_rules(directory)
         if "version" not in raw:
             # A plan from before the history: keep it as version 1, so that every later change has a base.
@@ -683,11 +702,17 @@ def save_brief(directory, agent, text):
     return path
 
 
+TEXTS = {}  # the files a run has read, read once: a body on stdin is there a second time too
+
+
 def text_from(path):
-    try:
-        return Path(path).expanduser().read_text(encoding="utf-8")
-    except OSError as error:
-        sys.exit("cannot read %s: %s" % (path, error))
+    key = str(path)
+    if key not in TEXTS:
+        try:
+            TEXTS[key] = Path(path).expanduser().read_text(encoding="utf-8")
+        except OSError as error:
+            sys.exit("cannot read %s: %s" % (path, error))
+    return TEXTS[key]
 
 
 def dashboard_url():
@@ -915,13 +940,20 @@ def init_board(args, name, workdir, directory):
         if restored is None and kept_record:
             sys.exit("%s keeps a plan history or plan versions but no plan.json: they alone cannot say what the plan "
                      "was, so nothing was made. Restore plan.json from git, then run init again" % directory)
+        if restored is not None and isinstance(restored.get("version"), int) and restored["version"] < latest_version(directory):
+            sys.exit("%s keeps plan.json v%d, but its history and kept versions go to v%d: a change from it would write "
+                     "over them, so nothing was made. Restore plan.json, plan-history.jsonl and plan-versions/ together "
+                     "from git, then run init again" % (directory, restored["version"], latest_version(directory)))
         if restored is not None and kept_record and "version" not in restored:
             sys.exit("%s keeps a plan history or plan versions, but its plan.json has no version: the versions cannot go "
                      "on from it, so nothing was made. Restore plan.json from git, then run init again" % directory)
         board = {"name": name, "topic": "board-" + name, "subject_prefix": "[%s]" % name,
                  "dir": str(workdir), "created_at": now(), "coordinator": args.coordinator}
-        write_json(directory / "board.json", board)
         roster = read_json(directory / "members.json", {"members": {}})
+        if not isinstance(roster.get("members"), dict):  # what load will ask of it, asked before anything is written
+            sys.exit("cannot read %s: it has no roster (members); %s" % (directory / "members.json", RESTORE_HINT))
+        if (directory / "plan-versions").exists() and not (directory / "plan-versions").is_dir():
+            sys.exit("%s is not a folder, so the plan's versions cannot be kept: nothing was made" % (directory / "plan-versions"))
         if args.coordinator:  # on the roster with the board's files: a later step cannot leave a board without it
             put_member(roster, args.coordinator, "coordinator")
         if args.coordinator or not (directory / "members.json").exists():
@@ -936,14 +968,10 @@ def init_board(args, name, workdir, directory):
         if restored is None:
             log_change(directory, plan, {"kind": "init", "by": args.coordinator or "?", "bumped": True, "why": None,
                                          "edits": [{"kind": "goal", "action": "add", "before": None, "after": {"goal": args.goal}}]})
-    if args.coordinator and not args.no_annotate:
-        try:  # the board's first use: it records the board's Mail
-            bound_instance(directory, board, strict="post")
-        except SystemExit as error:  # the board is made; only the dashboard's label is missing
-            print("warning: %s\nthe coordinator %s was not annotated on the dashboard; once it answers: orrery-board add "
-                  "%s %s --role coordinator" % (error.code, args.coordinator, name, args.coordinator), file=sys.stderr)
-        else:
-            annotate(args.coordinator, "coordinator", name)
+        write_json(directory / "board.json", board)  # last: the board is made once everything else is
+    if args.coordinator and not args.no_annotate and annotation_allowed(  # the board's first use records its Mail
+            directory, board, "orrery-board add %s %s --role coordinator" % (name, args.coordinator), soft=True):
+        annotate(args.coordinator, "coordinator", name)
     print("board %s: topic %s, files in %s" % (name, board["topic"], directory))
     if restored is None:
         print("plan v1 holds the goal, so the first plan apply makes v2")
@@ -997,6 +1025,26 @@ def rejoin(record):
         record.pop("left_at", None)
 
 
+def annotation_allowed(directory, board, again, soft=False):
+    """Whether an annotation may go to the dashboard: only when it says which ORRERY Mail it serves, and that is the
+    board's (a board's first use records it). A dashboard that does not say (down, slow, a 503) gets none: the roster
+    changes anyway, and the warning says how to annotate later (``again``). A dashboard of another Mail stops the
+    command; with ``soft`` only the annotation is left out."""
+    seen = dashboard_instance()
+    if seen[0] is not True:
+        print("warning: the dashboard at %s did not say which ORRERY Mail it serves, so no annotation was sent "
+              "(later: %s)" % (dashboard_url(), again), file=sys.stderr)
+        return False
+    try:
+        bound_instance(directory, board, seen=seen, strict="post")
+    except SystemExit as error:
+        if not soft:
+            raise
+        print("warning: %s\nno annotation was sent (later: %s)" % (error.code, again), file=sys.stderr)
+        return False
+    return True
+
+
 def put_member(members, agent, role, owns=None, task=None, not_owns=None):
     """The roster entry add makes (or renews, for a member that was on the board before)."""
     record = members["members"].get(agent, {"added_at": now(), "status": "todo", "desired": "active"})
@@ -1011,7 +1059,7 @@ def put_member(members, agent, role, owns=None, task=None, not_owns=None):
 def add_member(name, agent, role, owns, task, do_annotate, brief=None, not_owns=None):
     directory, board, members, _ = load(name)
     if do_annotate:  # the annotation goes to the dashboard: on another Mail, to a namesake
-        bound_instance(directory, board, strict="post")  # down: the annotation fails with a warning, nothing else
+        do_annotate = annotation_allowed(directory, board, "orrery-board add %s %s --role %s" % (name, agent, role))
     with locked(directory):
         members = read_json(directory / "members.json", {"members": {}})
         put_member(members, agent, role, owns, task, not_owns)
@@ -1178,6 +1226,8 @@ def cmd_launch(args):
                 plan = current_plan(directory)
                 if args.for_task and args.for_task not in {task["id"] for task in normal_plan(plan)["tasks"]}:
                     sys.exit("task %s left the plan of board %s meanwhile; nothing was started" % (args.for_task, args.name))
+                with open(directory / "runs.jsonl", "a", encoding="utf-8"):  # the run it replaces may go there
+                    pass
                 stage = "start"
                 process = subprocess.Popen(wrapped, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                            start_new_session=True)
@@ -1200,6 +1250,16 @@ def cmd_launch(args):
     print("started process %d in a session of its own: %s (log %s; its last line will be ALL_DONE exit=<code>)"
           % (process.pid, shown, log))
     set_report(directory, entry, agent, plan, record, finished, notes, None)
+
+
+def plan_takes_changes(directory):
+    """Stop before anything changes when the plan's history or its kept versions cannot be written."""
+    try:
+        with open(directory / "plan-history.jsonl", "a", encoding="utf-8"):
+            pass
+        folder_takes_files(directory / "plan-versions")
+    except OSError as error:
+        sys.exit("cannot write the plan's history or kept versions (%s): nothing was changed" % error)
 
 
 def folder_takes_files(folder):
@@ -3060,6 +3120,10 @@ def cmd_rounds(args):
         print("rounds on %s are stopped (by %s): nothing to do; delete your rounds schedule if it still runs"
               % (args.name, rounds.get("set_by") or "-"))
         return
+    with locked(directory, optional=True) as writable:  # this round's place in line: a later one may save first
+        generation = (read_rounds(directory).get("generation") or 0) + 1
+        if writable:
+            write_json(directory / "rounds.json", dict(read_rounds(directory), generation=generation))
     logged = note_runs(directory)  # runs whose process has gone go into the run history; the roster still flags them
     rows, outside, live, read = member_rows(args.name, directory, board, members, normal_plan(plan))
     items = round_items(args.name, actor, members, rows, outside, set(rounds.get("seen") or []))
@@ -3072,9 +3136,9 @@ def cmd_rounds(args):
         rounds = read_rounds(directory)
         # A round that began later and ended first has written already, and rounds stopped meanwhile stay stopped
         # without a last round: an older round's look would otherwise take the board back in time.
-        newer = (epoch(rounds.get("last")) or 0) > (epoch(stamp) or 0)
+        newer = (rounds.get("saved_generation") or 0) > generation or (epoch(rounds.get("last")) or 0) > (epoch(stamp) or 0)
         if not newer and not rounds.get("stopped"):
-            rounds.update(last=stamp, last_by=actor, seen=[item["key"] for item in items])
+            rounds.update(last=stamp, last_by=actor, seen=[item["key"] for item in items], saved_generation=generation)
             marks = dict(rounds["compacted"]) if isinstance(rounds.get("compacted"), dict) else {}
             for item in items:
                 if item["code"] == "compacted":  # the next round looks only for newer summaries, unless this one left it
@@ -3268,12 +3332,12 @@ def cmd_reopen(args):
         return
     if not board.get("closed"):
         sys.exit("board %s is open" % args.name)
-    head = recipients(args.name, board, members, actor if actor != OWNER else None, args.to or "", args.force_wake)  # first
-    extra = filled(text_from(args.body_file)).rstrip() if args.body_file else ""  # a body that cannot be read: first too
+    extra = filled(text_from(args.body_file)).rstrip() if args.body_file else ""  # the body first (it may be slow)
+    head = recipients(args.name, board, members, actor if actor != OWNER else None, args.to or "", args.force_wake)
     with locked(directory):
         current = read_json(directory / "board.json", {})
-        if not current.get("closed"):
-            sys.exit("board %s was opened again meanwhile" % args.name)
+        if current.get("closed") != board.get("closed"):  # opened again, or closed anew, meanwhile
+            sys.exit("board %s changed meanwhile (opened again or closed anew): nothing was done" % args.name)
         record = dict(current.pop("closed"), reopened_at=now(), reopened_by=actor or "?",
                       **({"reopened_why": args.why} if args.why else {}),
                       **{key: value for key, value in (("reopened_to", args.to or ""),
@@ -3499,6 +3563,11 @@ def cmd_resume(args):
             print("other Mail %s: its row is on another ORRERY Mail than the board's; nothing was done" % agent)
             problems += 1
             continue
+        if row is not None and row.get("running") and without_mail(row):
+            print("no Mail    %s: it runs without Mail (%s): the board cannot reach it; hand its work to a new agent: "
+                  "orrery-board brief %s %s" % (agent, mail_words(row), args.name, agent))
+            problems += 1
+            continue
         if row is not None and row.get("running"):
             print("running    %s%s" % (agent, " (it waits at a question on its screen: answer it in the cockpit)"
                                       if row.get("act_state") in PROMPT_STATES else ""))
@@ -3570,7 +3639,7 @@ def cmd_resume(args):
         update_members(directory, changes)
     if resumed:
         # First what may still hold them (a question on the screen): a post would answer that question for them.
-        asked = resumed_checks(directory, records, resumed)  # tells only: the resume itself went through
+        asked = resumed_checks(directory, records, resumed, board)  # tells only: the resume itself went through
         # Someone outside the team wakes only the coordinator, who then wakes the members it needs.
         coordinator = board.get("coordinator")
         ready = [agent for agent in resumed if agent not in (asked or [])]
@@ -3587,7 +3656,7 @@ def cmd_resume(args):
         sys.exit(1)
 
 
-def resumed_checks(directory, records, resumed):
+def resumed_checks(directory, records, resumed, board=None):
     """After a resume, what may still keep a member from working: a question on its screen (a resumed Codex agent
     asks again whether to trust its folder, and waits there) and a folder it cannot write. Prints each and returns the
     members at a question; when the dashboard does not answer, says the screens were not checked."""
@@ -3602,6 +3671,15 @@ def resumed_checks(directory, records, resumed):
     for agent in asked:
         why = " (a resumed Codex agent asks again whether to trust its folder)" if codex_like(live.get(agent) or {}) else ""
         print("question   %s: waits at a question on its screen%s: answer it in the cockpit or its terminal" % (agent, why))
+    for agent in resumed:  # one the last look cannot tell about is not woken as ready either
+        row = live.get(agent)
+        why = ("it is not on the dashboard" if row is None else "the dashboard cannot tell whether it runs"
+               if row.get("running") is None else "it is not running" if not row.get("running")
+               else "its row is on another ORRERY Mail" if board is not None and not same_mail(board, row)
+               else "it runs without Mail (%s)" % mail_words(row) if without_mail(row) else None)
+        if agent not in asked and why:
+            print("unchecked  %s: %s: look at it in the cockpit before posting to it" % (agent, why))
+            asked.append(agent)
     codex = [agent for agent in resumed if agent not in asked and codex_like(live.get(agent) or {})]
     if codex:
         print("note: %s may still stop at Codex's folder-trust question (\"Trust this folder?\", answered with Enter): "
@@ -3702,14 +3780,15 @@ def cmd_restart(args):
         sys.exit("%s came back without Mail (%s): it cannot read the board; hand its work to a new agent: orrery-board "
                  "brief %s %s" % (agent, mail_words(reply if without_mail(reply) else back), args.name, agent))
     print("restarted %s in the same conversation; orrery-board status %s flags a prompt left on its screen" % (agent, args.name))
-    asked = resumed_checks(directory, current_members(members), [agent])  # a question on its screen, a folder it cannot write
+    asked = resumed_checks(directory, current_members(members), [agent], board)  # a question, a folder, an unknown state
     if asked is None:
         print("its screen could not be checked: look at it in the cockpit first; then, if it should go on, post to it on "
               "the board:")
         print("  orrery-board members %s --from %s --to %s" % (args.name, actor if actor and actor != OWNER else "<you>", agent))
         return
     if agent in asked:
-        print("answer the question on its screen first; then post to it on the board if it should go on")
+        print("look at its screen first (a question there, or a state the dashboard could not tell); then post to it on "
+              "the board if it should go on")
         return
     # A resumed agent sits at an empty prompt, still waiting for whatever it waited for before (seen 2026-12-04).
     print("it waits until woken: if it should go on, post to it on the board and say what has changed:")
@@ -4111,14 +4190,15 @@ def cmd_handover(args):
     directory, board, members, _ = load(args.name)
     if old not in members["members"]:
         sys.exit("%s is not a member of board %s" % (old, args.name))
-    if not args.no_annotate:  # the new agent is annotated on the dashboard: on another Mail, a namesake
-        bound_instance(directory, board, strict="post")
+    do_annotate = not args.no_annotate and annotation_allowed(  # on another Mail the annotation would reach a namesake
+        directory, board, "orrery-board add %s %s --role <its role>" % (args.name, new))
     actor = actor_of(args)
     if not may_change_plan(board, actor):
         refuse_plan_change(board)
     text, member = brief_text(args.name, old, args.reason)
     taken_role, note = member.get("role") or "member", ""
     with locked(directory):
+        plan_takes_changes(directory)  # the tasks move in the plan too: the roster does not change alone
         roster = read_json(directory / "members.json", {"members": {}})
         before = roster["members"][old]
         after = roster["members"].get(new) or {"added_at": now()}
@@ -4174,7 +4254,7 @@ def cmd_handover(args):
     if moved:
         report_sync(sync_status(directory, plan, [new]))
     kept = save_brief(directory, new, text) if read_brief(directory, new) is None else None
-    if not args.no_annotate:
+    if do_annotate:
         annotate(new, role, args.name)
     print("%s took over %s on board %s: role %s, files %s%s%s%s" % (
         new, old, args.name, role, ", ".join(after["owns"]) or "-", "; plan tasks %s" % ", ".join(moved) if moved else "",
@@ -4426,7 +4506,12 @@ def apply_plan(plan, spec, args):
 def cmd_plan(args):
     directory, board, members, plan = load(args.name)
     if getattr(args, "announce", False) and getattr(args, "body_file", None):
-        text_from(args.body_file)  # a body that cannot be read stops the change before it is saved
+        text_from(args.body_file)  # a body that cannot be read stops the change before it is saved (and it is kept)
+    if getattr(args, "announce", False) and getattr(args, "announce_to", None):
+        named = [agent.strip() for agent in args.announce_to.split(",") if agent.strip() and agent.strip() not in ("all", OWNER)]
+        unknown = [agent for agent in named if agent not in current_members(members)]
+        if unknown:  # as recipients() would say once the change is saved: said before it is
+            sys.exit("not on board %s: %s; nothing was changed" % (args.name, ", ".join(unknown)))
     command = getattr(args, "plan_command", None)
     if command in ("goal", "thread", "task"):
         actor, owners = actor_of(args), []
@@ -4474,6 +4559,7 @@ def cmd_plan(args):
             sys.exit("no version %d of the plan" % version)
         if not args.force:
             check_announcement(args.name, board, actor, version, args.post)
+        plan_takes_changes(directory)  # the history, the notes and the kept copy change together, or none of them
         with locked(directory):
             plan = normal_plan(current_plan(directory))
             log_change(directory, dict(plan, version=version), {"kind": "link", "by": actor, "bumped": False, "post": args.post})
@@ -4622,63 +4708,60 @@ def unlink(directory, actor, number):
             tied.pop(entry.get("post"), None)
     if number not in tied:
         sys.exit("#%s is not tied to any version (plan history lists the links)" % number)
+    plan_takes_changes(directory)  # the history, the notes and the kept copy change together, or none of them
     with locked(directory):
         plan = normal_plan(current_plan(directory))
         log_change(directory, dict(plan, version=tied[number]), {"kind": "unlink", "by": actor, "bumped": False, "post": number})
-    # The link put the number in for #POST in the notes its version marked: a wrong number goes back to #POST there.
-    marked_ids, mark = version_marks(directory, tied[number]), "#%s" % number
-
-    def unfill(current):
-        edits = []
-        for task in current["tasks"]:
-            note = task.get("note") or ""
-            if task["id"] in marked_ids and mark in note:
-                task.update(note=note.replace(mark, POST_MARK), updated_at=now())
-                edits.append({"kind": "task", "id": task["id"], "action": "note", "before": {"note": note},
-                              "after": {"note": task["note"]}, "owner": task.get("owner"), "structural": False})
-        return edits
-    revise_plan(directory, actor, unfill, allowed=True)
-    with locked(directory):
-        copy = read_version(directory, tied[number])
-        restored = [task for task in (copy or {}).get("tasks") or []
-                    if task.get("id") in marked_ids and mark in (task.get("note") or "")]
-        for task in restored:
-            task["note"] = task["note"].replace(mark, POST_MARK)
-        if restored:
-            keep_version(directory, copy, tied[number])
+    # The link put the number in for #POST in the notes its version set: a wrong number goes back to #POST there, only
+    # where the note is still exactly as the link left it (a number quoted elsewhere stays).
+    mark = "#%s" % number
+    rewrite_marks(directory, actor, tied[number], version_marks(directory, tied[number]),
+                  lambda note: note.replace(POST_MARK, mark), lambda note: note)
     print("plan v%s: no longer tied to #%s" % (tied[number], number))
 
 
 def version_marks(directory, version):
-    """The tasks whose notes version ``version`` set with #POST in them: the marks its announcement stands for."""
+    """{task id: its note as version ``version`` set it} for the notes that version set with #POST in them: the marks its
+    announcement stands for. A note changed since then is another note (a later version's #POST, a hand edit)."""
     group = next((group for group in revisions(read_history(directory)) if group[0].get("version") == version), [])
-    return {edit.get("id") for change in group for edit in change.get("edits") or []
-            if edit.get("kind") == "task" and POST_MARK in str((edit.get("after") or {}).get("note") or "")}
+    marks = {}
+    for change in group:
+        for edit in change.get("edits") or []:
+            note = (edit.get("after") or {}).get("note")
+            if edit.get("kind") == "task" and isinstance(note, str):
+                marks[edit.get("id")] = note
+    return {ident: note for ident, note in marks.items() if POST_MARK in note}
+
+
+def rewrite_marks(directory, actor, version, marks, before, after):
+    """Notes from ``before`` to ``after`` (each a function of the note the version set): in the current plan where the
+    note is still exactly ``before(note)``, and in the version's kept copy likewise. The tasks it changed."""
+    def change(plan):
+        edits = []
+        for task in plan["tasks"]:
+            if task["id"] in marks and (task.get("note") or "") == before(marks[task["id"]]):
+                old_note = task.get("note") or ""
+                task.update(note=after(marks[task["id"]]), updated_at=now())
+                edits.append({"kind": "task", "id": task["id"], "action": "note", "before": {"note": old_note},
+                              "after": {"note": task["note"]}, "owner": task.get("owner"), "structural": False})
+        return edits
+    _, entry = revise_plan(directory, actor, change, allowed=True)
+    with locked(directory):
+        copy = read_version(directory, version)
+        changed = [task for task in (copy or {}).get("tasks") or []
+                   if task.get("id") in marks and (task.get("note") or "") == before(marks[task["id"]])]
+        for task in changed:
+            task["note"] = after(marks[task["id"]])
+        if changed:
+            keep_version(directory, copy, version)
+    return [edit["id"] for edit in entry["edits"]] if entry else []
 
 
 def fill_post_marks(directory, actor, version, number):
     """Put the post's number in for #POST in the plan's notes, and in the version's kept copy; the tasks it changed."""
-    mark, marked_ids = "#%s" % number, version_marks(directory, version)
-
-    def fill(plan):
-        edits = []
-        for task in plan["tasks"]:
-            note = task.get("note") or ""
-            if POST_MARK in note and task["id"] in marked_ids:
-                task.update(note=note.replace(POST_MARK, mark), updated_at=now())
-                edits.append({"kind": "task", "id": task["id"], "action": "note", "before": {"note": note},
-                              "after": {"note": task["note"]}, "owner": task.get("owner"), "structural": False})
-        return edits
-    _, entry = revise_plan(directory, actor, fill, allowed=True)
-    with locked(directory):
-        copy = read_version(directory, version)
-        marked = [task for task in (copy or {}).get("tasks") or []
-                  if POST_MARK in (task.get("note") or "") and task.get("id") in marked_ids]
-        for task in marked:
-            task["note"] = task["note"].replace(POST_MARK, mark)
-        if marked:
-            keep_version(directory, copy, version)
-    return [edit["id"] for edit in entry["edits"]] if entry else []
+    mark = "#%s" % number
+    return rewrite_marks(directory, actor, version, version_marks(directory, version),
+                         lambda note: note, lambda note: note.replace(POST_MARK, mark))
 
 
 def version_lines(group):
@@ -5438,12 +5521,18 @@ def saved_posts(directory, board):
 
 
 def set_aside(path, label):
-    """Move a kept file out of the way, to <stem>.<label><suffix> beside it (kept out of git like posts.json)."""
+    """Move a kept file out of the way, to <stem>.<label>.<time><suffix> beside it (kept out of git like posts.json),
+    never over one set aside before. True when it was moved."""
+    base = "%s.%s.%s" % (path.stem, re.sub(r"[^A-Za-z0-9_-]", "_", label)[:40], datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    target, count = path.with_name(base + path.suffix), 1
+    while target.exists():
+        count += 1
+        target = path.with_name("%s-%d%s" % (base, count, path.suffix))
     try:
-        os.replace(str(path), str(path.with_name("%s.%s%s" % (path.stem, re.sub(r"[^A-Za-z0-9_-]", "_", label)[:40],
-                                                              path.suffix))))
+        os.replace(str(path), str(target))
+        return True
     except OSError:
-        pass
+        return False
 
 
 def kept_posts(directory, posts, record=None, served=None):
@@ -5465,8 +5554,8 @@ def kept_posts(directory, posts, record=None, served=None):
         if cache.get("posts") and cache.get("instance") != source:
             # Kept from another Mail, or before the board knew its Mail (a project-scope Mail now behind an instance):
             # their numbers may name other posts here, so they are not merged. Set aside beside it, not deleted.
-            if writable:
-                set_aside(path, cache.get("instance") or "unbound")
+            if writable and not set_aside(path, cache.get("instance") or "unbound"):
+                writable = False  # not moved: it stays as it is, and what was gathered now is only shown
             cache = {}
         # a broken file starts again from what the dashboard returns now
         kept = {str(key): post for key, post in (cache.get("posts") or {}).items() if isinstance(post, dict)}
@@ -5601,6 +5690,32 @@ def viewer_meta():
     return dict(meta, version=VERSION, fingerprint=copy_fingerprint(root))
 
 
+def put_back(copy, old, fresh, plist, earlier_bytes, domain):
+    """The earlier autostart again after a failed switch (its copy, its LaunchAgent, launchd running it): what came
+    back, and what did not."""
+    back, trouble = [], []
+    try:
+        shutil.rmtree(fresh, ignore_errors=True)
+        if old.exists():
+            shutil.rmtree(copy, ignore_errors=True)
+            os.replace(str(old), str(copy))
+            back.append("its copy")
+        if earlier_bytes is not None:
+            write_bytes(plist, earlier_bytes, ".plist")
+            back.append("its LaunchAgent")
+            started = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+            if started.returncode != 0:
+                trouble.append("launchd did not start it again (%s): run orrery-board serve --autostart again"
+                               % (started.stderr or started.stdout).strip())
+        elif plist.exists():
+            plist.unlink()
+    except OSError as error:
+        trouble.append("putting it back failed (%s): check %s and %s" % (error, plist, copy))
+    if earlier_bytes is None and not back:
+        return "nothing was set" + ("; " + "; ".join(trouble) if trouble else "")
+    return "the earlier autostart was put back (%s)%s" % (", ".join(back) or "nothing of it", "; " + "; ".join(trouble) if trouble else "")
+
+
 NOT_LOADED = (0, 3, 113)  # launchctl bootout: done, or nothing of that name was loaded ("No such process", "Could not find")
 
 
@@ -5664,10 +5779,6 @@ def set_autostart(args):
             subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
         sys.exit("port %d is in use (another viewer?): stop it first, then run this again" % args.port)
     old = copy.with_name(copy.name + ".old")
-    shutil.rmtree(old, ignore_errors=True)
-    if copy.exists():
-        os.replace(str(copy), str(old))
-    os.replace(str(fresh), str(copy))
     earlier_bytes = plist.read_bytes() if earlier is not None else None
     python = sys.executable
     if any(str(Path(python).resolve()).startswith(str(Path.home() / place) + os.sep) for place in ("Documents", "Desktop", "Downloads")):
@@ -5681,23 +5792,23 @@ def set_autostart(args):
     log = Path.home() / "Library" / "Logs" / "orrery-board-viewer.log"
     environment = {key: os.environ[key] for key in ("PATH", "ORRERY_BOARD_HOME", "ORRERY_BOARD_DASHBOARD", "AGENTSTACK_HOME",
                                                     "AGENTSTACK_PORT") if os.environ.get(key)}
-    plist.parent.mkdir(parents=True, exist_ok=True)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    write_bytes(plist, plistlib.dumps({"Label": VIEWER_LABEL, "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": True,
-                                       "EnvironmentVariables": environment, "StandardOutPath": str(log),
-                                       "StandardErrorPath": str(log)}), ".plist")
-    started = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
-    if started.returncode != 0:  # the earlier autostart is put back, copy and LaunchAgent
-        shutil.rmtree(copy, ignore_errors=True)
-        if old.exists():
-            os.replace(str(old), str(copy))
-        if earlier_bytes is not None:
-            write_bytes(plist, earlier_bytes, ".plist")
-            subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
-        else:
-            plist.unlink()
-        sys.exit("launchctl bootstrap failed: %s; %s" % ((started.stderr or started.stdout).strip(),
-                 "the earlier autostart was put back" if earlier_bytes is not None else "nothing was set"))
+    agent_bytes = plistlib.dumps({"Label": VIEWER_LABEL, "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": True,
+                                  "EnvironmentVariables": environment, "StandardOutPath": str(log),
+                                  "StandardErrorPath": str(log)})
+    try:  # the switch; anything failing from here on puts the earlier autostart back
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(old, ignore_errors=True)
+        if copy.exists():
+            os.replace(str(copy), str(old))
+        os.replace(str(fresh), str(copy))
+        write_bytes(plist, agent_bytes, ".plist")
+        started = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+        problem = None if started.returncode == 0 else "launchctl bootstrap failed: %s" % (started.stderr or started.stdout).strip()
+    except OSError as error:
+        problem = "cannot switch to the new copy (%s)" % error
+    if problem:
+        sys.exit("%s; %s" % (problem, put_back(copy, old, fresh, plist, earlier_bytes, domain)))
     shutil.rmtree(old, ignore_errors=True)
     print("autostart set: the viewer runs now and at every login: http://127.0.0.1:%d/ (%s; log %s; "
           "remove: orrery-board serve --no-autostart)" % (args.port, plist, log))
@@ -5822,7 +5933,7 @@ def cmd_serve(args):
             full = time.monotonic() - gathered.get(name, float("-inf")) >= FULL_GATHER_SECONDS
         mail = board_mail(name, extra, skip_left=not full, loaded=loaded, live=live_rows(), record=record)
         with lock:
-            raw_mail[(name, board.get("mail_instance_id"))] = mail  # the roster's warnings read the same mail, per Mail
+            raw_mail[(name, mail.get("mail"))] = mail  # the roster's warnings read the same mail, per Mail it came from
             if full:
                 gathered[name] = time.monotonic()
         # Once the board is closed, members mail each other directly: that is no longer mail outside the board.
@@ -5881,9 +5992,8 @@ def cmd_serve(args):
             return None
         if data.get("stale"):
             return None
-        record = read_json(board_dir(name) / "board.json", {}).get("mail_instance_id")
         with lock:
-            return raw_mail.get((name, record))
+            return raw_mail.get((name, data.get("mail")))
 
     routes = {"/api/boards": lambda query: {"boards": board_list(live_rows(), mail=lambda name: kept_mail(name, False)),
                                             "viewer": viewer_meta()},
@@ -6413,7 +6523,10 @@ def main(argv=None):
     if getattr(args, "self_to", False):  # recipients() reads it, whichever command builds the post
         os.environ["ORRERY_BOARD_SELF_TO"] = "1"
     if getattr(args, "body_out", None):  # mail_json() reads it, whichever command prints the post
-        os.environ["ORRERY_BOARD_BODY_OUT"] = os.path.abspath(os.path.expanduser(args.body_out))
+        out = Path(os.path.abspath(os.path.expanduser(args.body_out)))
+        if out.is_dir():  # said before the command changes anything (a missing folder above it is made when written)
+            sys.exit("--body-out %s is a folder, not a file: nothing was done" % args.body_out)
+        os.environ["ORRERY_BOARD_BODY_OUT"] = str(out)
     DRY_RUN["on"] = bool(getattr(args, "dry_run", False))
     refuse_when_closed(args)
     check_mail_first(args)
