@@ -299,10 +299,60 @@ def load(name):
         sys.exit("board %s is registered but %s is missing" % (name, directory / "board.json"))
     if not isinstance(board, dict):
         sys.exit("cannot read %s: it is not the JSON object the board keeps there; %s" % (directory / "board.json", RESTORE_HINT))
+    check_shape(directory / "board.json", board_faults(board))
     members = read_json(directory / "members.json", {"members": {}})
     if not isinstance(members.get("members"), dict):
         sys.exit("cannot read %s: it has no roster (members); %s" % (directory / "members.json", RESTORE_HINT))
-    return directory, board, full_logs(directory, members), read_json(directory / "plan.json", {})
+    plan = read_json(directory / "plan.json", None)
+    if plan is None and kept_plan_record(directory):
+        # Without plan.json a change would start a new v1 over the kept versions (an init that stopped, a restore that
+        # brought back the history only): nothing goes on until the plan is back.
+        sys.exit("%s keeps a plan history or plan versions but no plan.json: they alone cannot say what the plan was, "
+                 "so nothing was done. Restore plan.json from git" % directory)
+    plan = {} if plan is None else plan
+    check_shape(directory / "plan.json", plan_faults(plan))
+    return directory, board, full_logs(directory, members), plan
+
+
+def kept_plan_record(directory):
+    """Whether the board folder keeps a plan history or plan versions (what a plan.json gone missing leaves)."""
+    return (directory / "plan-history.jsonl").exists() or any((directory / "plan-versions").glob("v*.json*"))
+
+
+def board_faults(board):
+    """The fields of board.json that are not what the board writes there (a hand edit, a script): their names."""
+    faults = [key for key in ("name", "topic", "subject_prefix") if not isinstance(board.get(key), str) or not board[key]]
+    faults += [key for key in ("closed", "rebound") if board.get(key) is not None and not isinstance(board[key], dict)]
+    faults += [key for key in ("coordinator", "mail_instance_id")
+               if board.get(key) is not None and not isinstance(board[key], str)]
+    if board.get("closings") is not None and not (isinstance(board["closings"], list)
+                                                  and all(isinstance(entry, dict) for entry in board["closings"])):
+        faults.append("closings")
+    return faults
+
+
+def plan_faults(plan):
+    """The parts of plan.json that are not what the board writes there. A key that a board made before it existed
+    lacks is no fault (normal_plan fills it in); a value of another kind is: read as empty, a task list given as a
+    number let the rounds stop and the next change save the plan without its tasks."""
+    if not isinstance(plan, dict):
+        return ["the whole file (not a JSON object)"]
+    faults = [] if plan.get("goal") is None or isinstance(plan["goal"], (str, dict)) else ["goal"]
+    for key in ("threads", "tasks"):
+        items = plan.get(key)
+        if items is not None and not (isinstance(items, list) and all(
+                isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] for item in items)):
+            faults.append(key)
+    version = plan.get("version")
+    if version is not None and (isinstance(version, bool) or not isinstance(version, int)):
+        faults.append("version")
+    return faults
+
+
+def check_shape(path, faults):
+    if faults:
+        sys.exit("cannot read %s: %s %s not what the board keeps there; %s"
+                 % (path, ", ".join(faults), "is" if len(faults) == 1 else "are", RESTORE_HINT))
 
 
 def full_logs(directory, members):
@@ -624,55 +674,85 @@ def dashboard_call(path, payload):
 def dashboard_instance():
     """What the dashboard says of its ORRERY Mail, asked each time (a dashboard can be pointed at another Mail while the
     viewer runs): (True, mail_instance_id) when /api/version answers, the id None for a Mail that names no instance
-    (project scope, an older dashboard); (False, None) when it does not answer."""
+    (project scope, an older dashboard); (False, None) when the dashboard does not answer at all (down, as while ORRERY
+    updates); (None, None) when it answers but does not say (an HTTP error, such as 503 mail_instance_scope_unavailable
+    when its Mail is not the one it is set for, or a reply that is not JSON)."""
     try:
         reply = dashboard("/api/version")
-    except (urllib.error.URLError, OSError, ValueError):
+    except urllib.error.HTTPError:
+        return None, None
+    except (urllib.error.URLError, OSError):
         return False, None
+    except ValueError:
+        return None, None
     return True, (reply.get("mail_instance_id") if isinstance(reply, dict) else None)
 
 
-def bound_instance(directory, board, seen=None, strict=False):
+def bound_instance(directory, board, seen=None, strict=False, record=True, gather=False, done="nothing was done"):
     """Keep the board to the ORRERY Mail it is on: on another Mail its names are other agents and its post numbers
     other posts (posts mixed in its kept posts, an exit request sent to a namesake). A board with no record takes the
-    dashboard's instance the first time it meets one; a board whose record differs, or that meets a Mail naming no
-    instance, stops the command. A move made on purpose is told with orrery-board rebind. A dashboard that does not
-    answer is not checked: whatever needs it fails on its own, except with ``strict`` (exit, resume: they act on an
-    agent by its name), where a board that has a record stops unless the dashboard can say it is the same Mail.
-    ``seen``: dashboard_instance() already asked (the board list checks every board against one answer)."""
+    dashboard's instance the first time a command uses it; a board whose record differs, or that meets a Mail naming
+    no instance, stops the command. A move made on purpose is told with orrery-board rebind.
+
+    ``strict``: True for a command that acts on agents by name through the dashboard (exit, resume, annotate): the
+    dashboard has to say which Mail it serves, and a first record that cannot be written stops it too. "post" for one
+    that writes or composes a post (decide, members, plan --announce): it stops when the dashboard answers but does not
+    say which Mail it serves, and goes on, as before the record, when the dashboard is down (an ORRERY update): the
+    post goes out through the agent's own Mail. ``gather`` (posts gathered for a board with a record): a dashboard
+    that does not say is taken as unreachable (URLError), so the viewer shows the posts the board kept. ``record`` False checks without recording (the board list; a dry run records nothing either).
+    ``seen``: dashboard_instance() already asked. ``done``: what the refusal says was left undone.
+    Returns the instance the dashboard named (None: it did not answer, or names none)."""
     answered, current = seen or dashboard_instance()
     recorded = board.get("mail_instance_id")
-    if not answered and strict and recorded:
-        sys.exit("the dashboard at %s did not say which ORRERY Mail it serves (its /api/version), so it cannot be told "
-                 "apart from another Mail where board %s's names are other agents: nothing was done (try again)"
-                 % (dashboard_url(), board.get("name")))
-    if not answered or recorded == current:
-        return
-    if recorded:
-        sys.exit("board %s belongs to ORRERY Mail instance %s, but the dashboard at %s serves %s: there its names and post "
-                 "numbers would mean other agents and other posts, so nothing was done. Point ORRERY_BOARD_DASHBOARD at the "
-                 "board's dashboard; if the board moved to this Mail on purpose: orrery-board rebind %s"
-                 % (board.get("name"), recorded, dashboard_url(),
-                    "instance %s" % current if current else "a Mail that names no instance (project scope)", board.get("name")))
-    if not current:  # nothing recorded and nothing to record (a project-scope Mail)
-        return
+    if not answered:
+        if strict is True or (strict == "post" and answered is None):
+            if answered is False:
+                sys.exit("dashboard unreachable at %s: %s (try again)" % (dashboard_url(), done))
+            sys.exit("the dashboard at %s did not say which ORRERY Mail it serves (its /api/version), so board %s's names "
+                     "cannot be told apart from another Mail's: %s (try again)" % (dashboard_url(), board.get("name"), done))
+        if gather and recorded:
+            raise urllib.error.URLError("the dashboard did not say which ORRERY Mail it serves (its /api/version)")
+        return None
+    if recorded and recorded != current:
+        moved_away(board, recorded, current, done)
+    if recorded or not current or not record or DRY_RUN["on"]:
+        return current
     try:
         with locked(directory):
-            fresh = read_json(directory / "board.json", {})
+            fresh = read_json(directory / "board.json", None)
+            if not isinstance(fresh, dict) or not fresh.get("topic"):
+                return current  # no board here to record in (an init that made nothing): nothing is written
+            if fresh.get("mail_instance_id") not in (None, current):  # another command recorded another Mail meanwhile
+                moved_away(board, fresh["mail_instance_id"], current, done)
             if not fresh.get("mail_instance_id"):
                 fresh["mail_instance_id"] = current
                 write_json(directory / "board.json", fresh)
         board["mail_instance_id"] = current
-    except OSError:
-        pass  # a folder this process may only read keeps no record: the next command that can write keeps it
+    except OSError as error:
+        if strict is True:  # it would act now and fail to keep the record after (an exit sent, then the roster not written)
+            sys.exit("cannot record which ORRERY Mail board %s is on (%s): %s" % (board.get("name"), error, done))
+        # a folder this process may only read keeps no record: the next command that can write keeps it
+    return current
 
 
-def other_mail(board, seen=None):
-    """Whether the dashboard serves another Mail than the one the board records. Nothing is recorded or refused: a
-    closed board is a record, read on any Mail, and on another Mail only its rows there (other agents) are left out."""
-    answered, current = seen or dashboard_instance()
+def moved_away(board, recorded, current, done):
+    sys.exit("board %s belongs to ORRERY Mail instance %s, but the dashboard at %s serves %s: there its names and post "
+             "numbers would mean other agents and other posts, so %s. Point ORRERY_BOARD_DASHBOARD at the "
+             "board's dashboard; if the board moved to this Mail on purpose: orrery-board rebind %s"
+             % (board.get("name"), recorded, dashboard_url(),
+                "instance %s" % current if current else "a Mail that names no instance (project scope)", done,
+                board.get("name")))
+
+
+def rows_of_mail(board, live):
+    """The dashboard's rows that are of the board's Mail. Rows of another Mail (a closed board read elsewhere, rows a
+    viewer kept from before a move) are other agents' with the same names: when the rows are all another Mail's,
+    none are given (None: unknown), as for a dashboard that does not answer."""
     recorded = board.get("mail_instance_id")
-    return bool(answered and recorded and current != recorded)
+    if live is None or not recorded:
+        return live
+    rows = {name: row for name, row in live.items() if (row or {}).get("mail_instance_id") == recorded}
+    return rows if rows or not live else None
 
 
 def cmd_rebind(args):
@@ -832,7 +912,7 @@ def unregister(name, workdir):
 def add_member(name, agent, role, owns, task, do_annotate, brief=None, not_owns=None):
     directory, board, members, _ = load(name)
     if do_annotate:  # the annotation goes to the dashboard: on another Mail, to a namesake
-        bound_instance(directory, board)
+        bound_instance(directory, board, strict=True)
     with locked(directory):
         members = read_json(directory / "members.json", {"members": {}})
         record = members["members"].get(agent, {"added_at": now(), "status": "todo", "desired": "active"})
@@ -878,50 +958,62 @@ def cmd_set(args):
     if args.for_task and args.for_task not in {task["id"] for task in normal_plan(plan)["tasks"]}:
         sys.exit("no task %s in the plan of board %s (orrery-board plan %s lists them)" % (args.for_task, args.name, args.name))
     brief = text_from(args.brief_file) if args.brief_file else None
-    finished, notes = None, []
     with locked(directory):
-        members = full_logs(directory, read_json(directory / "members.json", {"members": {}}))
-        record = members["members"].get(agent)
-        if record is None:
-            sys.exit("%s is not a member of board %s" % (agent, args.name))
-        changes = {key: getattr(args, key) for key in ("status", "task", "desired", "owns", "not_owns", "wake")
-                   if getattr(args, key) is not None}
-        run, runs = run_changes(args), dict(record.get("runs") or {})
-        touched = bool(run or (args.run_name and args.run_name not in runs))
-        if touched:
-            # The unnamed run lives in the member's own fields; named ones (--run NAME) beside it.
-            old = runs.get(args.run_name) if args.run_name else (
-                {key: record[key] for key in RUN_KEYS if key in record} if record.get("running") else None)
-            if args.run_name and run.get("running") == "" and old is None:
-                sys.exit("%s has no run named %s (its runs: %s)" % (agent, args.run_name, ", ".join(sorted(runs)) or "none"))
-            if str(run.get("job") or "").startswith("+"):  # --job +N adds a job to the run's list
-                run["job"] = ",".join(part for part in ((old or {}).get("job"), run["job"][1:].strip()) if part)
-            how = run_transition(old, run)
-            if how and not old.get("end_logged"):
-                finished = finished_run(agent, args.run_name or "", old, how)
-            new = next_run(old, run, how, args.run_name or "")
-            if new and new.get("running") and (old is None or how):  # a run that starts now
-                notes += run_defaults(new, record, args.run_name or "", normal_plan(plan), agent)
-            if args.run_name:
-                if new is None:
-                    runs.pop(args.run_name, None)
-                else:
-                    runs[args.run_name] = new
-                changes["runs"] = runs
+        record, finished, notes = set_member(directory, args, agent, plan)
+    set_report(directory, args, agent, plan, record, finished, notes, brief)
+
+
+def set_member(directory, args, agent, plan):
+    """set's change to the roster, made under the board's lock, which the caller holds (launch starts its run under
+    the same hold). Returns the member's record, the run it finished (or None) and notes for the person."""
+    finished, notes = None, []
+    members = full_logs(directory, read_json(directory / "members.json", {"members": {}}))
+    record = members["members"].get(agent)
+    if record is None:
+        sys.exit("%s is not a member of board %s" % (agent, args.name))
+    changes = {key: getattr(args, key) for key in ("status", "task", "desired", "owns", "not_owns", "wake")
+               if getattr(args, key) is not None}
+    run, runs = run_changes(args), dict(record.get("runs") or {})
+    touched = bool(run or (args.run_name and args.run_name not in runs))
+    if touched:
+        # The unnamed run lives in the member's own fields; named ones (--run NAME) beside it.
+        old = runs.get(args.run_name) if args.run_name else (
+            {key: record[key] for key in RUN_KEYS if key in record} if record.get("running") else None)
+        if args.run_name and run.get("running") == "" and old is None:
+            sys.exit("%s has no run named %s (its runs: %s)" % (agent, args.run_name, ", ".join(sorted(runs)) or "none"))
+        if str(run.get("job") or "").startswith("+"):  # --job +N adds a job to the run's list
+            run["job"] = ",".join(part for part in ((old or {}).get("job"), run["job"][1:].strip()) if part)
+        how = run_transition(old, run)
+        if how and not old.get("end_logged"):
+            finished = finished_run(agent, args.run_name or "", old, how)
+        new = next_run(old, run, how, args.run_name or "")
+        if new and new.get("running") and (old is None or how):  # a run that starts now
+            notes += run_defaults(new, record, args.run_name or "", normal_plan(plan), agent)
+        if args.run_name:
+            if new is None:
+                runs.pop(args.run_name, None)
             else:
-                for key in RUN_KEYS:
-                    record.pop(key, None)
-                changes.update(new or {})
-        if changes or touched:  # keeping a brief alone leaves the record and its time as they were
-            record.update(changes, updated_at=now())
-            if os.environ.get("AGENT_NAME") == agent:  # its own change: it answers a post that woke it (unanswered_map)
-                record["self_updated_at"] = record["updated_at"]
-            for key in ("not_owns", "wake", "runs") + RUN_KEYS:  # nothing left when cleared
-                if record.get(key) in ([], "normal", "", 0, {}):
-                    record.pop(key)
-            write_json(directory / "members.json", members)
-        if finished:
-            keep_run(directory, finished)
+                runs[args.run_name] = new
+            changes["runs"] = runs
+        else:
+            for key in RUN_KEYS:
+                record.pop(key, None)
+            changes.update(new or {})
+    if changes or touched:  # keeping a brief alone leaves the record and its time as they were
+        record.update(changes, updated_at=now())
+        if os.environ.get("AGENT_NAME") == agent:  # its own change: it answers a post that woke it (unanswered_map)
+            record["self_updated_at"] = record["updated_at"]
+        for key in ("not_owns", "wake", "runs") + RUN_KEYS:  # nothing left when cleared
+            if record.get(key) in ([], "normal", "", 0, {}):
+                record.pop(key)
+        write_json(directory / "members.json", members)
+    if finished:
+        keep_run(directory, finished)
+    return record, finished, notes
+
+
+def set_report(directory, args, agent, plan, record, finished, notes, brief):
+    """What set says once the roster is written, and the brief it was given, kept."""
     if brief is not None:
         save_brief(directory, agent, brief)
     print("%s: %s%s" % (agent, ", ".join("%s=%s" % (k, record.get(k)) for k in ("status", "desired", "task")),
@@ -957,38 +1049,55 @@ def cmd_launch(args):
     if process_start(os.getpid()) is None:
         sys.exit("ps could not run here (a sandbox may refuse it), so the run's process could not go on the roster; "
                  "nothing was started (start it yourself, ending its log with ALL_DONE, and set --running --log without --pid)")
-    try:
-        with locked(directory):  # what set takes to put the run on the roster: the folder and its lock
-            if not os.access(directory / "members.json", os.W_OK) and (directory / "members.json").exists():
-                raise PermissionError(13, "members.json cannot be written", str(directory / "members.json"))
-            if read_json(directory / "board.json", {}).get("closed"):  # closed since the command began
-                sys.exit("board %s was closed meanwhile; nothing was started" % args.name)
-    except OSError as error:
-        sys.exit("cannot write the board's files in %s (%s), so the run could not go on the roster; nothing was started"
-                 % (directory, error))
     log = Path(os.path.abspath(os.path.expanduser(args.log)))
     log.parent.mkdir(parents=True, exist_ok=True)
     wrapped = ["/bin/sh", "-c", '"$@"; code=$?; echo "ALL_DONE exit=$code"; exit $code', "orrery-board-launch"] + command
-    with open(log, "ab") as out:
-        process = subprocess.Popen(wrapped, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
     shown = " ".join(shlex.quote(part) for part in command)
+    running = args.running or shown[:160]
+    entry = SimpleNamespace(name=args.name, agent=agent, status=None, task=None, owns=None, not_owns=None, wake=None,
+                            running=running, log=str(log), log_every=args.log_every, pid=None, run_name=args.run_name,
+                            for_task=args.for_task, job=args.job, desired=None, brief_file=None)
+    process, stage = None, "files"
+    with open(log, "ab") as out:  # opened before the board's lock: a log slow to open holds up no other command
+        try:
+            # The checks, the start and the roster under one hold of the board's lock: a close, or a folder that
+            # cannot take the roster's new file, is seen before the run starts, and nothing comes in between.
+            with locked(directory):
+                check_writable(directory)
+                if read_json(directory / "board.json", {}).get("closed"):  # closed since the command began
+                    sys.exit("board %s was closed meanwhile; nothing was started" % args.name)
+                stage = "start"
+                process = subprocess.Popen(wrapped, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                           start_new_session=True)
+                entry.pid = str(process.pid)
+                record, finished, notes = set_member(directory, entry, agent, plan)
+        except (SystemExit, OSError) as error:
+            if process is None:
+                if isinstance(error, SystemExit):
+                    raise
+                sys.exit("%s (%s); nothing was started"
+                         % ("cannot write the board's files in %s, so the run could not go on the roster" % directory
+                            if stage == "files" else "the run could not start", error))
+            print("started process %d in a session of its own: %s (log %s)" % (process.pid, shown, log))
+            print("%s\nthe run is going (process %d, log %s) but is not on the roster. Put it on:\n  orrery-board set %s %s%s "
+                  "--running %s --log %s --pid %d\nor stop it: kill -TERM -%d"
+                  % (getattr(error, "code", None) or error, process.pid, log, args.name, agent,
+                     " --run " + shlex.quote(args.run_name) if args.run_name else "",
+                     shlex.quote(running), shlex.quote(str(log)), process.pid, process.pid), file=sys.stderr)
+            sys.exit(1)
     print("started process %d in a session of its own: %s (log %s; its last line will be ALL_DONE exit=<code>)"
           % (process.pid, shown, log))
-    running = args.running or shown[:160]
-    try:
-        cmd_set(SimpleNamespace(name=args.name, agent=agent, status=None, task=None, owns=None, not_owns=None, wake=None,
-                                running=running, log=str(log), log_every=args.log_every,
-                                pid=str(process.pid), run_name=args.run_name, for_task=args.for_task, job=args.job,
-                                desired=None, brief_file=None))
-    except (SystemExit, OSError) as error:
-        if isinstance(error, SystemExit) and not error.code:
-            raise
-        print("%s\nthe run is going (process %d, log %s) but is not on the roster. Put it on:\n  orrery-board set %s %s%s "
-              "--running %s --log %s --pid %d\nor stop it: kill -TERM -%d"
-              % (getattr(error, "code", None) or error, process.pid, log, args.name, agent, " --run " + shlex.quote(args.run_name) if args.run_name else "",
-                 shlex.quote(running), shlex.quote(str(log)), process.pid, process.pid), file=sys.stderr)
-        sys.exit(1)
+    set_report(directory, entry, agent, plan, record, finished, notes, None)
+
+
+def check_writable(directory):
+    """Raise the OSError the board's next write would meet: its files are written through a new file in the folder
+    (write_bytes), so the folder itself has to take one; a members.json that may not be written is refused too."""
+    fd, tmp = tempfile.mkstemp(dir=str(directory), prefix=".tmp-", suffix=".check")
+    os.close(fd)
+    os.unlink(tmp)
+    if (directory / "members.json").exists() and not os.access(directory / "members.json", os.W_OK):
+        raise PermissionError(13, "members.json cannot be written", str(directory / "members.json"))
 
 
 def run_defaults(new, record, name, plan, agent):
@@ -1068,7 +1177,10 @@ def recipients(name, board, members, sender, to, force_wake=False):
     """The message head for a post: topic, prefix, whom to wake (``to``: comma-separated names or 'all') and whom
     to copy. bcc-only members (unless force_wake) and members at a prompt on their screen get copies; notes say so.
     Members the dashboard shows as retired get nothing, since ORRERY Mail refuses a message that names one."""
-    bound_instance(board_dir(name), board)  # on another Mail the names are other agents
+    # On another Mail the names are other agents; nothing is posted either to a Mail the dashboard does not name.
+    bound_instance(board_dir(name), board, strict="post",
+                   done="nothing was posted (what the command saved before it came to posting stays saved: post it "
+                        "again once the board's dashboard serves its Mail)")
     records = members["members"]
     current = [agent for agent, record in sorted(records.items()) if record.get("desired") != "left"]
     names = list(dict.fromkeys(agent.strip() for agent in (to or "").split(",") if agent.strip()))  # each name once
@@ -1279,6 +1391,13 @@ def newest_seen(agent, others):
 ROSTER = {"answered": False, "instance": None}  # what the last /api/agents said of its Mail (API 62: mail_instance_id)
 
 
+DRY_RUN = {"on": False}  # main sets it for --dry-run: a dry run records nothing, not even which Mail a board is on
+
+
+class OtherMail(Exception):
+    """The dashboard turned to another ORRERY Mail than the board's while a command waited on it."""
+
+
 def live_states():
     try:
         reply = dashboard("/api/agents")
@@ -1317,15 +1436,19 @@ def at_rest(row):
     return row.get("act_state") in ("wait", "stalled")
 
 
-def wait_running(agent, running, timeout):
+def wait_running(agent, running, timeout, board=None):
     """Poll the dashboard until the agent's running flag is ``running``; its row, or None on timeout. A row whose
     running is unknown (null, API 34) has not reached either, and neither has a row gone from the list: the
-    dashboard keeps a stopped agent's row, so a missing one is not seen stopped."""
+    dashboard keeps a stopped agent's row, so a missing one is not seen stopped. With ``board``, a roster or a row of
+    another Mail than the board's raises OtherMail: the dashboard was pointed elsewhere, and the row is a namesake's."""
     deadline = time.time() + timeout
     while True:
         rows = live_states()
         if rows is not None:
             row = rows.get(agent)
+            if board is not None and board.get("mail_instance_id") and (
+                    ROSTER.get("instance") != board["mail_instance_id"] or row is not None and not same_mail(board, row)):
+                raise OtherMail(agent)
             state = None if row is None else row.get("running")
             if state is running:
                 return row
@@ -2115,7 +2238,7 @@ def flag_text(flag):
 FETCH = object()  # member_rows: fetch it here
 
 
-def member_rows(name, directory, board, members, plan, live=FETCH, mail=FETCH):
+def member_rows(name, directory, board, members, plan, live=FETCH, mail=FETCH, record=True):
     """Each member's state and warnings, for status, rounds and the viewer (one set of flags for all three); the mail
     between members outside the board that nobody has handled; the dashboard's rows (None when it is unreachable); and
     whether the board's posts could be read (if not, posts left unanswered and mail outside the board are unconfirmed,
@@ -2124,11 +2247,9 @@ def member_rows(name, directory, board, members, plan, live=FETCH, mail=FETCH):
     live = live_states() if live is FETCH else live
     now_ts, missed, outside, quiet, last_posts, short, read = time.time(), {}, [], {}, {}, {}, False
     closed = bool(board.get("closed"))  # a closed board is a record: its warnings ask nothing any more
-    if live is not None and closed:
-        if other_mail(board):  # a record read on another Mail: the rows there are other agents, so none are shown
-            live = None
-    elif live is not None:  # another Mail's rows are other agents: stop before anything is kept from them (seen.json)
-        bound_instance(directory, board)
+    if live is not None and not closed:  # another Mail's rows are other agents: stop before anything is kept from them
+        bound_instance(directory, board, record=record)  # (seen.json); the board list records nothing (record False)
+    live = rows_of_mail(board, live)  # a closed board read on another Mail, rows kept from before a move: none
     blocked = mail_blocked() if live is not None and not closed else set()
     working = seen_working(directory, members, live) if live is not None and not closed else {}
     rules_read = {}  # who posted that it read the coordinator rules, and when last
@@ -2806,16 +2927,22 @@ def check_mail_first(args):
         pass
     elif command not in MAIL_FIRST or (command == "decide" and getattr(args, "list", False)):
         return  # decide --list reads the board's own decisions only
+    if command == "rounds" and args.stop and args.every is None and not args.start and not args.quota and not args.ack:
+        return  # stopping the rounds writes only the board's own record, and has to work whatever the dashboard does
     try:
         directory = board_dir(args.name)
-        board = read_json(directory / "board.json", {})
+        board = read_json(directory / "board.json", None)
     except (SystemExit, OSError):
         return  # the command itself says what is wrong with the board
-    if board.get("closed"):
-        return  # a closed board is a record: reading it needs no Mail (the commands that post to it refuse anyway)
-    if getattr(args, "dry_run", False) and not board.get("mail_instance_id"):
-        return
-    bound_instance(directory, board, strict=command in MAIL_ACTS)
+    if not isinstance(board, dict) or board.get("closed"):
+        return  # no board (the command says so; nothing is written here) / a closed board is a record: no Mail needed
+    # A command that only reads goes on when the dashboard does not say which Mail it serves (it fails by itself if
+    # the dashboard is down); one that acts on agents does not start; one that writes or composes a post does not
+    # start when the dashboard answers without saying (bound_instance). A dry run neither refuses nor records.
+    reads = (command in ("status", "posts", "usage") or (command == "outside" and not args.ack)
+             or (command == "rounds" and not args.ack))
+    strict = False if reads or getattr(args, "dry_run", False) else True if command in MAIL_ACTS else "post"
+    bound_instance(directory, board, strict=strict)
 
 
 def refuse_when_closed(args):
@@ -2941,11 +3068,12 @@ def current_members(members):
 
 def same_mail(board, row):
     """Whether a dashboard row is the board's own member and not a namesake on another Mail: the roster and the row
-    name the Mail instance the board recorded (API 62), or neither side names one."""
+    both name the Mail instance the board recorded (API 62: a reader matches the ids exactly; in instance scope every
+    row names its Mail, so a row that names none cannot be told), or the board recorded none."""
     recorded = board.get("mail_instance_id")
     if not recorded:
         return True
-    return ROSTER.get("instance") == recorded and (row or {}).get("mail_instance_id") in (None, recorded)
+    return ROSTER.get("instance") == recorded and (row or {}).get("mail_instance_id") == recorded
 
 
 def exit_request(agent, row):
@@ -2964,16 +3092,27 @@ def moved_on(directory, board, agent, before, row, force):
     if record.get("desired") == "left" or (record.get("desired") != "paused" and not force):
         return "changed", "its roster says %s now" % (record.get("desired") or "-")
     revision = (before or {}).get("session_action_revision")
-    if row is not None and revision and row.get("session_action_revision") not in (None, revision):
-        return "changed", "it was restarted as another launch meanwhile"
+    if row is not None and revision and row.get("session_action_revision") != revision:
+        return "changed", "it was restarted as another launch meanwhile (or its launch can no longer be told)"
     if row is not None and not same_mail(board, row):
         return "other Mail", "its row is on another ORRERY Mail than the board's"
     return None
 
 
+def board_writable(directory):
+    """Stop before acting when the roster could not be written afterwards (pause and resume act first, then write)."""
+    try:
+        with locked(directory):
+            check_writable(directory)
+    except OSError as error:
+        sys.exit("cannot write the board's files in %s (%s): nothing was done" % (directory, error))
+
+
 def cmd_pause(args):
     directory, board, members, _ = load(args.name)
     bound_instance(directory, board, strict=True)  # an exit request on another Mail would reach a namesake
+    if not args.dry_run:
+        board_writable(directory)
     # --from, else $AGENT_NAME: a coordinator that runs pause without --from would otherwise exit itself.
     caller = actor_of(args)
     live = live_states()
@@ -3052,7 +3191,13 @@ def cmd_pause(args):
             print("failed     %s: %s" % (agent, reply.get("error") or reply))
             problems += 1
             continue
-        row = wait_running(agent, False, args.timeout)
+        try:
+            row = wait_running(agent, False, args.timeout, board)
+        except OtherMail:
+            print("other Mail %s: the dashboard turned to another ORRERY Mail after the exit was sent; whether it "
+                  "stopped is unknown, so it was not marked paused" % agent)
+            problems += 1
+            continue
         if row is None:
             print("failed     %s: exit was sent but it was not seen stopped within %ss" % (agent, args.timeout))
             problems += 1
@@ -3072,6 +3217,8 @@ def cmd_pause(args):
 def cmd_resume(args):
     directory, board, members, _ = load(args.name)
     bound_instance(directory, board, strict=True)
+    if not args.dry_run:
+        board_writable(directory)
     caller = actor_of(args)
     live = live_states()
     if live is None:
@@ -3086,10 +3233,24 @@ def cmd_resume(args):
     # The coordinator (the one the board names) comes back first, so the members find it running.
     coordinator = board.get("coordinator")
     order = sorted(only or records, key=lambda agent: (agent != coordinator, agent))
-    changes, resumed, problems = {}, [], 0
+    changes, resumed, problems, acted = {}, [], 0, False
     for agent in order:
+        if acted:  # the resumes before this one took a while: its row is looked at again
+            live = live_states()
+            if live is None:
+                print("unknown    %s: the dashboard did not answer; nothing was done (run resume again)" % agent)
+                problems += 1
+                continue
         row = live.get(agent)
-        if agent == caller or (row or {}).get("running"):
+        if agent == caller:
+            print("running    %s" % agent)
+            changes[agent] = {"desired": "active"}
+            continue
+        if row is not None and not same_mail(board, row):  # a namesake's row: neither resumed nor taken for running
+            print("other Mail %s: its row is on another ORRERY Mail than the board's; nothing was done" % agent)
+            problems += 1
+            continue
+        if row is not None and row.get("running"):
             print("running    %s" % agent)
             changes[agent] = {"desired": "active"}
             continue
@@ -3105,10 +3266,6 @@ def cmd_resume(args):
             print("changed    %s: it left the board meanwhile; nothing was done" % agent)
             problems += 1
             continue
-        if not same_mail(board, row):
-            print("other Mail %s: its row is on another ORRERY Mail than the board's; nothing was done" % agent)
-            problems += 1
-            continue
         capability = row.get("resume_capability")
         if capability not in RESUMABLE or row.get("resume_mode") == "conversation_only":
             reason = capability if capability not in RESUMABLE else "it would come back without Mail"
@@ -3119,12 +3276,19 @@ def cmd_resume(args):
         if args.dry_run:
             print("would resume %s" % agent)
             continue
+        acted = True
         reply = dashboard_call("/api/jump", {"session": agent, "open": False})
         if not reply.get("ok"):
             print("failed     %s: %s" % (agent, reply.get("resume_capability") or reply.get("error") or reply))
             problems += 1
             continue
-        row = wait_running(agent, True, args.timeout)
+        try:
+            row = wait_running(agent, True, args.timeout, board)
+        except OtherMail:
+            print("other Mail %s: the dashboard turned to another ORRERY Mail after its resume was accepted; it was "
+                  "neither annotated nor marked resumed (check it in the cockpit)" % agent)
+            problems += 1
+            continue
         if row is None:
             print("failed     %s: resume was accepted but it is not running after %ss" % (agent, args.timeout))
             problems += 1
@@ -3212,9 +3376,13 @@ def cmd_restart(args):
         if state == "missing":
             sys.exit("%s left the dashboard while waiting; nothing was changed" % agent)
         revision = chosen.get("session_action_revision")
-        if (revision and row.get("session_action_revision") not in (None, revision)) \
+        if (state == "rest" and revision and row.get("session_action_revision") != revision) \
                 or (row.get("parent_agent") is None) != (chosen.get("parent_agent") is None):
-            sys.exit("%s was restarted as another launch while waiting; nothing was changed" % agent)
+            sys.exit("%s was restarted as another launch while waiting (or its launch can no longer be told); nothing "
+                     "was changed" % agent)
+        record = read_json(directory / "members.json", {"members": {}})["members"].get(agent)
+        if record is None or record.get("desired") == "left":  # taken off the board while it was waited for
+            sys.exit("%s left board %s while waiting; nothing was changed" % (agent, args.name))
     if not same_mail(board, row):
         sys.exit("%s's row is on another ORRERY Mail than the board's; nothing was changed" % agent)
     if row.get("running") is False:  # it stopped by itself while waiting: nothing to exit, it only comes back
@@ -3223,13 +3391,23 @@ def cmd_restart(args):
         reply = exit_request(agent, row)
         if not reply.get("ok"):
             sys.exit("exit refused for %s: %s" % (agent, reply.get("error") or reply))
-        if wait_running(agent, False, args.timeout) is None:
+        try:
+            stopped = wait_running(agent, False, args.timeout, board)
+        except OtherMail:
+            sys.exit("the dashboard turned to another ORRERY Mail after %s's exit was accepted: nothing was resumed there "
+                     "(on the board's dashboard: orrery-board resume %s --only %s)" % (agent, args.name, agent))
+        if stopped is None:
             sys.exit("%s has not stopped after %ss; check it on the dashboard" % (agent, args.timeout))
     reply = dashboard_call("/api/jump", {"session": agent, "open": False})
     if not reply.get("ok"):
         sys.exit("%s stopped but did not come back: %s (orrery-board resume %s --only %s)"
                  % (agent, reply.get("resume_capability") or reply.get("error") or reply, args.name, agent))
-    if wait_running(agent, True, args.timeout) is None:
+    try:
+        back = wait_running(agent, True, args.timeout, board)
+    except OtherMail:
+        sys.exit("the dashboard turned to another ORRERY Mail after %s's resume was accepted; check it in the cockpit"
+                 % agent)
+    if back is None:
         sys.exit("%s: resume was accepted but it is not running after %ss" % (agent, args.timeout))
     print("restarted %s in the same conversation; orrery-board status %s flags a prompt left on its screen" % (agent, args.name))
     asked = resumed_checks(directory, current_members(members), [agent])  # a question on its screen, a folder it cannot write
@@ -3636,7 +3814,7 @@ def cmd_handover(args):
     if old not in members["members"]:
         sys.exit("%s is not a member of board %s" % (old, args.name))
     if not args.no_annotate:  # the new agent is annotated on the dashboard: on another Mail, a namesake
-        bound_instance(directory, board)
+        bound_instance(directory, board, strict=True)
     actor = actor_of(args)
     if not may_change_plan(board, actor):
         refuse_plan_change(board)
@@ -4673,7 +4851,8 @@ def board_entry(name, live, seen, mail):
     """One board of board_list (it raises what board_list turns into an error row)."""
     directory, board, members, plan = load(name)
     if not board.get("closed"):  # another Mail's rows would be other agents: that board shows as an error
-        bound_instance(directory, board, seen)
+        bound_instance(directory, board, seen, record=False)  # opening the list is no use of a board: nothing is recorded
+    live = rows_of_mail(board, live)
     plan, current = normal_plan(plan), current_members(members)
     tasks = [task for task in plan["tasks"] if task.get("status") != "dropped"]
     stamps = [(directory / file).stat().st_mtime for file in BOARD_FILES if (directory / file).exists()]
@@ -4706,7 +4885,8 @@ def board_entry(name, live, seen, mail):
     if given is None:
         entry["finished"] = False
         return entry
-    found, outside, _live, read = member_rows(name, directory, board, members, plan, live=live, mail=lambda: given)
+    found, outside, _live, read = member_rows(name, directory, board, members, plan, live=live, mail=lambda: given,
+                                              record=False)
     entry["finished"] = bool(read) and not outside and not any(flag["code"] not in NOTE_FLAGS for row in found
                                                                for flag in row["flags"])
     return entry
@@ -4725,8 +4905,7 @@ def board_members(name, states=live_states, mail=FETCH):
               "ctx_window", "ctx_window_tokens", "provider_stall", "stall_reason", "stall_reason_code", "stall_reset",
               "retired", "retired_but_alive")
     now_ts, rows, flagged, read = time.time(), [], {}, False
-    if board.get("closed") and live is not None and other_mail(board):
-        live = None  # a record read on another Mail: the rows there are other agents
+    live = rows_of_mail(board, live)  # rows of another Mail (a closed board read elsewhere, rows kept from before a move)
     if not board.get("closed"):
         found, _outside, _live, read = member_rows(name, directory, board, members, plan, live=live, mail=mail)
         flagged = {row["agent"]: [dict(flag, text=flag_text(flag)) for flag in row["flags"]] for row in found}
@@ -4791,7 +4970,7 @@ def board_posts(name, extra=()):
     return board_mail(name, extra, with_outside=False)["posts"]
 
 
-def board_mail(name, extra=(), skip_left=False, loaded=None, with_outside=True, live=None):
+def board_mail(name, extra=(), skip_left=False, loaded=None, with_outside=True, live=None, record=True):
     """The board's posts, newest first, each with every recipient and how it got the post (to, cc or bcc), and
     ``outside``: the other mail between members, whatever its topic, newest first, each marked outside.
 
@@ -4815,12 +4994,17 @@ def board_mail(name, extra=(), skip_left=False, loaded=None, with_outside=True, 
     and members leaves it out on purpose, so a post that did not reach it lists it under ``retired``, not ``missing``.
     """
     directory, board, members, _ = loaded or load(name)
-    if board.get("closed"):
-        if other_mail(board):  # a closed board is a record: on another Mail its posts are the ones it kept, not gathered there
-            return {"posts": saved_posts(directory, board), "outside": [], "stale": True}
+    seen = dashboard_instance()
+    if not board.get("closed"):
+        # Posts of another Mail would mix into the kept ones. ``record`` False: the board list's gathering is no use
+        # of the board, and records no Mail.
+        served = bound_instance(directory, board, seen, gather=True, record=record)
+    elif seen[0] and board.get("mail_instance_id") and seen[1] != board["mail_instance_id"]:
+        # A closed board is a record: on another Mail its posts are the ones it kept, not gathered there.
+        return {"posts": saved_posts(directory, board), "outside": [], "stale": True}
     else:
-        bound_instance(directory, board)  # posts of another Mail would mix into the ones kept here
-    instance = board.get("mail_instance_id")  # the Mail these posts are gathered from (kept_posts checks it again)
+        served = seen[1]
+    record = board.get("mail_instance_id")  # as the check above left it (a first use records the Mail)
     topic = topic_posts(board)  # None on an older dashboard: the posts are then gathered with the pairs below
     roster = sorted(agent for agent, record in members["members"].items()
                     if not (skip_left and record.get("desired") == "left"))
@@ -4856,7 +5040,12 @@ def board_mail(name, extra=(), skip_left=False, loaded=None, with_outside=True, 
             recipient = message.get("recipient")
             if recipient and recipient != message.get("sender"):
                 post["recipients"][recipient] = {"kind": message.get("kind"), "read": bool(message.get("read_ts"))}
-    posts = kept_posts(directory, topic if topic is not None else posts, instance)
+    after = dashboard_instance()  # the posts are the board's only if the dashboard still serves the same Mail now
+    if (after[0] and after[1] != served) or (not after[0] and (record or served)):
+        sys.exit("the dashboard at %s %s while board %s's posts were gathered: they were neither kept nor shown (try again)"
+                 % (dashboard_url(), "turned to another ORRERY Mail" if after[0] else "stopped saying which ORRERY Mail it serves",
+                    name))
+    posts = kept_posts(directory, topic if topic is not None else posts, record, served)
     retired = {agent for agent, item in (live or {}).items() if retired_in_mail(item)}
     for post in posts.values():
         sender, stamp = post["sender"], post.get("ts_unix") or 0
@@ -4890,30 +5079,32 @@ def saved_posts(directory, board):
     return newest_first(post for post in (cache.get("posts") or {}).values() if isinstance(post, dict))
 
 
-def kept_posts(directory, posts, instance=None):
+def kept_posts(directory, posts, record=None, served=None):
     """``posts`` ({id: post}, just gathered) with the board's posts seen before, from posts.json, where the union is
     kept for next time. A busy pair pushes its older messages out of the dashboard's reply (EDGE_LIMIT a pair): kept,
     its posts stay on the board, with the recipients each was seen with. Posts gone before the board first saw them
     stay gone."""
     path = directory / "posts.json"
     with locked(directory, optional=True) as writable:
-        # Gathered from Mail ``instance``: if the board has moved since (rebind), or was bound meanwhile to another
-        # Mail, these posts are not its posts. Checked under the lock, with posts.json, which says whose posts it keeps.
+        # Gathered from Mail ``served`` for a board that recorded ``record``: if its record changed since (a rebind,
+        # a first record of another Mail, a record where there was none), these posts are not its posts. Checked
+        # under the lock, with posts.json, which says whose posts it keeps.
         recorded = read_json(directory / "board.json", {}).get("mail_instance_id")
-        if recorded and instance and recorded != instance:
+        if recorded != record:
             sys.exit("board %s moved to another ORRERY Mail while its posts were gathered; they were not kept (try again)"
                      % directory.name)
+        source = served or recorded
         cache = read_cache(path, {})
-        if cache.get("instance") and recorded and cache.get("instance") != recorded:
-            cache = {}  # an older Mail's posts: they start again
+        if cache.get("instance") and cache.get("instance") != source:
+            cache = {}  # another Mail's posts: they start again
         # a broken file starts again from what the dashboard returns now
         kept = {str(key): post for key, post in (cache.get("posts") or {}).items() if isinstance(post, dict)}
         merged = dict(kept)
         for key, post in posts.items():
             old = kept.get(str(key))
             merged[str(key)] = dict(post, recipients=dict(old.get("recipients") or {}, **post["recipients"])) if old else post
-        if (merged != kept or cache.get("instance") != (recorded or instance)) and writable:
-            keep_cache(directory, path, dict({"posts": merged}, **({"instance": recorded or instance} if recorded or instance else {})))
+        if (merged != kept or cache.get("instance") != source) and writable:
+            keep_cache(directory, path, dict({"posts": merged}, **({"instance": source} if source else {})))
     return {post["id"]: post for post in merged.values()}
 
 
@@ -5170,13 +5361,13 @@ def cmd_serve(args):
 
     gathered, raw_mail = {}, {}
 
-    def gather(name):
+    def gather(name, record=True):
         loaded = load(name)
         directory, board, members, _ = loaded
         full = time.monotonic() - gathered.get(name, float("-inf")) >= FULL_GATHER_SECONDS
-        mail = board_mail(name, extra, skip_left=not full, loaded=loaded, live=live_rows())
+        mail = board_mail(name, extra, skip_left=not full, loaded=loaded, live=live_rows(), record=record)
         with lock:
-            raw_mail[name] = mail  # the roster's warnings (member_rows) read the same mail: no second gathering
+            raw_mail[(name, board.get("mail_instance_id"))] = mail  # the roster's warnings read the same mail, per Mail
             if full:
                 gathered[name] = time.monotonic()
         # Once the board is closed, members mail each other directly: that is no longer mail outside the board.
@@ -5187,14 +5378,17 @@ def cmd_serve(args):
                                                                             since=reopened_at(board), acked=read_acks(directory),
                                                                             rounds=read_rounds(directory))}
 
-    def posts(name):
+    def posts(name, record=True):
         """A board's posts for the pages: gathered at most once a POSTS_SECONDS (a closed board's once a
         CLOSED_POSTS_SECONDS) whatever the number of pages open, and by one request at a time."""
         directory = board_dir(name)  # an unknown name exits here
-        closed = bool(read_json(directory / "board.json", {}).get("closed"))
-        key, fresh = "posts:%s" % name, CLOSED_POSTS_SECONDS if closed else POSTS_SECONDS
+        saved = read_json(directory / "board.json", {})
+        closed = bool(saved.get("closed"))
+        # Kept per Mail: after a rebind the posts gathered from the old Mail are not served for the new one.
+        key = "posts:%s:%s" % (name, saved.get("mail_instance_id") or "-")
+        fresh = CLOSED_POSTS_SECONDS if closed else POSTS_SECONDS
         try:
-            value = kept_value(key, fresh, lambda: gather(name))
+            value = kept_value(key, fresh, lambda: gather(name, record))
         except (urllib.error.URLError, OSError, ValueError) as error:
             if local_error(error):
                 raise
@@ -5215,19 +5409,20 @@ def cmd_serve(args):
         except (urllib.error.URLError, OSError, ValueError) as error:
             return {"error": "dashboard unreachable: %s" % error}
 
-    def kept_mail(name):
+    def kept_mail(name, record=True):
         """The board's mail as its posts were last gathered (gathered now when due), for the roster's warnings; None
         when the dashboard has not given it or what was gathered has gone stale."""
         try:
-            data = posts(name)
+            data = posts(name, record)
         except Exception:  # the dashboard does not answer: no mail, so the posts count as unread
             return None
         if data.get("stale"):
             return None
+        record = read_json(board_dir(name) / "board.json", {}).get("mail_instance_id")
         with lock:
-            return raw_mail.get(name)
+            return raw_mail.get((name, record))
 
-    routes = {"/api/boards": lambda query: {"boards": board_list(live_rows(), mail=kept_mail)},
+    routes = {"/api/boards": lambda query: {"boards": board_list(live_rows(), mail=lambda name: kept_mail(name, False))},
               "/api/board": lambda query: board_members(query.get("name"), live_rows,
                                                         mail=lambda: kept_mail(query.get("name"))),
               "/api/posts": lambda query: posts(query.get("name")),
@@ -5390,6 +5585,8 @@ def cmd_list(_args):
     for name, entry in sorted(registry.items()):
         try:
             closed = read_json(Path(entry.get("dir") or ".") / ".orrery-board" / name / "board.json", {}).get("closed")
+            if closed is not None and not isinstance(closed, dict):
+                sys.exit("its board.json says closed in a form the board does not write")
         except (SystemExit, OSError) as error:  # one damaged or unreadable board does not hide the others
             print("%-24s %s  [cannot read: %s]" % (name, entry.get("dir"), getattr(error, "strerror", None) or error))
             continue
@@ -5748,6 +5945,7 @@ def main(argv=None):
         os.environ["ORRERY_BOARD_SELF_TO"] = "1"
     if getattr(args, "body_out", None):  # mail_json() reads it, whichever command prints the post
         os.environ["ORRERY_BOARD_BODY_OUT"] = os.path.abspath(os.path.expanduser(args.body_out))
+    DRY_RUN["on"] = bool(getattr(args, "dry_run", False))
     refuse_when_closed(args)
     check_mail_first(args)
     args.func(args)

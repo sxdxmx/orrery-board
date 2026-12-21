@@ -77,6 +77,8 @@ class FakeDashboard:
         self.instance = None  # /api/version's mail_instance_id (instance scope); None: a dashboard that names none
         self.version_down = False  # /api/version fails while the other routes answer
         self.on_exit = None  # called with the session an exit was asked for, once its row has stopped (a race in a test)
+        self.on_jump = None  # the same for a resume, once its row runs
+        self.on_get = None  # called with each GET's path before it is answered
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -93,6 +95,8 @@ class FakeDashboard:
 
             def do_GET(self):
                 url = urllib.parse.urlparse(self.path)
+                if fake.on_get:
+                    fake.on_get(url.path)
                 if url.path == "/api/spawn-names":
                     self.reply(200, {"providers": [{"id": "claude"}, {"id": "strata", "locality": "local"}]})
                 elif url.path == "/portrait":
@@ -129,7 +133,11 @@ class FakeDashboard:
                     self.reply(200, {"ok": True, "messages": fake.edge(query["a"][0], query["b"][0], int(query["limit"][0]))})
                 else:
                     fake.agent_lists += 1
-                    self.reply(200, {"ts": 0, "agents": list(fake.rows.values())})
+                    reply = {"ts": 0, "agents": [dict({"mail_instance_id": fake.instance}, **row) if fake.instance else row
+                                                 for row in fake.rows.values()]}
+                    if fake.instance:  # instance scope (API 62): the roster and each of its rows name their Mail
+                        reply.update(scope_mode="instance", mail_instance_id=fake.instance)
+                    self.reply(200, reply)
 
             def do_POST(self):
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -154,6 +162,8 @@ class FakeDashboard:
             return 400, {"ok": False, "error": "refused", "resume_capability": row.get("resume_capability")}
         row.update(running=True, category="agent", act_state="wait", resume_capability="not_required")
         row.update(self.after_resume.get(payload["session"], {}))
+        if self.on_jump:
+            self.on_jump(payload["session"])
         return 200, {"ok": True, "actions": ["resume-command-accepted"]}
 
     def posted(self, path):
@@ -3022,3 +3032,261 @@ def test_decide_list_reads_the_decisions_without_asking_the_mail(env, tmp_path):
     fake.instance = "instance-b"
     assert "keep going" in board(env, "decide", "demo", "--list").stdout
     assert "mail_instance_id" not in json.loads((folder / "board.json").read_text())
+
+
+# ── round 1, SandyFeynman's REVIEW-r1b: the board's Mail, its waits and its files ──
+
+def stopped(name, **extra):
+    return live(name, running=False, category="retired", act_state=None, resume_capability="ready", **extra)
+
+
+def test_a_board_whose_plan_json_is_missing_beside_its_history_is_neither_made_nor_changed(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    (folder / "plan.json").unlink()  # the history and the versions came back from git, plan.json did not
+    result = board(env, "plan", "demo", "goal", "changed", "--why", "recovered", "--from", "owner", check=False)
+    assert result.returncode != 0 and "Restore plan.json from git" in result.stderr
+    assert kept_version(folder, 2)["tasks"][0]["id"] == "a" and not (folder / "plan.json").exists()
+    (folder / "board.json").unlink()  # as an init that stopped leaves it
+    assert board(env, "status", "demo", check=False).returncode != 0
+    assert not (folder / "board.json").exists()  # the Mail check makes no board.json of its own
+
+
+def test_restart_leaves_a_member_that_left_the_board_while_it_waited(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"),
+                       live("AceAlpha", act_state="work", parent_agent="CoolChief", session_action_revision="A1"))
+    process = subprocess.Popen([PYTHON, str(CLI), "restart", "demo", "AceAlpha", "--from", "CoolChief", "--when-idle",
+                                "--timeout", "30"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    board(env, "set", "demo", "AceAlpha", "--desired", "left")
+    fake.rows["AceAlpha"].update(act_state="wait")
+    _out, err = process.communicate(timeout=60)
+    assert process.returncode != 0 and "left board demo" in err and fake.posted("/api/exit") == []
+
+
+def test_pause_leaves_a_member_whose_launch_can_no_longer_be_told(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"),
+                       live("AceAlpha", act_state="work", session_action_revision="A1"))
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    process = subprocess.Popen([PYTHON, str(CLI), "pause", "demo", "--from", "CoolChief", "--wait", "20"], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    fake.rows["AceAlpha"] = {key: value for key, value in fake.rows["AceAlpha"].items()
+                             if key != "session_action_revision"}
+    fake.rows["AceAlpha"]["act_state"] = "wait"
+    out, _err = process.communicate(timeout=60)
+    assert "changed    AceAlpha" in out and fake.posted("/api/exit") == []
+
+
+def test_restart_resumes_nobody_once_the_dashboard_turned_to_another_mail_after_the_exit(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"), live("AceAlpha", parent_agent="CoolChief"))
+    fake.instance = "instance-a"
+    board(env, "status", "demo")  # the board records instance-a
+    fake.on_exit = lambda session: setattr(fake, "instance", "instance-b")  # its version, roster and rows: the other Mail
+    result = board(env, "restart", "demo", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "another ORRERY Mail" in result.stderr
+    assert fake.posted("/api/exit") == ["AceAlpha"] and fake.posted("/api/jump") == []
+
+
+def test_resume_annotates_nobody_once_the_dashboard_turned_to_another_mail_after_the_resume(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"), stopped("AceAlpha"))
+    fake.instance = "instance-a"
+    board(env, "status", "demo")
+    fake.on_jump = lambda session: setattr(fake, "instance", "instance-b")
+    result = board(env, "resume", "demo", "--only", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "other Mail AceAlpha" in result.stdout and fake.posted("/api/annotate") == []
+
+
+def test_a_dashboard_that_does_not_say_its_mail_gets_no_posts_kept_and_no_annotation(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha"), live("BoldBeta"), live("CalmGamma"))
+    fake.instance = "instance-a"
+    fake.messages = post_rows(104, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 1)
+    board(env, "posts", "demo")
+    fake.instance, fake.version_down = "instance-b", True  # its roster names the other Mail, /api/version says nothing
+    fake.messages += post_rows(105, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] b", "y", 0)
+    assert board(env, "posts", "demo", check=False).returncode != 0
+    kept = json.loads((work / ".orrery-board" / "demo" / "posts.json").read_text())
+    assert "105" not in kept["posts"] and kept["instance"] == "instance-a"
+    assert board(env, "add", "demo", "CalmGamma", "--role", "worker", check=False).returncode != 0
+    assert fake.posted("/api/annotate") == []
+
+
+def test_pause_exits_nobody_while_the_mail_cannot_be_told_or_recorded(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    fake.instance, fake.version_down = "instance-a", True  # a board with no record yet
+    result = board(env, "pause", "demo", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "did not say which ORRERY Mail" in result.stderr
+    fake.version_down = False
+    lock = work / ".orrery-board" / "demo" / ".lock"
+    lock.chmod(0o444)  # the first record cannot be written
+    try:
+        assert board(env, "pause", "demo", "--from", "CoolChief", check=False).returncode != 0
+    finally:
+        lock.chmod(0o644)
+    board(env, "status", "demo")  # now it records instance-a
+    fake.rows["AceAlpha"]["mail_instance_id"] = None  # this row alone names no Mail
+    result = board(env, "pause", "demo", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "other Mail AceAlpha" in result.stdout and fake.posted("/api/exit") == []
+
+
+def test_posts_gathered_while_the_dashboard_turned_to_another_mail_are_not_kept(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    fake.messages = post_rows(104, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 1)
+    board(env, "posts", "demo")
+    fake.messages += post_rows(105, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] b", "y", 0)
+    fake.on_get = lambda path: setattr(fake, "instance", "instance-b") if path == "/api/mail/topic" else None
+    result = board(env, "posts", "demo", check=False)
+    assert result.returncode != 0 and "turned to another ORRERY Mail" in result.stderr
+    assert "105" not in json.loads((work / ".orrery-board" / "demo" / "posts.json").read_text())["posts"]
+
+
+def test_posts_gathered_across_a_rebind_are_not_kept(env, tmp_path):
+    work, fake = team(env, tmp_path)  # a project-scope Mail: the board records none
+    fake.messages = post_rows(104, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 1)
+
+    def rebind(path):
+        if path == "/api/mail/topic" and fake.instance is None:
+            fake.instance = "instance-b"
+            board(env, "rebind", "demo", "--from", "CoolChief")
+    fake.on_get = rebind
+    assert board(env, "posts", "demo", check=False).returncode != 0
+    path = work / ".orrery-board" / "demo" / "posts.json"
+    assert not path.exists() or "104" not in json.loads(path.read_text())["posts"]
+
+
+def test_resume_looks_again_at_each_member_after_the_one_before(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), stopped("AceAlpha"), stopped("BoldBeta"))
+    fake.on_jump = lambda session: fake.rows["BoldBeta"].update(running=None) if session == "AceAlpha" else None
+    result = board(env, "resume", "demo", "--only", "AceAlpha,BoldBeta", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "unknown    BoldBeta" in result.stdout and fake.posted("/api/jump") == ["AceAlpha"]
+
+
+def test_resume_takes_a_member_that_runs_meanwhile_for_running_only_on_the_boards_mail(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), stopped("AceAlpha"), stopped("BoldBeta"))
+    fake.instance = "instance-a"
+    board(env, "status", "demo")
+    board(env, "set", "demo", "BoldBeta", "--desired", "paused")
+
+    def namesake(session):  # BoldBeta runs now, but its row is another Mail's
+        if session == "AceAlpha":
+            fake.rows["BoldBeta"].update(running=True, category="agent", act_state="wait", mail_instance_id="instance-b")
+    fake.on_jump = namesake
+    result = board(env, "resume", "demo", "--only", "AceAlpha,BoldBeta", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "other Mail BoldBeta" in result.stdout and fake.posted("/api/jump") == ["AceAlpha"]
+    assert roster_of(work)["BoldBeta"]["desired"] == "paused"
+
+
+def test_launch_starts_nothing_when_the_board_folder_cannot_take_a_new_file(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    log = tmp_path / "logs" / "run.log"
+    folder.chmod(0o555)  # its files may be written, but no new file goes in
+    try:
+        result = board(env, "launch", "demo", "AceAlpha", "--log", str(log), "--", "echo", "hi", check=False)
+    finally:
+        folder.chmod(0o755)
+    assert result.returncode != 0 and "nothing was started" in result.stderr
+    time.sleep(0.5)
+    assert "ALL_DONE" not in (log.read_text() if log.exists() else "")
+
+
+def test_a_close_while_launch_opens_its_log_keeps_the_run_from_starting(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    fifo = tmp_path / "run.log"
+    os.mkfifo(str(fifo))  # launch waits at its log's open, past its first checks
+    process = subprocess.Popen([PYTHON, str(CLI), "launch", "demo", "AceAlpha", "--log", str(fifo), "--", "echo", "hi"],
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    reader = os.open(str(fifo), os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        _out, err = process.communicate(timeout=60)
+    finally:
+        os.close(reader)
+    assert process.returncode != 0 and "closed meanwhile" in err
+    assert "pid" not in roster_of(work)["AceAlpha"]
+
+
+def test_the_viewer_serves_nothing_of_the_old_mail_after_a_rebind(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    fake.rows["AceAlpha"]["model"] = "model-of-mail-a"
+    fake.messages = post_rows(104, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 1)
+    server, fetch = viewer(env)
+    try:
+        assert [post["id"] for post in fetch("/api/posts?name=demo")[1]["posts"]] == [104]
+        assert fetch("/api/board?name=demo")[0] == 200
+        fake.instance = "instance-b"
+        fake.rows["AceAlpha"]["model"] = "model-of-mail-b"
+        fake.messages = post_rows(105, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] b", "y", 0)
+        board(env, "rebind", "demo", "--from", "CoolChief")
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and [post["id"] for post in data["posts"]] == [105]
+        status, data = fetch("/api/board?name=demo")
+        ace = next(member for member in data["members"] if member["agent"] == "AceAlpha")
+        assert status == 200 and (ace["live"] is None or ace["live"]["model"] == "model-of-mail-b")
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_nothing_is_recorded_while_the_dashboard_cannot_say_its_mail(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    board(env, "status", "demo")
+    folder = work / ".orrery-board" / "demo"
+    version = json.loads((folder / "plan.json").read_text())["version"]
+    fake.version_down = True
+    result = board(env, "decide", "demo", "--quote", "x", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "did not say which ORRERY Mail" in result.stderr
+    assert not (folder / "decisions.jsonl").exists()
+    result = board(env, "plan", "demo", "task", "b", "--title", "B", "--owner", "AceAlpha", "--announce",
+                   "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and json.loads((folder / "plan.json").read_text())["version"] == version
+    # The rounds still stop: with the posts unread, only with --force (what is left cannot be checked).
+    assert board(env, "rounds", "demo", "--stop", "--force", "--from", "CoolChief", check=False).returncode == 0
+
+
+def test_opening_the_list_or_a_dry_run_records_no_mail(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    board(env, "plan", "demo", "task", "a", "--status", "done", "--from", "AceAlpha")
+    for agent in ("CoolChief", "AceAlpha", "BoldBeta"):
+        board(env, "set", "demo", agent, "--status", "standby")  # the list gathers its posts for the finished badge
+    fake.instance = "instance-a"
+    folder = work / ".orrery-board" / "demo"
+    server, fetch = viewer(env)
+    try:
+        assert fetch("/api/boards")[0] == 200
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+    assert "mail_instance_id" not in json.loads((folder / "board.json").read_text())
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    result = board(env, "pause", "demo", "--from", "CoolChief", "--dry-run", check=False)  # BoldBeta is not ready: 1
+    assert "would exit AceAlpha" in result.stdout
+    assert "mail_instance_id" not in json.loads((folder / "board.json").read_text())
+
+
+def test_a_plan_or_board_file_of_the_wrong_shape_is_that_boards_error(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    plan = json.loads((folder / "plan.json").read_text())
+    (folder / "plan.json").write_text(json.dumps(dict(plan, tasks=2)), encoding="utf-8")
+    result = board(env, "status", "demo", check=False)
+    assert result.returncode != 0 and "tasks is not what the board keeps there" in result.stderr
+    assert board(env, "rounds", "demo", "--stop", "--from", "CoolChief", check=False).returncode != 0
+    result = board(env, "plan", "demo", "goal", "changed", "--why", "test", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and json.loads((folder / "plan.json").read_text())["tasks"] == 2
+    (folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    board(env, "init", "other", "--dir", str(other), "--goal", "g", "--no-annotate")
+    record = json.loads((folder / "board.json").read_text())
+    (folder / "board.json").write_text(json.dumps(dict(record, closed=True)), encoding="utf-8")
+    listed = board(env, "list").stdout
+    assert "cannot read" in listed and "other" in listed
