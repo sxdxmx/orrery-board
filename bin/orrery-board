@@ -80,7 +80,7 @@ ACTIVE_SECONDS = 30  # a running agent whose record moved this recently is mid-t
 SPINNER = re.compile(r"\s*[\u2800-\u28ff]")  # a braille spinner opening the dashboard's live line: a turn under way
 # Programs that always run behind ORRERY's bound Mail proxy, which refuses an empty to. Other agents may run behind it
 # too (Claude and Codex children, for one); their program does not tell, so they say so with --self-to.
-TO_REQUIRED = ("antigravity", "codex-app", "dsh")
+TO_REQUIRED = ("antigravity", "codex-app", "dsh", "hermes")  # their ORRERY Mail tool refuses an empty to
 SCREEN_READ = ("claude-code", "claude", "codex", "codex-cli", "codex-app", "antigravity", "gemini")  # the dashboard reads their state off the screen
 SPAWN_MARK = "> [via dashboard +NEW AGENT]"  # how the task mail the dashboard sends a child it starts begins
 ROUNDS_MINUTES = 30  # the coordinator goes round this often unless the board says otherwise (rounds --every)
@@ -394,6 +394,7 @@ def update_members(directory, changes, keep=()):
 def normal_plan(plan):
     """The plan with a goal, threads and tasks; boards made before tasks existed have only a goal."""
     plan = dict(plan or {})
+    plan.setdefault("version", 1)  # a plan from before versions is version 1 (revise_plan keeps it so the first time)
     goal = plan.get("goal")
     plan["goal"] = (goal.get("title") or goal.get("line") or "") if isinstance(goal, dict) else (goal or "")
     for key in ("threads", "tasks"):
@@ -720,6 +721,9 @@ def dashboard_call(path, payload, timeout=10):
         return dict({"ok": False, "error": str(error)}, **({"timeout": True} if late else {}))
 
 
+VERSION_INFO = {"api": None}  # the dashboard's API generation, as its /api/version last said
+
+
 def dashboard_instance():
     """What the dashboard says of its ORRERY Mail, asked each time (a dashboard can be pointed at another Mail while the
     viewer runs): (True, mail_instance_id) when /api/version answers, the id None for a Mail that names no instance
@@ -728,6 +732,8 @@ def dashboard_instance():
     when its Mail is not the one it is set for, or a reply that is not JSON)."""
     try:
         reply = dashboard("/api/version")
+        if isinstance(reply, dict) and isinstance(reply.get("api"), int):
+            VERSION_INFO["api"] = reply["api"]
     except urllib.error.HTTPError:
         return None, None
     except (urllib.error.URLError, OSError):
@@ -843,7 +849,14 @@ def cmd_rebind(args):
           % (args.name, current, old or "not recorded"))
 
 
+ANNOT_LIMITS = {"role": 40, "group": 24}  # what the dashboard keeps of a label (its _ANNOT_LIMITS)
+
+
 def annotate(agent, role, group):
+    cut = [key for key, value in (("role", role), ("group", group)) if len(value or "") > ANNOT_LIMITS[key]]
+    if cut:
+        print("note: the dashboard keeps %s of %s's %s: it shows them cut short" % (
+            " and ".join("%d characters" % ANNOT_LIMITS[key] for key in cut), agent, " and ".join(cut)), file=sys.stderr)
     try:
         reply = dashboard("/api/annotate", {"name": agent, "role": role, "group": group})
         if isinstance(reply, dict) and reply.get("ok") is False:
@@ -1332,10 +1345,15 @@ def recipients(name, board, members, sender, to, force_wake=False):
         # every later notice waits behind it. The note stays out of the JSON, which that same tool would refuse for an
         # argument it does not know.
         message["to"] = [sender]
-        print("note: to is you alone (nobody else is woken, every member gets a copy), since your ORRERY Mail tool "
-              "refuses an empty to. ORRERY will notify you of your own post: once that notice has come, mark the post "
-              "read with acknowledge_message (or mark_message_read). Not right after sending: marked while ORRERY types "
-              "the notice into your input, it stays there unsent and holds your later notices", file=sys.stderr)
+        if mail_wake():  # a Mail that takes wake: "none" wakes nobody, the poster included
+            message["wake_self"] = True
+            print("note: to is you alone, since your ORRERY Mail tool refuses an empty to; wake \"none\" keeps ORRERY "
+                  "from notifying you of your own post (nobody is woken, every member gets a copy)", file=sys.stderr)
+        else:
+            print("note: to is you alone (nobody else is woken, every member gets a copy), since your ORRERY Mail tool "
+                  "refuses an empty to. ORRERY will notify you of your own post: once that notice has come, mark the post "
+                  "read with acknowledge_message (or mark_message_read). Not right after sending: marked while ORRERY "
+                  "types the notice into your input, it stays there unsent and holds your later notices", file=sys.stderr)
     elif not wake:  # an agent whose tool seems to want someone in to may put itself there, and that holds its notices
         print("note: to is empty on purpose (nobody woken, every member gets a copy): send it with to empty, and do not "
               "add yourself to to, cc or bcc (ORRERY would notify you of your own post and hold your next notices). "
@@ -1352,7 +1370,10 @@ def needs_to(sender, live=None):
     if os.environ.get("ORRERY_BOARD_SELF_TO") == "1":
         return True
     live = live_states() if live is None else live
-    return bool(live) and (live.get(sender) or {}).get("program") in TO_REQUIRED
+    row = (live or {}).get(sender) or {}
+    # A child ORRERY started (it has a parent) sends through the bound proxy, whose to needs a name too.
+    return bool(live) and (row.get("program") in TO_REQUIRED or row.get("harness_kind") in TO_REQUIRED
+                           or bool(row.get("parent_agent")))
 
 
 def with_body(message, body, no_reply=False):
@@ -1376,7 +1397,11 @@ def mail_json(message):
         print("note: body_md is in %s as plain text (%d lines): give its whole text as body_md"
               % (out, message_lines(out)), file=sys.stderr)
     if mail_wake():  # who is woken: those in to; bcc stays a copy (see mail_wake)
-        message = dict(message, wake=mail_wake())
+        message = dict({key: value for key, value in message.items() if key != "wake_self"},
+                       wake="none" if message.get("wake_self") else mail_wake())
+    elif (VERSION_INFO.get("api") or 0) >= 80:  # its Mail wakes bcc recipients too unless the post says wake "to"
+        print("note: this ORRERY Mail (dashboard API %s) wakes every bcc member of a post that does not say wake \"to\": "
+              "turn that on with orrery-board mail-wake on" % VERSION_INFO["api"], file=sys.stderr)
     if message.get("subject"):
         return json.dumps({key: message[key] for key in MAIL_ARGS if key in message}, ensure_ascii=False)
     shown = {key: message[key] for key in ("topic", "subject_prefix", "to", "bcc", "body_md", "wake") if key in message}
@@ -1517,8 +1542,20 @@ def live_states():
     if isinstance(reply, dict):
         ROSTER.update(answered=True, instance=reply.get("mail_instance_id"))
     items = reply if isinstance(reply, list) else reply.get("agents", [])
-    now_ts = time.time()
-    return {item.get("name"): mid_turn(item, now_ts) for item in items if isinstance(item, dict)}
+    now_ts, rows = time.time(), {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        kept = rows.get(item.get("name"))
+        # Two rows of one name (a running pane beside a stopped Mail row): the running one, else the newer one.
+        if kept is None or (bool(item.get("running")), activity(item)) > (bool(kept.get("running")), activity(kept)):
+            rows[item.get("name")] = item
+    return {name: mid_turn(item, now_ts) for name, item in rows.items()}
+
+
+def activity(item):
+    last = item.get("last_active")
+    return last if isinstance(last, (int, float)) else 0
 
 
 def mid_turn(item, now_ts):
@@ -3523,7 +3560,7 @@ def cmd_resume(args):
             changes[agent] = {"desired": "active"}
             problems += 1
             continue
-        if (row.get("annot") or {}).get("group") != args.name:
+        if (row.get("annot") or {}).get("group") != args.name[:ANNOT_LIMITS["group"]]:  # as the dashboard keeps it
             annotate(agent, records[agent].get("role", ""), args.name)
         print("resumed    %s" % agent)
         resumed.append(agent)
@@ -4125,7 +4162,8 @@ def cmd_handover(args):
                 edits.append({"kind": "task", "id": task["id"], "action": "change", "before": {"owner": old},
                               "after": {"owner": new}, "owner": new, "structural": True})
             if old in (task.get("helpers") or []):
-                helpers = list(dict.fromkeys(new if agent == old else agent for agent in task["helpers"]))
+                helpers = list(dict.fromkeys(new if agent == old else agent for agent in task["helpers"]
+                                             if (new if agent == old else agent) != task.get("owner")))
                 edits.append({"kind": "task", "id": task["id"], "action": "change", "before": {"helpers": task["helpers"]},
                               "after": {"helpers": helpers}, "owner": task.get("owner"), "structural": False})
                 task.update(helpers=helpers, updated_at=now())
@@ -4184,7 +4222,10 @@ def eta_time(text):
     """An ETA as an ISO time: HH:MM is its next coming, a date and time stay as given (local time without a zone)."""
     clock, now_dt = re.fullmatch(r"(\d{1,2}):(\d{2})", text.strip()), datetime.datetime.now().astimezone()
     if clock:
-        at = now_dt.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
+        try:
+            at = now_dt.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
+        except ValueError:
+            sys.exit("--eta %s is not a time of day (HH:MM, 00:00 to 23:59)" % text.strip())
         return (at + datetime.timedelta(days=1) if at <= now_dt else at).isoformat(timespec="minutes")
     try:
         at = datetime.datetime.fromisoformat(text.strip())
@@ -4395,6 +4436,12 @@ def cmd_plan(args):
             if args.owner and args.owner not in members["members"]:
                 print("note: %s is not on board %s" % (args.owner, args.name), file=sys.stderr)
             owners = task_people(normal_plan(plan), [args.id])
+            shown = next((task for task in normal_plan(plan)["tasks"] if task["id"] == args.id), None)
+            if args.status and shown and actor not in (None, OWNER, board.get("coordinator")) \
+                    and actor != shown.get("owner") and actor not in (shown.get("helpers") or []):
+                print("note: %s sets the status of task %s, which %s owns: the board keeps it, but a task's status is "
+                      "its owner's and the coordinator's to set (tell them on the board)"
+                      % (actor, args.id, shown.get("owner") or "nobody"), file=sys.stderr)
             change = lambda current: ordered(current, change_item(current, "tasks", with_note_added(args, current),
                                                                   TASK_FIELDS))
         plan, entry = revise_plan(directory, actor, change, args.why, args.post)
@@ -5038,7 +5085,8 @@ def local_providers():
 
 def record_path(row):
     path = row.get("transcript_path")
-    if not path and row.get("harness_kind") == "claude" and row.get("history_session_id"):
+    if not path and row.get("harness_kind") == "claude" and row.get("history_session_id") \
+            and row.get("history_binding") != "stale":  # a stale binding's session may be another conversation
         found = sorted(Path.home().glob(".claude/projects/*/%s.jsonl" % row["history_session_id"]))
         path = str(found[0]) if found else None
     return path
@@ -5532,6 +5580,25 @@ def autostart_copy():
     return Path.home() / "Library" / "Application Support" / "orrery-board" / "autostart"
 
 
+def copy_fingerprint(root):
+    """A short sha256 of the viewer's own files (the script and the page): the copy and its checkout tell apart."""
+    digest = hashlib.sha256()
+    for part in ("bin/orrery-board", "viewer/index.html"):
+        try:
+            digest.update((Path(root) / part).read_bytes())
+        except OSError:
+            digest.update(b"-")
+    return digest.hexdigest()[:12]
+
+
+def viewer_meta():
+    """What the running viewer is: its version and fingerprint, and the copy's record when it runs from the autostart
+    copy (where from, when copied)."""
+    root = Path(__file__).resolve().parent.parent
+    meta = read_cache(root / "meta.json", {}) if (root / "meta.json").exists() else {}
+    return dict(meta, version=VERSION, fingerprint=copy_fingerprint(root))
+
+
 NOT_LOADED = (0, 3, 113)  # launchctl bootout: done, or nothing of that name was loaded ("No such process", "Could not find")
 
 
@@ -5578,6 +5645,8 @@ def set_autostart(args):
     for part in ("bin", "viewer", "skills"):
         if (checkout / part).is_dir():
             shutil.copytree(str(checkout / part), str(fresh / part))
+    write_json(fresh / "meta.json", {"version": VERSION, "source": str(checkout), "copied_at": now(),
+                                     "fingerprint": copy_fingerprint(fresh)})
     stopped = subprocess.run(["launchctl", "bootout", service], capture_output=True, text=True)
     if stopped.returncode not in NOT_LOADED:
         shutil.rmtree(fresh, ignore_errors=True)
@@ -5598,7 +5667,12 @@ def set_autostart(args):
         os.replace(str(copy), str(old))
     os.replace(str(fresh), str(copy))
     earlier_bytes = plist.read_bytes() if earlier is not None else None
-    argv = [sys.executable, str(copy / "bin" / "orrery-board"), "serve", "--port", str(args.port)]
+    python = sys.executable
+    if any(str(Path(python).resolve()).startswith(str(Path.home() / place) + os.sep) for place in ("Documents", "Desktop", "Downloads")):
+        print("note: %s is in a folder macOS keeps from LaunchAgents; the viewer runs with /usr/bin/python3" % python,
+              file=sys.stderr)
+        python = "/usr/bin/python3"
+    argv = [python, str(copy / "bin" / "orrery-board"), "serve", "--port", str(args.port)]
     for option, value in (("--with", args.extra), ("--tailnet-host", args.tailnet_host), ("--tailnet-user", args.tailnet_user)):
         if value:
             argv += [option, value]
@@ -5625,7 +5699,8 @@ def set_autostart(args):
     shutil.rmtree(old, ignore_errors=True)
     print("autostart set: the viewer runs now and at every login: http://127.0.0.1:%d/ (%s; log %s; "
           "remove: orrery-board serve --no-autostart)" % (args.port, plist, log))
-    print("it runs a copy of this viewer kept in %s: after updating orrery-board, run this command again" % copy)
+    print("it runs a copy of this viewer kept in %s (fingerprint %s; the page of boards shows the one it runs): after "
+          "updating orrery-board, run this command again" % (copy, copy_fingerprint(copy)))
 
 
 def cmd_serve(args):
@@ -5741,7 +5816,8 @@ def cmd_serve(args):
     def gather(name, record=True):
         loaded = load(name)
         directory, board, members, _ = loaded
-        full = time.monotonic() - gathered.get(name, float("-inf")) >= FULL_GATHER_SECONDS
+        with lock:
+            full = time.monotonic() - gathered.get(name, float("-inf")) >= FULL_GATHER_SECONDS
         mail = board_mail(name, extra, skip_left=not full, loaded=loaded, live=live_rows(), record=record)
         with lock:
             raw_mail[(name, board.get("mail_instance_id"))] = mail  # the roster's warnings read the same mail, per Mail
@@ -5807,7 +5883,8 @@ def cmd_serve(args):
         with lock:
             return raw_mail.get((name, record))
 
-    routes = {"/api/boards": lambda query: {"boards": board_list(live_rows(), mail=lambda name: kept_mail(name, False))},
+    routes = {"/api/boards": lambda query: {"boards": board_list(live_rows(), mail=lambda name: kept_mail(name, False)),
+                                            "viewer": viewer_meta()},
               "/api/board": lambda query: board_members(query.get("name"), live_rows,
                                                         mail=lambda: kept_mail(query.get("name"))),
               "/api/posts": lambda query: posts(query.get("name")),
@@ -5884,8 +5961,9 @@ def cmd_serve(args):
             if not self.allowed():
                 return self.reply(403, b"forbidden\n", "text/plain")
             url = urllib.parse.urlparse(self.path)
-            if self.headers.get("Sec-Fetch-Site") == "cross-site" and url.path not in ("/", "/index.html"):
-                # another site's page cannot make this browser load the data or start gathering a board
+            if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and url.path not in ("/", "/index.html"):
+                # another site's page, or another port of this machine, cannot make this browser load the data or
+                # start gathering a board
                 return self.reply(403, b"forbidden\n", "text/plain")
             query = {key: values[0] for key, values in urllib.parse.parse_qs(url.query).items()}
             if url.path in ("/", "/index.html"):
@@ -5917,6 +5995,7 @@ def cmd_serve(args):
             self.reply(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", tagged=True)
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Viewer)
+    server.daemon_threads = True  # a page left open does not hold up the viewer's stop
     hosts = {"127.0.0.1:%d" % server.server_address[1], "localhost:%d" % server.server_address[1]}
     print("orrery-board viewer: http://127.0.0.1:%d/" % server.server_address[1], flush=True)
     try:
@@ -6130,13 +6209,16 @@ def main(argv=None):
 
     q = plan.add_parser("show", help="the plan now, or as it was at one version")
     q.add_argument("--version", type=int)
+    q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="as JSON")
     q = plan.add_parser("history", help="every change to the plan, newest first")
     q.add_argument("--task", help="only changes to this task")
     q.add_argument("--revisions", action="store_true", help="only the changes that made a new version")
     q.add_argument("--limit", type=int, default=30)
+    q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="as JSON")
     q = plan.add_parser("diff", help="what changed between two versions (the second left out: up to now)")
     q.add_argument("old", type=int)
     q.add_argument("new", type=int, nargs="?")
+    q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="as JSON")
     q = plan.add_parser("goal", help="replace the goal")
     q.add_argument("text")
     changes(q)

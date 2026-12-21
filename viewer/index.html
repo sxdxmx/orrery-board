@@ -2263,8 +2263,11 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", paintThem
 const sortBoards = (list) => list.slice()
   .sort((a, b) => (!!a.error - !!b.error) || (!!a.closed - !!b.closed) || String(b.created_at).localeCompare(String(a.created_at)));  // open ones first, newest first
 
+let viewerMeta = null;  // what the viewer runs: its version, fingerprint, and the autostart copy's record
 async function loadBoards() {
-  boards = sortBoards((await get("/api/boards")).boards);
+  const data = await get("/api/boards");
+  viewerMeta = data.viewer || null;
+  boards = sortBoards(data.boards);
   const wanted = hashName();
   current = boards.some((b) => b.name === wanted && !b.error) ? wanted : null;  // no board named (or one that cannot be read): the page of boards
   showBoardName();
@@ -2295,11 +2298,16 @@ async function refreshOnce() {
   $("refresh").classList.add("busy");
   try {
     if (current) await refreshBoard();
-    else renderIndex(boards = sortBoards((await get("/api/boards")).boards));
+    else {
+      const data = await get("/api/boards");
+      viewerMeta = data.viewer || viewerMeta;
+      renderIndex(boards = sortBoards(data.boards));
+    }
     renderUsage();  // the chip goes with the page of boards; a board's page reads the limits below
     clock.textContent = new Date().toTimeString().slice(0, 8);
     clock.classList.toggle("err", Boolean(current && postsStale));
-    clock.title = current && postsStale ? T.postsStale : T.updated;
+    clock.title = (current && postsStale ? T.postsStale : T.updated) + (viewerMeta ? ` · viewer ${viewerMeta.version} `
+      + `(${viewerMeta.fingerprint}${viewerMeta.copied_at ? `, copied ${viewerMeta.copied_at.slice(0, 16).replace("T", " ")}` : ""})` : "");
   } catch (error) {
     if (current && drawnBoard !== current) {
       // A board chosen but not drawn yet: the panes still hold the board before it, so they stay hidden under a note.
@@ -2395,6 +2403,7 @@ function renderIndex(list) {
 
 function goHome() {
   closeKarte();
+  closeUsage();
   current = null;
   showBoardName();
   Object.keys(drawn).forEach((key) => delete drawn[key]);
@@ -2404,6 +2413,7 @@ function goHome() {
 
 function chooseBoard(name) {
   closeKarte();
+  closeUsage();
   current = name;
   postsQuery = null;  // a board drawn for the first time gets its posts a slice at a time
   window.scrollTo(0, 0);

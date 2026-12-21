@@ -3849,3 +3849,49 @@ def test_reopen_says_its_recipient_notes_once(env, tmp_path):
     board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
     result = board(env, "reopen", "demo", "--why", "more", "--from", "CoolChief")
     assert result.stderr.count("note: to is empty on purpose") == 1
+
+
+# ── round 3: small things, and the owner's decisions on status changes and waking ──
+
+def test_plan_views_take_json_after_their_name_and_an_eta_out_of_range_is_said(env, tmp_path):
+    _work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    for view in (("history",), ("show",), ("diff", "1")):
+        json.loads(board(env, "plan", "demo", *view, "--json").stdout)
+    result = board(env, "plan", "demo", "task", "a", "--eta", "25:00", "--from", "AceAlpha", check=False)
+    assert result.returncode != 0 and "not a time of day" in result.stderr and "Traceback" not in result.stderr
+
+
+def test_a_plan_from_before_versions_can_be_linked(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    (folder / "plan.json").write_text(json.dumps({"goal": "x", "tasks": []}), encoding="utf-8")  # no history either
+    (folder / "plan-history.jsonl").unlink()
+    result = board(env, "plan", "demo", "link", "--post", "7001", "--force", "--from", "CoolChief", check=False)
+    assert "Traceback" not in result.stderr
+
+
+def test_a_running_row_wins_over_a_stopped_row_of_the_same_name(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    fake.rows["AceAlpha-stopped"] = live("AceAlpha", running=False, category="retired", act_state=None)
+    rows = status_rows(env)
+    assert rows["AceAlpha"]["live"].startswith("agent")
+
+
+def test_someone_setting_anothers_task_status_is_told_but_not_stopped(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    result = board(env, "plan", "demo", "task", "a", "--status", "done", "--from", "BoldBeta")
+    assert "which AceAlpha owns" in result.stderr
+    tasks = json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())["tasks"]
+    assert tasks[0]["status"] == "done"
+    assert "which" not in board(env, "plan", "demo", "task", "a", "--status", "working", "--from", "CoolChief").stderr
+
+
+def test_a_post_to_oneself_only_wakes_nobody_where_mail_takes_wake(env, tmp_path):
+    _work, _fake = team(env, tmp_path, live("CoolChief", parent_agent="Owner"), live("AceAlpha"), live("BoldBeta"))
+    board(env, "mail-wake", "on")
+    message = members(env, "--from", "CoolChief", "--to", "")  # a child: its bound proxy needs someone in to
+    assert message["to"] == ["CoolChief"] and message["wake"] == "none"
+    board(env, "mail-wake", "off")
+    assert "wake" not in members(env, "--from", "CoolChief", "--to", "")
