@@ -3468,3 +3468,119 @@ def test_a_round_that_could_not_read_the_posts_does_not_hide_a_post_that_missed_
     board(env, "rounds", "demo", "--from", "CoolChief")  # this round cannot read them
     fake.edge_down = False
     assert "post_missed" in codes(status_rows(env)["BoldBeta"])
+
+
+# ── round 1, SandyFeynman's REVIEW-r1c ──
+
+def test_an_action_keeps_to_the_project_scope_mail_it_began_on(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"), live("AceAlpha", parent_agent="CoolChief"))
+    fake.on_exit = lambda session: setattr(fake, "instance", "instance-b")  # a project-scope Mail turns to an instance
+    result = board(env, "restart", "demo", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "another ORRERY Mail" in result.stderr and fake.posted("/api/jump") == []
+
+
+def test_resume_on_a_project_scope_mail_annotates_nobody_once_the_dashboard_turned(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), stopped("AceAlpha"), live("BoldBeta"))
+    fake.on_jump = lambda session: setattr(fake, "instance", "instance-b")
+    result = board(env, "resume", "demo", "--only", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "other Mail AceAlpha" in result.stdout and fake.posted("/api/annotate") == []
+
+
+def test_restart_and_resume_bring_on_nobody_who_left_the_board_meanwhile(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), stopped("BoldBeta"), live("AceAlpha", parent_agent="CoolChief"))
+    fake.on_exit = lambda session: board(env, "set", "demo", "AceAlpha", "--desired", "left")
+    result = board(env, "restart", "demo", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "left board demo meanwhile" in result.stderr and fake.posted("/api/jump") == []
+    fake.on_jump = lambda session: board(env, "set", "demo", "BoldBeta", "--desired", "left")
+    result = board(env, "resume", "demo", "--only", "BoldBeta", "--from", "CoolChief", check=False)
+    assert "left       BoldBeta" in result.stdout and fake.posted("/api/annotate") == []
+
+
+def test_a_plan_json_without_its_version_beside_its_history_is_not_taken_for_a_new_v1(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    plan = json.loads((folder / "plan.json").read_text())
+    plan.pop("version")
+    (folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    result = board(env, "plan", "demo", "goal", "changed", "--why", "review", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "has no version" in result.stderr
+    assert kept_version(folder, 2)["tasks"][0]["id"] == "a"
+    for name in ("board.json", "members.json"):
+        (folder / name).unlink()
+    (Path(env["ORRERY_BOARD_HOME"]) / "boards.json").unlink()
+    result = board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--no-annotate", check=False)
+    assert result.returncode != 0 and "has no version" in result.stderr and not (folder / "board.json").exists()
+
+
+def test_launch_starts_nothing_for_a_task_removed_while_it_opened_its_log(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    fifo = tmp_path / "run.log"
+    os.mkfifo(str(fifo))
+    process = subprocess.Popen([PYTHON, str(CLI), "launch", "demo", "AceAlpha", "--for", "a", "--log", str(fifo),
+                                "--", "echo", "hi"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    board(env, "plan", "demo", "task", "a", "--remove", "--why", "typo", "--from", "CoolChief")
+    reader = os.open(str(fifo), os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        _out, err = process.communicate(timeout=60)
+    finally:
+        os.close(reader)
+    assert process.returncode != 0 and "left the plan" in err and "pid" not in roster_of(work)["AceAlpha"]
+
+
+def test_posts_kept_before_the_board_knew_its_mail_are_set_aside_not_merged(env, tmp_path):
+    work, fake = team(env, tmp_path)  # a project-scope Mail
+    fake.messages = (post_rows(110, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 2)
+                     + post_rows(111, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] b", "y", 1))
+    board(env, "posts", "demo")
+    fake.instance = "instance-b"  # the dashboard now serves an instance, whose #110 is another post
+    fake.messages = post_rows(110, "BoldBeta", {"CoolChief": "to"}, "[demo] other", "z", 0)
+    posts = json.loads(board(env, "posts", "demo", "--json").stdout)
+    assert [post["id"] for post in posts] == [110] and sorted(posts[0]["recipients"]) == ["CoolChief"]
+    assert (work / ".orrery-board" / "demo" / "posts.unbound.json").exists()
+
+
+def test_reopen_on_another_mail_leaves_the_board_closed(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    board(env, "status", "demo")
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    fake.instance = "instance-b"
+    assert board(env, "reopen", "demo", "--from", "CoolChief", check=False).returncode != 0
+    assert json.loads((work / ".orrery-board" / "demo" / "board.json").read_text()).get("closed")
+
+
+def test_the_viewer_serves_nothing_the_list_gathered_from_another_mail(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    board(env, "plan", "demo", "task", "a", "--status", "done", "--from", "AceAlpha")
+    for agent in ("CoolChief", "AceAlpha", "BoldBeta"):
+        board(env, "set", "demo", agent, "--status", "standby")
+    fake.instance = "instance-a"
+    fake.rows["AceAlpha"]["model"] = "model-of-mail-a"
+    fake.messages = post_rows(110, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 1)
+    server, fetch = viewer(env)
+    try:
+        assert fetch("/api/boards")[0] == 200  # gathers the board's posts for its finished badge, records nothing
+        fake.instance = "instance-b"
+        fake.rows["AceAlpha"]["model"] = "model-of-mail-b"
+        fake.messages = post_rows(210, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] b", "y", 0)
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and [post["id"] for post in data["posts"]] == [210]
+        ace = next(member for member in fetch("/api/board?name=demo")[1]["members"] if member["agent"] == "AceAlpha")
+        assert ace["live"] is None or ace["live"]["model"] == "model-of-mail-b"
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_a_null_in_the_plan_is_a_fault(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    plan = json.loads((folder / "plan.json").read_text())
+    for key in ("tasks", "version"):
+        (folder / "plan.json").write_text(json.dumps(dict(plan, **{key: None})), encoding="utf-8")
+        result = board(env, "status", "demo", check=False)
+        assert result.returncode != 0 and "%s is not what the board keeps there" % key in result.stderr
