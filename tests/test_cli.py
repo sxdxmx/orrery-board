@@ -3584,3 +3584,210 @@ def test_a_null_in_the_plan_is_a_fault(env, tmp_path):
         (folder / "plan.json").write_text(json.dumps(dict(plan, **{key: None})), encoding="utf-8")
         result = board(env, "status", "demo", check=False)
         assert result.returncode != 0 and "%s is not what the board keeps there" % key in result.stderr
+
+
+def test_folder_notes_follow_how_orrery_launches_codex_and_dsh(env, tmp_path):
+    work, elsewhere = tmp_path / "work", tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    team(env, tmp_path, live("CoolChief"),
+         live("AceAlpha", harness="codex", cwd=str(elsewhere), parent_agent="CoolChief"),  # a Codex child
+         live("BoldBeta", harness="dsh", cwd=str(elsewhere), approval_mode="danger-full-access"))  # dsh in Full access
+
+    def notes():
+        rows = json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+        return {row["agent"]: [flag for flag in row["flags"] if flag["code"] == "folder_elsewhere"] for row in rows}
+
+    assert notes()["AceAlpha"] == [] and notes()["BoldBeta"] == []  # the child sandbox is off by default: full access
+    settings = Path(env["HOME"]) / ".agentstack" / "env.sh"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("export AGENTSTACK_CHILD_SANDBOX='on'\n")
+    assert [flag["harness"] for flag in notes()["AceAlpha"]] == ["codex"]
+    settings.write_text("export AGENTSTACK_CHILD_SANDBOX='on'\nexport AGENTSTACK_SPAWN_ROOTS='%s'\n" % tmp_path)
+    assert notes()["AceAlpha"] == []  # the board's folder is under a spawn root ORRERY lets it write
+    settings.write_text("export AGENTSTACK_CHILD_SANDBOX='on'\nexport AGENTSTACK_CODEX_ADD_DIRS='/nowhere'\n"
+                        "export AGENTSTACK_CODEX_ADD_DIRS='%s'  # the last export wins, as in the shell\n" % work)
+    assert notes()["AceAlpha"] == []
+
+
+# ── round 2: the viewer's kept posts, and its autostart ──
+
+def test_the_viewer_marks_posts_stale_as_soon_as_a_gathering_fails(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    fake.messages = post_rows(104, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 1)
+    server, fetch = viewer(dict(env, ORRERY_BOARD_POSTS_SECONDS="0"))
+    try:
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and not data.get("stale")
+        fake.edge_down = True
+        fake.messages += post_rows(105, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] b", "y", 0)
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and data.get("stale") and [post["id"] for post in data["posts"]] == [104]
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_the_viewer_gathers_a_board_closed_a_moment_ago_again(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    fake.messages = post_rows(61, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] work", "x", 2)
+    server, fetch = viewer(env)
+    try:
+        assert [post["id"] for post in fetch("/api/posts?name=demo")[1]["posts"]] == [61]
+        board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+        fake.messages += post_rows(63, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] [closed] bye", "y", 0)
+        assert [post["id"] for post in fetch("/api/posts?name=demo")[1]["posts"]] == [63, 61]
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="serve --autostart writes a macOS LaunchAgent")
+def test_serve_autostart_refuses_what_it_cannot_run_and_keeps_what_it_cannot_replace(env, tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    launchctl = tools / "launchctl"
+    launchctl.write_text("#!/bin/sh\n[ \"$1\" = \"$LAUNCHCTL_FAIL\" ] && exit 5\nexit 0\n")  # fails what it is told to
+    launchctl.chmod(0o755)
+    env["PATH"] = "%s:%s" % (tools, env["PATH"])
+    agent = Path(env["HOME"]) / "Library" / "LaunchAgents" / "local.orrery-board.viewer.plist"
+    copy = Path(env["HOME"]) / "Library" / "Application Support" / "orrery-board" / "autostart"
+    assert board(env, "serve", "--port", "0", "--autostart", check=False).returncode != 0 and not agent.exists()
+    import socket
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        port = spare.getsockname()[1]
+    board(env, "serve", "--port", str(port), "--autostart")
+    first = agent.read_bytes()
+    from_copy = subprocess.run([PYTHON, str(copy / "bin" / "orrery-board"), "serve", "--port", str(port), "--autostart"],
+                               env=env, capture_output=True, text=True, timeout=60)
+    assert from_copy.returncode != 0 and "autostart copy" in from_copy.stderr and (copy / "bin" / "orrery-board").exists()
+    result = board(dict(env, LAUNCHCTL_FAIL="bootstrap"), "serve", "--port", str(port), "--with", "Other", "--autostart",
+                   check=False)
+    assert result.returncode != 0 and "put back" in result.stderr
+    assert agent.read_bytes() == first and (copy / "bin" / "orrery-board").exists()
+    result = board(dict(env, LAUNCHCTL_FAIL="bootout"), "serve", "--no-autostart", check=False)
+    assert result.returncode != 0 and agent.exists() and copy.exists()
+    assert "autostart removed" in board(env, "serve", "--no-autostart").stdout and not agent.exists()
+
+
+# ── round 2: the plan and its history ──
+
+def cli_module():
+    """bin/orrery-board as a module, for what a test cannot reach from outside (a change between two of its steps)."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    loader = SourceFileLoader("orrery_board_cli", str(CLI))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def test_an_announcement_is_of_the_version_its_change_made_not_the_newest():
+    cli = cli_module()
+    history = [{"seq": 1, "kind": "init", "version": 1, "bumped": True},
+               {"seq": 2, "kind": "change", "version": 2, "bumped": True, "why": "mine"},
+               {"seq": 3, "kind": "change", "version": 3, "bumped": True, "why": "made by another meanwhile"}]
+    assert [change["seq"] for change in cli.group_of(history, history[1])] == [2]
+
+
+def test_a_change_the_history_cannot_keep_changes_nothing(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    history = folder / "plan-history.jsonl"
+    history.chmod(0o444)
+    try:
+        result = board(env, "plan", "demo", "task", "b", "--title", "B", "--owner", "BoldBeta", "--from", "CoolChief",
+                       check=False)
+    finally:
+        history.chmod(0o644)
+    assert result.returncode != 0 and "nothing was changed" in result.stderr
+    assert [task["id"] for task in json.loads((folder / "plan.json").read_text())["tasks"]] == ["a"]
+    board(env, "plan", "demo", "task", "b", "--title", "B", "--owner", "BoldBeta", "--from", "CoolChief")
+    assert [task["id"] for task in json.loads((folder / "plan.json").read_text())["tasks"]] == ["a", "b"]
+    board(env, "set", "demo", "AceAlpha", "--running", "train")
+    runs = folder / "runs.jsonl"
+    runs.write_text("", encoding="utf-8")
+    runs.chmod(0o444)
+    try:
+        result = board(env, "set", "demo", "AceAlpha", "--running", "", check=False)
+    finally:
+        runs.chmod(0o644)
+    assert result.returncode != 0 and roster_of(work)["AceAlpha"].get("running") == "train"
+
+
+def test_removing_a_task_another_waits_for_is_refused(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    board(env, "plan", "demo", "task", "b", "--title", "B", "--owner", "BoldBeta", "--after", "a", "--from", "CoolChief")
+    result = board(env, "plan", "demo", "task", "a", "--remove", "--why", "typo", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "task b waits for tasks not in the plan: a" in result.stderr
+    tasks = json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())["tasks"]
+    assert [task["id"] for task in tasks] == ["a", "b"]
+
+
+def test_a_plan_file_says_remove_with_true_or_false_and_uses_known_statuses(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"tasks": [{"id": "a", "status": "donne"}]}), encoding="utf-8")
+    assert board(env, "plan", "demo", "apply", str(spec), "--from", "CoolChief", check=False).returncode != 0
+    spec.write_text(json.dumps({"tasks": [{"id": "a", "remove": "false"}]}), encoding="utf-8")
+    assert board(env, "plan", "demo", "apply", str(spec), "--why", "batch", "--from", "CoolChief", check=False).returncode != 0
+    tasks = json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())["tasks"]
+    assert [(task["id"], task.get("status") or "todo") for task in tasks] == [("a", "todo")]
+
+
+def test_a_link_fills_only_the_marks_of_its_own_version_and_undo_puts_them_back(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--note", "see #POST", "--why", "one",
+          "--from", "CoolChief")  # v2
+    board(env, "plan", "demo", "task", "b", "--title", "B", "--owner", "BoldBeta", "--note", "see #POST", "--why", "two",
+          "--from", "CoolChief")  # v3
+
+    def notes():
+        tasks = json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())["tasks"]
+        return {task["id"]: task.get("note") or "" for task in tasks}
+
+    board(env, "plan", "demo", "link", "--version", "2", "--post", "2001", "--force", "--from", "CoolChief")
+    assert "#2001" in notes()["a"] and "#POST" in notes()["b"]
+    board(env, "plan", "demo", "link", "--post", "2001", "--undo", "--from", "CoolChief")
+    assert "#POST" in notes()["a"] and "#2001" not in notes()["a"]
+
+
+def test_a_wrong_name_or_an_unreadable_body_keeps_nothing(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    assert board(env, "decide", "demo", "--quote", "x", "--to", "Typo", "--from", "CoolChief", check=False).returncode != 0
+    assert not (folder / "decisions.jsonl").exists()
+    result = board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--announce",
+                   "--body-file", str(tmp_path / "missing.md"), "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and json.loads((folder / "plan.json").read_text())["version"] == 1
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    assert board(env, "reopen", "demo", "--to", "Typo", "--from", "CoolChief", check=False).returncode != 0
+    assert json.loads((folder / "board.json").read_text()).get("closed")
+
+
+def test_close_and_reopen_print_give_the_same_post_again(env, tmp_path):
+    _work, _fake = team(env, tmp_path)
+    extra = tmp_path / "extra.md"
+    extra.write_text("thanks all", encoding="utf-8")
+    first = json.loads(board(env, "close", "demo", "--why", "done", "--to", "all", "--body-file", str(extra),
+                             "--from", "CoolChief").stdout)
+    again = json.loads(board(env, "close", "demo", "--print", "--from", "CoolChief").stdout)
+    assert again["to"] == first["to"] != [] and "thanks all" in again["body_md"]
+    first = json.loads(board(env, "reopen", "demo", "--to", "all", "--body-file", str(extra), "--from", "CoolChief").stdout)
+    again = json.loads(board(env, "reopen", "demo", "--print", "--from", "CoolChief").stdout)
+    assert again["to"] == first["to"] != [] and "thanks all" in again["body_md"]
+
+
+def test_posts_while_a_member_was_away_are_not_counted_as_missing_it(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    board(env, "set", "demo", "BoldBeta", "--desired", "left")
+    time.sleep(1.1)
+    fake.messages = post_rows(701, "CoolChief", {"AceAlpha": "to"}, "[demo] while away", "x", 0)
+    time.sleep(1.1)
+    board(env, "add", "demo", "BoldBeta", "--role", "worker", "--no-annotate")
+    board(env, "set", "demo", "BoldBeta", "--status", "working")  # a later change of its record
+    posts = json.loads(board(env, "posts", "demo", "--json").stdout)
+    assert [post["id"] for post in posts] == [701] and posts[0]["missing"] == []
