@@ -1915,7 +1915,7 @@ def test_rounds_ask_a_member_whose_conversation_was_summarized_to_re_read_the_ru
 
 
 def test_version_posts_beyond_the_limit_and_a_refused_ps(env, tmp_path):
-    assert board(env, "--version").stdout.strip() == "orrery-board 0.2.0"
+    assert board(env, "--version").stdout.strip() == "orrery-board 0.3.0"
     work, fake = team(env, tmp_path)
     for number, minutes in ((9901, 30), (9902, 20), (9903, 10)):
         fake.messages += post_rows(number, "AceAlpha", {"BoldBeta": "to", "CoolChief": "bcc"}, "[demo] @BoldBeta n%d" % number, "x", minutes)
