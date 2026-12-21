@@ -831,6 +831,15 @@ const T = {
   notePosts: "Dashed names got a copy (bcc: delivered without waking). ✓ shows only when the recipient marked the post read in Mail (most agents do not). Click a name to copy it.",
   f_done_unmarked: "#{id} says [done], but the plan still shows {tasks} open",
   f_compacted: "its conversation was summarized (compacted) {when}: the board's rules may have dropped out of it",
+  f_retired: "not running, and ORRERY Mail retired it though it is not marked paused: posts leave it out until a resume takes it back",
+  f_retired_alive: "still runs, but ORRERY Mail retired it, so posts that name it fail: reactivate it in the cockpit",
+  f_state_unknown: "the dashboard cannot tell right now whether it runs",
+  f_stalled: "stalled: {reason}{reset}; its last turn ended on a limit or an error, and it waits for someone to act",
+  f_folder_elsewhere: "works in {cwd}, outside the board folder {folder}: a {harness} agent writes only in its own folder",
+  f_run_failed: "its run ended with exit {exit} at {when} and was taken off the roster, with no post from it since",
+  f_woken_quiet: "woken by #{id} from {sender} outside the board, though it is bcc-only",
+  stalled: "stalled", unreadableBoards: "Cannot be read",
+  postsStale: "These posts are not current: the dashboard did not answer, so the last ones kept are shown",
   karteTitle: "This member at a glance (click; on a phone, tap or hold)",
   k_close: "Close", k_now: "Now", k_flags: "Help!: needs you at its terminal", k_flags_co: "For the coordinator's rounds", k_posts: "Posts", k_who: "Who",
   k_updated: "roster updated {t}", k_noOpen: "No open plan tasks", k_doneN: "{n} done", k_helping: "helping",
@@ -859,8 +868,9 @@ const T = {
 };
 // Only the owner can clear these, at the member's terminal (the CLI's ROUND_ACTIONS of kind "owner"): the red "Help!".
 // The rest are for the coordinator's rounds.
-const HARD = new Set(["not_listed", "not_running", "provider_stall", "mail_blocked", "on_prompt"]);
-const NOTE = new Set(["run_just_ended", "log_pending"]);  // these only tell: no warning sign, not counted in "Help!"
+const HARD = new Set(["not_listed", "not_running", "retired", "retired_alive", "stalled", "provider_stall", "mail_blocked", "on_prompt"]);
+const NOTE = new Set(["run_just_ended", "log_pending", "folder_elsewhere", "state_unknown"]);  // these only tell: no warning sign, not counted in "Help!"
+const BUSY_STATUS = ["working", "review", "waiting", "blocked"];  // a member the roster marks busy keeps a board from finished, tasks or not
 const RESUMABLE = ["ready", "verification_required"];
 const MARK_LABEL = { anthropic: "Claude", openai: "Codex (OpenAI)", google: "Gemini", deepseek: "DeepSeek", qwen: "Qwen", glm: "GLM",
                      "thinking-machines": "Thinking Machines Lab" };
@@ -875,6 +885,7 @@ const store = {
   set(key, value) { try { localStorage.setItem("orrery-board." + key, value); } catch (error) { /* not kept */ } }
 };
 let current = null, boards = [], lastBoard = null, posts = [], unanswered = {}, toastTimer = null, drawnBoard = null;
+let postsStale = false;  // the server gave the posts it kept, not current ones (the dashboard did not answer)
 let postsSeen = "", postsFound = null, postsVersion = 0, searchTimer = 0, postsRun = 0, postsQuery = null, postsLeft = null;
 const POSTS_FIRST = 40, POSTS_SLICE = 120;  // a new search: the posts drawn at once, then each slice after it
 const expanded = new Set(), opened = new Set(), faceless = new Set(), drawn = {};
@@ -941,6 +952,8 @@ function coin(live) {
 
 function stateOf(live) {
   if (!live) return { cls: "unknown", label: T.unknown };
+  if (live.running === null || live.running === undefined) return { cls: "unknown", label: T.unknown };  // the dashboard cannot tell
+  if (live.running && live.act_state === "stalled") return { cls: "wait", label: T.stalled };  // its turn ended on a limit or an error
   if (live.running && live.act_state === "work") return { cls: "work", label: T.working };
   if (live.running) return { cls: "wait", label: T.waiting };
   return { cls: "stop", label: T.stopped + (RESUMABLE.includes(live.resume_capability) ? " · " + T.resumable : "") };
@@ -954,7 +967,7 @@ function flagsOf(m) {
 
 function flagText(flag) {
   const value = (key) => (key === "status" || key === "plan") ? (T["s_" + flag[key]] || flag[key]) : (flag[key] ?? "");
-  const template = T["f_" + flag.code + (flag.self_post ? "_self" : "")] || flag.code;
+  const template = T["f_" + flag.code + (flag.self_post ? "_self" : "")] || flag.text || flag.code;  // flag.text: the server's words for a newer flag
   const text = template.replace(/\{(\w+)\}/g, (_, key) => value(key));
   const exit = flag.exit !== undefined && flag.exit !== null && !template.includes("{exit}") ? ` (${exitWords(flag.exit)})` : "";
   const age = flag.log_minutes !== undefined && flag.log_minutes !== null ? ", " + T.writtenAgo.replace("{n}", flag.log_minutes) : "";
@@ -1091,7 +1104,11 @@ function renderStats(active, data) {
   $("needCoCount").textContent = rounds;
   $("needCo").hidden = !rounds;
   $("tabAlert").hidden = !need;  // the members tab lights up only for what needs the owner
-  const finished = planDone(data.plan) && !need && !rounds && !work && active.some((m) => m.live) && !data.board.closed;
+  // Finished as status says it: nobody the roster marks busy, no files two members own, no mail outside the board
+  // left unhandled, and posts that are current.
+  const busy = active.some((m) => BUSY_STATUS.includes(m.status)), away = posts.some((p) => p.outside && !p.handled);
+  const finished = planDone(data.plan) && !need && !rounds && !work && !busy && !away && !(data.overlaps || []).length
+    && !postsStale && active.some((m) => m.live) && !data.board.closed;
   $("finished").hidden = !finished;  // a state, not news: it stays until new tasks or new work take it off
 }
 
@@ -1351,7 +1368,8 @@ function planDone(plan) {
   return tasks.length > 0 && tasks.every((t) => t.status === "done");
 }
 function roundsSettled(data) {
-  return planDone(data.plan) && !data.members.some((m) => m.desired !== "left" && flagsOf(m).some((f) => !NOTE.has(f.code) && !HARD.has(f.code)));
+  return planDone(data.plan) && !(data.overlaps || []).length
+    && !data.members.some((m) => m.desired !== "left" && (BUSY_STATUS.includes(m.status) || flagsOf(m).some((f) => !NOTE.has(f.code) && !HARD.has(f.code))));
 }
 function closedFact(c) {
   if (!c) return "";
@@ -2226,8 +2244,10 @@ $("theme").addEventListener("click", () => {
 matchMedia("(prefers-color-scheme: light)").addEventListener("change", paintTheme);
 
 // ── loading ──
-const sortBoards = (list) => list.filter((b) => !b.error)
-  .sort((a, b) => (!!a.closed - !!b.closed) || String(b.created_at).localeCompare(String(a.created_at)));  // open ones first, newest first
+// A board whose files cannot be read (macOS keeps ~/Documents from a LaunchAgent, or a damaged file) stays in the list,
+// last, with the reason: left out, it looked as if it had gone.
+const sortBoards = (list) => list.slice()
+  .sort((a, b) => (!!a.error - !!b.error) || (!!a.closed - !!b.closed) || String(b.created_at).localeCompare(String(a.created_at)));  // open ones first, newest first
 
 async function loadBoards() {
   boards = sortBoards((await get("/api/boards")).boards);
@@ -2264,8 +2284,8 @@ async function refreshOnce() {
     else renderIndex(boards = sortBoards((await get("/api/boards")).boards));
     renderUsage();  // the chip goes with the page of boards; a board's page reads the limits below
     clock.textContent = new Date().toTimeString().slice(0, 8);
-    clock.classList.remove("err");
-    clock.title = T.updated;
+    clock.classList.toggle("err", Boolean(current && postsStale));
+    clock.title = current && postsStale ? T.postsStale : T.updated;
   } catch (error) {
     loading(null);  // the offline clock says what went wrong; the old panes stay readable
     clock.textContent = T.offline;
@@ -2297,6 +2317,7 @@ async function refreshBoard() {
     posts.forEach((p) => { p.hay = [p.subject, p.body, p.sender, ...Object.keys(p.recipients || {})].join(" ").toLowerCase(); });
   }
   unanswered = found.unanswered || {};
+  postsStale = Boolean(found.stale);
   renderStrip(board);
   renderMembers(board);
   renderPlan(board);
@@ -2333,13 +2354,16 @@ function boardCard(b) {
 }
 
 function renderIndex(list) {
-  const open = list.filter((b) => !b.closed);
-  const shut = list.filter((b) => b.closed).sort((a, b) => String(b.closed.at).localeCompare(String(a.closed.at)));  // closed last first
+  const open = list.filter((b) => !b.closed && !b.error), broken = list.filter((b) => b.error);
+  const shut = list.filter((b) => b.closed && !b.error).sort((a, b) => String(b.closed.at).localeCompare(String(a.closed.at)));  // closed last first
   const section = (title, rows, cls) => rows.length ? `<section class="ix-sec ${cls}"><h2>${esc(title)} <span class="tag">${rows.length}</span></h2>
     <div class="ix-grid">${rows.map(boardCard).join("")}</div></section>` : "";
   const html = list.length
     ? `<div class="ix-head"><h1 class="ix-title">${esc(T.boardsTitle)}</h1><span class="ix-sub">${esc(T.boardsCount.replace("{open}", open.length).replace("{closed}", shut.length))}</span></div>`
       + section(T.openBoards, open, "open") + section(T.closedBoards, shut, "closed")
+      + (broken.length ? `<section class="ix-sec closed"><h2>${esc(T.unreadableBoards)} <span class="tag">${broken.length}</span></h2>
+    <div class="ix-grid">${broken.map((b) => `<div class="bcard shut"><div class="bc-top"><span class="bc-name">${esc(b.name)}</span></div>
+    <p class="bc-why" title="${esc(b.error)}">${esc(b.error)}</p></div>`).join("")}</div></section>` : "")
     : `<div class="empty">${esc(T.noBoards)}</div>`;
   if (drawn.index === html) return;
   drawn.index = html;

@@ -74,6 +74,7 @@ class FakeDashboard:
         self.topic_calls = 0
         self.quotas = {"providers": []}  # /api/quotas: what is left of each provider's usage limits
         self.quota_calls = 0
+        self.instance = None  # /api/version's mail_instance_id (instance scope); None: a dashboard that names none
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -101,6 +102,9 @@ class FakeDashboard:
                         self.reply(200, b"<svg>initials</svg>", "image/svg+xml")
                 elif url.path == "/api/mail-watcher-health":
                     self.reply(200, fake.health)
+                elif url.path == "/api/version":
+                    self.reply(200, {"api": 85, "scope_mode": "instance" if fake.instance else "project",
+                                     "mail_instance_id": fake.instance})
                 elif url.path.startswith("/assets/"):
                     self.reply(200, b"<svg>mark</svg>", "image/svg+xml")
                 elif url.path == "/api/quotas":
@@ -417,7 +421,9 @@ def test_viewer_shows_the_board_and_who_got_each_post(env, tmp_path):
         assert [entry["kind"] for entry in data["plan_history"]] == ["init"]
         assert data["members"][0]["flags"] == [] and data["members"][0]["brief"] is None
         fake.health["blocked_recipients"] = ["BoldBeta"]  # the viewer shows what the mail watcher cannot reach
-        assert json.loads(get("/api/board?name=demo"))["members"][2]["flags"] == [{"code": "mail_blocked"}]
+        # The roster's flags are status's (post 300 left AceAlpha out), each with its words for the page.
+        flags = json.loads(get("/api/board?name=demo"))["members"][2]["flags"]
+        assert [flag["code"] for flag in flags] == ["mail_blocked", "post_missed"] and all(flag["text"] for flag in flags)
         assert "unanswered" in json.loads(get("/api/posts?name=demo"))
         with pytest.raises(urllib.error.HTTPError) as missing:
             get("/api/board?name=nosuch")
@@ -2375,3 +2381,233 @@ def test_viewer_board_list_keeps_going_past_a_board_it_cannot_read(env, tmp_path
     by_name = {entry["name"]: entry for entry in found}
     assert by_name["demo"]["goal"] == "ship it"
     assert by_name["locked"]["error"].startswith("cannot read its files")
+
+
+# ── 2026-12-21 review, round 1 (HeartyMendel and SandyFeynman): what each fix keeps from coming back ──
+
+def status_rows(env):
+    return {row["agent"]: row for row in json.loads(board(env, "status", "demo", "--json").stdout)["members"]}
+
+
+def codes(row):
+    return [flag["code"] for flag in row["flags"]]
+
+
+def test_a_damaged_board_file_stops_with_its_name_and_the_other_boards_stay_listed(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    board(env, "init", "other", "--dir", str(other), "--goal", "g", "--no-annotate")
+    (work / ".orrery-board" / "demo" / "board.json").write_text('{"name": "demo",', encoding="utf-8")
+    listed = board(env, "list").stdout
+    assert "other" in listed and "cannot read" in listed
+    result = board(env, "status", "demo", check=False)
+    assert result.returncode != 0 and "not valid JSON" in result.stderr and "Traceback" not in result.stderr
+
+
+def test_inits_at_the_same_time_keep_every_board_in_the_registry(env, tmp_path):
+    folders = []
+    for number in range(6):
+        folder = tmp_path / ("w%d" % number)
+        folder.mkdir()
+        folders.append(folder)
+    started = [subprocess.Popen([PYTHON, str(CLI), "init", "b%d" % number, "--dir", str(folder), "--goal", "g", "--no-annotate"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for number, folder in enumerate(folders)]
+    assert all(process.wait(timeout=60) == 0 for process in started)
+    registry = json.loads((Path(env["ORRERY_BOARD_HOME"]) / "boards.json").read_text())
+    assert sorted(registry) == ["b%d" % number for number in range(6)]
+
+
+def test_init_takes_over_a_plan_kept_in_git_instead_of_starting_a_new_one(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    plan, history = json.loads((folder / "plan.json").read_text()), (folder / "plan-history.jsonl").read_text()
+    for name in ("board.json", "members.json"):  # what the project's git does not keep
+        (folder / name).unlink()
+    (Path(env["ORRERY_BOARD_HOME"]) / "boards.json").unlink()
+    result = board(env, "init", "demo", "--dir", str(work), "--goal", "another", "--coordinator", "CoolChief", "--no-annotate")
+    assert "took over the plan kept in the folder: v%d" % plan["version"] in result.stdout
+    kept = json.loads((folder / "plan.json").read_text())
+    assert kept["version"] == plan["version"] and [task["id"] for task in kept["tasks"]] == ["a"]
+    assert (folder / "plan-history.jsonl").read_text() == history and "goal stays" in result.stderr
+
+
+def test_a_board_folder_this_process_may_only_read_still_reads(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.messages = post_rows(801, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] hello", "hi", 5)
+    folder = work / ".orrery-board" / "demo"
+    board(env, "status", "demo")  # its caches are written once, while it can
+    (folder / ".lock").unlink()
+    files = [path for path in folder.rglob("*") if path.is_file()]
+    folders = [path for path in folder.rglob("*") if path.is_dir()] + [folder]
+    for path in files:
+        path.chmod(0o444)
+    for path in folders:
+        path.chmod(0o555)
+    try:
+        assert board(env, "status", "demo", check=False).returncode == 0
+        result = board(env, "posts", "demo", check=False)
+        assert result.returncode == 0 and "#801" in result.stdout
+    finally:
+        for path in folders:
+            path.chmod(0o755)
+        for path in files:
+            path.chmod(0o644)
+
+
+def test_a_member_mail_retired_while_it_runs_is_left_out_and_flagged(env, tmp_path):
+    team(env, tmp_path, live("CoolChief"), live("AceAlpha"), live("BoldBeta", retired_but_alive=True))
+    message = members(env, "--from", "CoolChief", "--to", "all")
+    assert "BoldBeta" not in message["to"] + message["bcc"]
+    assert codes(status_rows(env)["BoldBeta"]) == ["retired_alive"]
+
+
+def test_a_post_that_leaves_out_a_retired_member_is_not_reported_as_missed(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha"),
+                       live("BoldBeta", running=False, category="retired", retired=True, act_state=None))
+    fake.messages = post_rows(901, "AceAlpha", {"CoolChief": "to"}, "[demo] note", "x", -1)  # after the board began
+    rows = status_rows(env)
+    assert "post_missed" not in codes(rows["AceAlpha"]) and codes(rows["BoldBeta"]) == ["retired"]
+
+
+def test_pause_without_from_takes_the_agent_running_it_from_its_environment(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    for agent in ("AceAlpha", "BoldBeta", "CoolChief"):
+        board(env, "set", "demo", agent, "--desired", "paused")
+    result = board(dict(env, AGENT_NAME="CoolChief"), "pause", "demo")
+    assert "kept       CoolChief" in result.stdout and sorted(fake.posted("/api/exit")) == ["AceAlpha", "BoldBeta"]
+
+
+def test_members_without_from_leaves_the_poster_out_and_names_each_member_once(env, tmp_path):
+    team(env, tmp_path)
+    message = json.loads(board(dict(env, AGENT_NAME="CoolChief"), "members", "demo", "--to", "AceAlpha,AceAlpha,CoolChief").stdout)
+    assert message["to"] == ["AceAlpha"] and message["bcc"] == ["BoldBeta"]
+
+
+def test_a_stalled_member_is_flagged_and_counts_as_idle_for_pause(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"),
+                       live("AceAlpha", act_state="stalled", stall_reason_code="usage_limit",
+                            stall_reason="The weekly limit was reached.", stall_reset="Mon 09:00",
+                            provider_stall={"kind": "model_capacity", "error": "busy"}))
+    assert codes(status_rows(env)["AceAlpha"]) == ["stalled", "provider_stall"]
+    shown = board(env, "status", "demo").stdout
+    assert "stalled: The weekly limit was reached. (the limit resets Mon 09:00)" in shown and "model capacity: busy" in shown
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    board(env, "pause", "demo", "--from", "CoolChief", check=False)  # BoldBeta has not marked itself paused
+    assert fake.posted("/api/exit") == ["AceAlpha"]
+
+
+def test_a_row_whose_running_is_unknown_is_neither_running_nor_stopped(env, tmp_path):
+    team(env, tmp_path, live("CoolChief"), live("AceAlpha", running=None), live("BoldBeta"))
+    assert codes(status_rows(env)["AceAlpha"]) == ["state_unknown"]
+
+
+def test_launch_checks_what_set_would_refuse_before_it_starts_anything(env, tmp_path):
+    team(env, tmp_path)
+    log, marker = tmp_path / "run.log", tmp_path / "ran"
+    for wrong in (("--for", "nosuch"), ("--log-every", "90s")):
+        result = board(env, "launch", "demo", "AceAlpha", "--log", str(log), *wrong, "--", "/usr/bin/touch", str(marker),
+                       check=False)
+        assert result.returncode != 0 and ("nothing was started" in result.stderr or "takes minutes" in result.stderr)
+    time.sleep(0.5)
+    assert not marker.exists() and not log.exists()
+
+
+def test_a_closed_board_refuses_launch_and_acks(env, tmp_path):
+    team(env, tmp_path)
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    marker = tmp_path / "ran"
+    assert board(env, "launch", "demo", "AceAlpha", "--log", str(tmp_path / "x.log"), "--", "/usr/bin/touch", str(marker),
+                 check=False).returncode != 0
+    assert board(env, "rounds", "demo", "--ack", "AceAlpha", "812", "--from", "CoolChief", check=False).returncode != 0
+    time.sleep(0.5)
+    assert not marker.exists()
+
+
+def test_resume_with_an_empty_only_resumes_nobody_and_a_name_twice_once(env, tmp_path):
+    stopped = dict(running=False, category="retired", act_state=None, resume_capability="ready")
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha", **stopped), live("BoldBeta", **stopped))
+    result = board(env, "resume", "demo", "--only", " , ", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and fake.posted("/api/jump") == []
+    board(env, "resume", "demo", "--only", "AceAlpha,AceAlpha", "--from", "CoolChief")
+    assert fake.posted("/api/jump") == ["AceAlpha"]
+
+
+def test_the_rounds_do_not_stop_while_what_is_left_cannot_be_seen(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    board(env, "plan", "demo", "task", "a", "--status", "done", "--from", "AceAlpha")
+    fake.edge_down = True  # the board's posts cannot be read
+    result = board(env, "rounds", "demo", "--stop", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "cannot be checked" in result.stderr
+    assert board(env, "rounds", "demo", "--stop", "--force", "--from", "CoolChief").returncode == 0
+
+
+def test_members_and_restart_say_when_the_dashboard_could_not_be_asked(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--coordinator", "CoolChief", "--no-annotate")
+    board(env, "add", "demo", "AceAlpha", "--role", "worker", "--no-annotate")  # port 9: nothing answers
+    assert "warning: dashboard unreachable" in board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha").stderr
+    result = board(env, "restart", "demo", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "dashboard unreachable" in result.stderr and "not running" not in result.stderr
+
+
+def test_a_board_keeps_to_the_mail_instance_it_is_on(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha")
+    folder = work / ".orrery-board" / "demo"
+    assert json.loads((folder / "board.json").read_text())["mail_instance_id"] == "instance-a"
+    fake.instance = "instance-b"
+    result = board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha", check=False)
+    assert result.returncode != 0 and "belongs to ORRERY Mail instance instance-a" in result.stderr
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    assert board(env, "pause", "demo", "--from", "CoolChief", check=False).returncode != 0 and fake.posted("/api/exit") == []
+    assert board(env, "rebind", "demo", "--from", "AceAlpha", check=False).returncode != 0  # coordinator or owner only
+    board(env, "rebind", "demo", "--from", "CoolChief")
+    assert json.loads((folder / "board.json").read_text())["mail_instance_id"] == "instance-b"
+    assert board(env, "members", "demo", "--from", "CoolChief", "--to", "AceAlpha").returncode == 0
+
+
+def viewer(env):
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    url = server.stdout.readline().split()[-1].rstrip("/")
+
+    def fetch(path):
+        try:
+            with urllib.request.urlopen(url + path, timeout=20) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read() or b"{}")
+    return server, fetch
+
+
+def test_the_viewer_shows_the_flags_status_shows_each_with_its_words(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.messages = post_rows(951, "AceAlpha", {"CoolChief": "to"}, "[demo] note", "x", -1)  # BoldBeta left out
+    server, fetch = viewer(env)
+    try:
+        status, data = fetch("/api/board?name=demo")
+        flags = {member["agent"]: member["flags"] for member in data["members"]}
+        assert status == 200 and "post_missed" in [flag["code"] for flag in flags["AceAlpha"]]
+        assert all(flag.get("text") for found in flags.values() for flag in found)
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_the_viewer_opens_a_board_with_its_kept_posts_while_the_dashboard_is_down(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    fake.messages = post_rows(961, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] hello", "hi", 1)
+    board(env, "posts", "demo")  # the board keeps what it saw in posts.json
+    server, fetch = viewer(dict(env, ORRERY_BOARD_DASHBOARD="http://127.0.0.1:9"))
+    try:
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and data["stale"] and [post["id"] for post in data["posts"]] == [961]
+        assert fetch("/api/board?name=demo")[0] == 200
+    finally:
+        server.terminate()
+        server.wait(timeout=10)

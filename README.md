@@ -26,7 +26,7 @@ Antigravity の /swarm の「掲示板・名簿・計画」の考え方を借り
 - 試した ORRERY（作者の Mac，0.2.0 の時点．これより新しい版でも動く見込みですが，確かめてはいません）：
   - ORRERY Telemetry：master の edd75be9（2026-12-14．リリース 2026.12.10 より後．ダッシュボードの `/api/version` は 2026.12.10・API 81 と名乗ります）．作者の手元の直しが 6 つ入っていますが，Board が使うインターフェースは変えていません．同じものを，公開フォークのタグ [pin/2026.12.15](https://github.com/sxdxmx/orrery-telemetry/tree/pin/2026.12.15) に置いています．
   - ORRERY（cockpit）：master の 3bf345b（2026-12-15．リリース 2026.12.10 より後）．公開フォークのタグ [pin/2026.12.15](https://github.com/sxdxmx/orrery/tree/pin/2026.12.15) が同じものです．
-  - Mail は project の方式（`scope_mode=project`．これまでの project key の方式）です．instance の方式（`scope_mode=instance`．ORRERY が移りつつある方式）はまだ試していません．Board は project key を使わないので動く見込みですが，試した報告はまだありません．自分の ORRERY の方式は，ダッシュボードの `/api/version` の `scope_mode` で分かります．
+  - Mail は project の方式（`scope_mode=project`．これまでの project key の方式）で試しました．instance の方式（`scope_mode=instance`）でも，作者の Mac で 2026-12-20 から使っています（Telemetry master の e6122dcf，API 85）．instance の方式では，掲示板は初めて使ったときに Mail のインスタンス（`/api/version` の `mail_instance_id`）を `board.json` に記録し，別のインスタンスのダッシュボードに向けられると操作を止めます（名前や投稿の番号が，別の agent や別の投稿を指すためです）．掲示板をわざと別の Mail に移したときは，`orrery-board rebind <名前>` で記録を付け替えます．自分の ORRERY の方式は，ダッシュボードの `/api/version` の `scope_mode` で分かります．
 - ORRERY の新しいメールサーバー（global．まだ既定では使われていません）には対応していません．bcc の写しでも起こしてしまうので，「to の人だけを起こす」が成り立ちません．
 - Python 3.9 以上（macOS の `/usr/bin/python3` で動きます）．標準ライブラリだけを使います．
 - ビュワーは最近のブラウザ（Safari・Firefox・Chrome）で見ます．iPhone の Safari でも見られます．
