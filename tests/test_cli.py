@@ -907,7 +907,7 @@ def test_announce_link_decide_and_mail_outside_the_board(env, tmp_path):
     message = json.loads(out.stdout)  # one post: the request and the version's diff
     assert message["to"] == ["AceAlpha"] and message["subject"] == "[demo] [plan] v2: owner said go"
     assert message["body_md"].startswith("please run the floor table") and "+ task f1 floor (AceAlpha)" in message["body_md"]
-    assert "plan demo link --post" in out.stderr
+    assert "plan demo link --version 2 --post" in out.stderr  # tied to the version it announced, once sent
     fake.messages = (post_rows(9000, "AceAlpha", {"CoolChief": "to"}, "[demo] @CoolChief half done", "x", 1)
                      + post_rows(9001, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, message["subject"], message["body_md"], 0))
     wrong = board(env, "plan", "demo", "link", "--post", "9000", "--from", "CoolChief", check=False)
@@ -4113,3 +4113,130 @@ def test_announce_to_all_with_a_name_is_checked_as_recipients_reads_it(env, tmp_
                    "--to", "all,AceAlpha", "--from", "CoolChief", check=False)
     assert result.returncode != 0
     assert json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())["version"] == 1
+
+
+# ── round 3, SandyFeynman's REVIEW-r3 ──
+
+def test_a_handover_on_a_plan_from_before_versions_keeps_the_board_readable(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    plan = json.loads((folder / "plan.json").read_text())
+    plan.pop("version")
+    (folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (folder / "plan-history.jsonl").unlink()
+    shutil.rmtree(folder / "plan-versions")
+    board(env, "handover", "demo", "AceAlpha", "NewNova", "--from", "CoolChief", "--no-annotate")
+    assert board(env, "status", "demo").returncode == 0
+    assert json.loads((folder / "plan.json").read_text())["tasks"][0]["owner"] == "NewNova"
+
+
+def test_a_round_begun_before_a_rebind_does_not_save_over_the_new_mails_record(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    board(env, "rounds", "demo", "--quota", "on", "--from", "CoolChief")
+    fired = []
+
+    def rebind_meanwhile(path):
+        if path == "/api/quotas" and not fired:
+            fired.append(path)
+            fake.instance = "instance-b"
+            board(env, "rebind", "demo", "--from", "CoolChief")
+    fake.on_get = rebind_meanwhile
+    board(env, "rounds", "demo", "--from", "CoolChief", check=False)
+    assert fired and "last" not in json.loads((work / ".orrery-board" / "demo" / "rounds.json").read_text())
+
+
+def test_an_announcement_whose_member_left_while_its_body_came_saves_nothing(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    fifo = tmp_path / "body"
+    os.mkfifo(str(fifo))
+    process = subprocess.Popen([PYTHON, str(CLI), "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha",
+                                "--announce", "--to", "AceAlpha", "--body-file", str(fifo), "--from", "CoolChief"],
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    board(env, "set", "demo", "AceAlpha", "--desired", "left")
+    with open(str(fifo), "w") as out:
+        out.write("please do A")
+    _out, err = process.communicate(timeout=60)
+    assert process.returncode != 0 and "not on board" in err
+    assert json.loads((work / ".orrery-board" / "demo" / "plan.json").read_text())["version"] == 1
+
+
+def test_an_init_whose_kept_versions_cannot_be_written_makes_nothing_to_take_over(env, tmp_path):
+    work = tmp_path / "work"
+    folder = work / ".orrery-board" / "other"
+    (folder / "plan-versions").mkdir(parents=True)
+    (folder / "plan-versions").chmod(0o555)
+    try:
+        result = board(env, "init", "other", "--dir", str(work), "--goal", "first", "--coordinator", "OldChief",
+                       "--no-annotate", check=False)
+    finally:
+        (folder / "plan-versions").chmod(0o755)
+    assert result.returncode != 0 and not (folder / "plan.json").exists() and not (folder / "members.json").exists()
+    board(env, "init", "other", "--dir", str(work), "--goal", "new", "--coordinator", "NewChief", "--no-annotate")
+    assert json.loads((folder / "plan.json").read_text())["goal"] == "new"
+
+
+def test_a_question_seen_right_after_a_resume_stands_when_the_last_look_cannot_tell(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), stopped("AceAlpha", program="claude-code"), live("BoldBeta"))
+    fake.after_resume["AceAlpha"] = {"act_state": "ask"}
+    asked = []
+
+    def unknown_at_the_last_look(path):
+        if path == "/api/agents":
+            asked.append(path)
+            if len(asked) == 3:
+                fake.rows["AceAlpha"]["act_state"] = None
+    fake.on_get = unknown_at_the_last_look
+    result = board(env, "resume", "demo", "--only", "AceAlpha", "--from", "CoolChief", check=False)
+    assert "question   AceAlpha" in result.stdout and "--to AceAlpha" not in result.stdout
+
+
+def test_print_gives_the_post_for_whoever_prints_it(env, tmp_path):
+    _work, _fake = team(env, tmp_path, live("CoolChief", parent_agent="Owner"), live("AceAlpha"), live("BoldBeta"))
+    board(env, "mail-wake", "on")
+    board(env, "close", "demo", "--why", "done", "--from", "owner")
+    message = json.loads(board(env, "close", "demo", "--print", "--from", "CoolChief").stdout)
+    assert message["to"] == ["CoolChief"] and message["wake"] == "none"
+
+
+def test_plan_apply_tells_when_it_set_anothers_task_status(env, tmp_path):
+    _work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"tasks": [{"id": "a", "status": "done"}]}), encoding="utf-8")
+    result = board(env, "plan", "demo", "apply", str(spec), "--why", "substitute", "--from", "BoldBeta")
+    assert "owned by others" in result.stderr
+
+
+def test_a_copy_of_a_kept_version_is_not_a_newer_version(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "a", "--title", "A", "--owner", "AceAlpha", "--from", "CoolChief")
+    versions = work / ".orrery-board" / "demo" / "plan-versions"
+    shutil.copy(str(versions / "v0002.json.gz"), str(versions / "v0009.json.gz.bak"))
+    board(env, "plan", "demo", "task", "a", "--status", "working", "--from", "CoolChief")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="serve --autostart writes a macOS LaunchAgent")
+def test_serve_autostart_starts_the_earlier_one_again_when_its_file_could_not_be_rewritten(env, tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    calls = tmp_path / "launchctl.log"
+    launchctl = tools / "launchctl"
+    launchctl.write_text("#!/bin/sh\necho \"$1\" >> '%s'\nexit 0\n" % calls)
+    launchctl.chmod(0o755)
+    env["PATH"] = "%s:%s" % (tools, env["PATH"])
+    import socket
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        port = spare.getsockname()[1]
+    agents = Path(env["HOME"]) / "Library" / "LaunchAgents"
+    board(env, "serve", "--port", str(port), "--autostart")
+    calls.write_text("")
+    agents.chmod(0o555)
+    try:
+        result = board(env, "serve", "--port", str(port), "--with", "Other", "--autostart", check=False)
+    finally:
+        agents.chmod(0o755)
+    assert result.returncode != 0 and calls.read_text().split() == ["bootout", "bootstrap"]

@@ -563,7 +563,9 @@ details.history { margin-top: 4px; }
                   animation: spin .9s linear infinite; }
 .grid.loading .colhead, .grid.loading .scroll { opacity: .35; pointer-events: none; transition: opacity .2s; }
 .grid.failed .colhead, .grid.failed .scroll { visibility: hidden; }
-.board-failed #strip { visibility: hidden; }
+.board-failed #goal, .board-failed #facts, .board-failed #progress, .board-failed #overlaps,
+.board-failed #finished, .board-failed #need, .board-failed #needYou, .board-failed #forYou, .board-failed #needCo,
+.board-failed #workStat, .board-failed #waitStat, .board-failed #stopStat, .board-failed #usageChip { visibility: hidden; }
 @media (max-width: 1179px) and (min-width: 820px) {
   .top { gap: 12px; }
   .clock, .stat .lbl { display: none; }  /* two columns: the numbers stay, their words and the clock go */
@@ -1324,7 +1326,7 @@ function usageHtml(list) {
     + `<p class="k-note">${esc(T.u_note)}</p>`;
 }
 function renderUsage() {
-  const list = current ? boardQuotas() : [], chip = $("usageChip");
+  const list = current && current === drawnBoard ? boardQuotas() : [], chip = $("usageChip");  // the drawn board's own
   chip.hidden = !list.length;
   // The chip shows the least left of the limits in percent; a balance used up (DeepSeek: no limits in percent) shows
   // as 0 % and red, and hides no other provider's warning behind it.
@@ -1349,6 +1351,7 @@ function refreshQuotas() {  // the board server asks the dashboard at most once 
     .catch((error) => { quotaData = { error: String((error && error.message) || error) }; renderUsage(); });
 }
 function openUsage() {
+  if (current !== drawnBoard) return;  // the board chosen is not drawn: its members are not the ones above
   const list = boardQuotas();
   drawn.usage = JSON.stringify(list);
   $("usagePanel").innerHTML = usageHtml(list);
