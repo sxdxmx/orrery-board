@@ -22,10 +22,12 @@ import gzip
 import hashlib
 import json
 import os
+import posixpath
 import plistlib
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -44,6 +46,8 @@ AGENT = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 STATUSES = ("todo", "working", "review", "waiting", "blocked", "done")
 DESIRED = ("active", "paused", "left")
 RESUMABLE = ("ready", "verification_required")
+# An exit or a resume request may take the dashboard a while: past this its answer is unknown, and the row is looked at.
+ACTION_SECONDS = float(os.environ.get("ORRERY_BOARD_ACTION_SECONDS", 30))
 POLL_SECONDS = 2
 PLAN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
 POST_REF = re.compile(r"#(\d{3,})")
@@ -406,14 +410,20 @@ def keep_git_rules(directory):
             write_bytes(path, (text.rstrip("\n") + "\n" + "\n".join(missing) + "\n").encode("utf-8"), ".gitignore")
 
 
+def jsonl_lines(path):
+    """The lines of a JSONL file, split at its newlines only: str.splitlines() also splits at U+2028, U+0085 and
+    the like, which json.dumps(ensure_ascii=False) leaves inside a string (a quote with one lost its decision)."""
+    return Path(path).read_text(encoding="utf-8").split("\n")
+
+
 def read_history(directory):
     """Every change to the plan, oldest first."""
     try:
-        lines = (directory / "plan-history.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = jsonl_lines(directory / "plan-history.jsonl")
     except FileNotFoundError:
         return []
     entries = []
-    for line in lines:
+    for line in filter(str.strip, lines):
         try:
             entries.append(json.loads(line))
         except ValueError:
@@ -479,8 +489,22 @@ def same_decision(history, plan, actor, why, post):
         return False
     if last.get("by") != (actor or "?") or last.get("why") != why or (post and last.get("post") and post != last["post"]):
         return False
+    if plan["version"] in tied_versions(history) and not (post and post == last.get("post")):
+        return False  # a post already tells the board of this version: a change after it makes the next one
     stamp = epoch(last.get("at"))
     return stamp is not None and time.time() - stamp <= JOIN_MINUTES * 60
+
+
+def tied_versions(history):
+    """The versions a post is tied to: named with --post when made, or linked to one afterwards (and not unlinked)."""
+    tied = {}
+    for entry in history:
+        key = (entry.get("version"), entry.get("post"))
+        if entry.get("post") and (entry.get("bumped") or entry.get("joined") or entry.get("kind") == "link"):
+            tied[key] = True
+        elif entry.get("kind") == "unlink":
+            tied.pop(key, None)
+    return {version for version, _post in tied}
 
 
 def actor_of(args):
@@ -650,25 +674,29 @@ def dashboard_url():
     return "http://127.0.0.1:%s" % os.environ.get("AGENTSTACK_PORT", "8770")
 
 
-def dashboard(path, payload=None):
+def dashboard(path, payload=None, timeout=10):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(dashboard_url() + path, data=data,
                                      headers={"Content-Type": "application/json"} if data else {})
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
-def dashboard_call(path, payload):
-    """POST to the dashboard; a refusal (HTTP 4xx with a JSON body) comes back as the reply."""
+def dashboard_call(path, payload, timeout=10):
+    """POST to the dashboard; a refusal (HTTP 4xx with a JSON body) comes back as the reply. A request that got no
+    answer in ``timeout`` seconds comes back with "timeout": it was sent, and may have been done (a resume that took
+    the dashboard long): the caller looks at the agent's row before it says anything failed."""
     try:
-        return dashboard(path, payload)
+        return dashboard(path, payload, timeout)
     except urllib.error.HTTPError as error:
         try:
             return json.loads(error.read().decode("utf-8"))
         except ValueError:
             return {"ok": False, "error": "HTTP %s" % error.code}
     except (urllib.error.URLError, OSError, ValueError) as error:
-        return {"ok": False, "error": str(error)}
+        reason = getattr(error, "reason", error)
+        late = isinstance(error, (socket.timeout, TimeoutError)) or isinstance(reason, (socket.timeout, TimeoutError))
+        return dict({"ok": False, "error": str(error)}, **({"timeout": True} if late else {}))
 
 
 def dashboard_instance():
@@ -824,9 +852,11 @@ def cmd_init(args):
     added = register(registry, name, workdir, "board %s was not made" % name)
     try:
         init_board(args, name, workdir, directory)
-    except SystemExit:
+    except BaseException as error:  # SystemExit, or an OSError of a folder that cannot be written
         if added and not (directory / "board.json").exists():  # nothing was made: no registration left behind
             unregister(name, workdir)
+        if isinstance(error, OSError):
+            sys.exit("cannot write the board's files in %s (%s): board %s was not made" % (directory, error, name))
         raise
 
 
@@ -842,8 +872,8 @@ def init_board(args, name, workdir, directory):
         # history and the kept versions cannot say what the plan was (a status change makes no version, and the last
         # history line may be a link to an older one): nothing is made then.
         restored = read_json(directory / "plan.json", None)
-        if restored is not None and not isinstance(restored, dict):
-            sys.exit("cannot read %s: it is not the JSON object a plan is; %s" % (directory / "plan.json", RESTORE_HINT))
+        if restored is not None:  # what load will ask of it, asked now: a plan of the wrong shape makes no board
+            check_shape(directory / "plan.json", plan_faults(restored))
         kept_record = (directory / "plan-history.jsonl").exists() or any((directory / "plan-versions").glob("v*.json*"))
         if restored is None and kept_record:
             sys.exit("%s keeps a plan history or plan versions but no plan.json: they alone cannot say what the plan "
@@ -851,8 +881,11 @@ def init_board(args, name, workdir, directory):
         board = {"name": name, "topic": "board-" + name, "subject_prefix": "[%s]" % name,
                  "dir": str(workdir), "created_at": now(), "coordinator": args.coordinator}
         write_json(directory / "board.json", board)
-        if not (directory / "members.json").exists():
-            write_json(directory / "members.json", {"members": {}})
+        roster = read_json(directory / "members.json", {"members": {}})
+        if args.coordinator:  # on the roster with the board's files: a later step cannot leave a board without it
+            put_member(roster, args.coordinator, "coordinator")
+        if args.coordinator or not (directory / "members.json").exists():
+            write_json(directory / "members.json", roster)
         if restored is not None:
             plan = dict(restored)
             plan.setdefault("version", 1)
@@ -863,8 +896,14 @@ def init_board(args, name, workdir, directory):
         if restored is None:
             log_change(directory, plan, {"kind": "init", "by": args.coordinator or "?", "bumped": True, "why": None,
                                          "edits": [{"kind": "goal", "action": "add", "before": None, "after": {"goal": args.goal}}]})
-    if args.coordinator:
-        add_member(name, args.coordinator, "coordinator", [], "", not args.no_annotate)
+    if args.coordinator and not args.no_annotate:
+        try:  # the board's first use: it records the board's Mail
+            bound_instance(directory, board, strict="post")
+        except SystemExit as error:  # the board is made; only the dashboard's label is missing
+            print("warning: %s\nthe coordinator %s was not annotated on the dashboard; once it answers: orrery-board add "
+                  "%s %s --role coordinator" % (error.code, args.coordinator, name, args.coordinator), file=sys.stderr)
+        else:
+            annotate(args.coordinator, "coordinator", name)
     print("board %s: topic %s, files in %s" % (name, board["topic"], directory))
     if restored is None:
         print("plan v1 holds the goal, so the first plan apply makes v2")
@@ -909,18 +948,23 @@ def unregister(name, workdir):
             write_json(registry_path(), registry)
 
 
+def put_member(members, agent, role, owns=None, task=None, not_owns=None):
+    """The roster entry add makes (or renews, for a member that was on the board before)."""
+    record = members["members"].get(agent, {"added_at": now(), "status": "todo", "desired": "active"})
+    record.update(role=role, owns=owns or record.get("owns", []), task=task or record.get("task", ""),
+                  desired="active", updated_at=now())
+    if not_owns:
+        record["not_owns"] = not_owns
+    members["members"][agent] = record
+
+
 def add_member(name, agent, role, owns, task, do_annotate, brief=None, not_owns=None):
     directory, board, members, _ = load(name)
     if do_annotate:  # the annotation goes to the dashboard: on another Mail, to a namesake
-        bound_instance(directory, board, strict=True)
+        bound_instance(directory, board, strict="post")  # down: the annotation fails with a warning, nothing else
     with locked(directory):
         members = read_json(directory / "members.json", {"members": {}})
-        record = members["members"].get(agent, {"added_at": now(), "status": "todo", "desired": "active"})
-        record.update(role=role, owns=owns or record.get("owns", []), task=task or record.get("task", ""),
-                      desired="active", updated_at=now())
-        if not_owns:
-            record["not_owns"] = not_owns
-        members["members"][agent] = record
+        put_member(members, agent, role, owns, task, not_owns)
         write_json(directory / "members.json", members)
     if brief is not None:
         save_brief(directory, agent, brief)
@@ -1477,25 +1521,46 @@ def wait_idle(agent, timeout):
         time.sleep(POLL_SECONDS)
 
 
-def overlaps(members):
+def owned_path(path, base=None):
+    """A path a member owns, as overlaps compares it: relative to the board's work folder (``base``) when given as an
+    absolute path inside it, and normalized (./src, src/ and src//a.py are src and src/a.py; . is the whole folder)."""
+    text = os.path.expanduser(path.strip())
+    if base and os.path.isabs(text):
+        inside = os.path.relpath(text, str(base))
+        text = inside if inside != ".." and not inside.startswith("../") else text
+    return posixpath.normpath(text)
+
+
+def path_within(outer, inner):
+    """Whether ``inner`` is ``outer`` or inside it ("." holds every path in the work folder)."""
+    if outer == inner:
+        return True
+    if outer == ".":
+        return not inner.startswith("/") and inner != ".." and not inner.startswith("../")
+    return inner.startswith(outer.rstrip("/") + "/")
+
+
+def overlaps(members, base=None):
     """Pairs of current members whose files overlap: the same path, or one inside the other, unless the outer owner
-    listed the inner path (or a folder above it) with --except."""
+    listed the inner path (or a folder above it) with --except. Paths are compared normalized, relative to the
+    board's work folder ``base``; the pairs show them as the members wrote them."""
     current = current_members(members)
-    owned = [(agent, path.strip().rstrip("/")) for agent, record in sorted(current.items())
-             for path in record.get("owns") or [] if path.strip().strip("/")]
-    left_out = {agent: [path.strip().rstrip("/") for path in record.get("not_owns") or []] for agent, record in current.items()}
+    owned = [(agent, owned_path(path, base), path.strip().rstrip("/") or path.strip())
+             for agent, record in sorted(current.items()) for path in record.get("owns") or [] if path.strip().strip("/")]
+    left_out = {agent: [owned_path(path, base) for path in record.get("not_owns") or [] if path.strip()]
+                for agent, record in current.items()}
 
     def excepted(agent, path):
-        return any(path == other or path.startswith(other + "/") for other in left_out[agent])
+        return any(path_within(other, path) for other in left_out[agent])
 
     found = []
-    for index, (a, p) in enumerate(owned):
-        for b, q in owned[index + 1:]:
-            if a == b or not (p == q or p.startswith(q + "/") or q.startswith(p + "/")):
+    for index, (a, p, shown_p) in enumerate(owned):
+        for b, q, shown_q in owned[index + 1:]:
+            if a == b or not (path_within(p, q) or path_within(q, p)):
                 continue
-            if (q.startswith(p + "/") and excepted(a, q)) or (p.startswith(q + "/") and excepted(b, p)):
+            if (p != q and path_within(p, q) and excepted(a, q)) or (p != q and path_within(q, p) and excepted(b, p)):
                 continue
-            found.append({"members": [a, b], "paths": [p, q]})
+            found.append({"members": [a, b], "paths": [shown_p, shown_q]})
     return found
 
 
@@ -1960,7 +2025,7 @@ def read_runs(directory):
     """The board's finished runs, oldest first, each with the exit code its log's last line gave (read off the kept
     line for runs kept before the history held it)."""
     try:
-        lines = (directory / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = [line for line in jsonl_lines(directory / "runs.jsonl") if line.strip()]
     except FileNotFoundError:
         return []
     entries = []
@@ -2258,6 +2323,9 @@ def member_rows(name, directory, board, members, plan, live=FETCH, mail=FETCH, r
     handled = round_state.get("compacted") if isinstance(round_state.get("compacted"), dict) else {}
     began = max([stamp for stamp in (epoch(board.get("created_at")), reopened_at(board)) if stamp] or [0])
     last_round = epoch(round_state["last"]) if round_state.get("last") else None
+    # A post that missed a member counts from the last round that read the posts: a round that could not read them
+    # saw none of them (S15). Its stamp is the second it began, so a post in that second still counts.
+    read_round = looked_over(round_state)[0]
     finished_runs = [] if closed else read_runs(directory)
     if live is not None and not closed:
         try:
@@ -2275,13 +2343,14 @@ def member_rows(name, directory, board, members, plan, live=FETCH, mail=FETCH, r
                 # A post since the last round that did not reach every member (a copy left out): its poster sends it on.
                 # A member ORRERY Mail has retired cannot be sent to (members leaves it out on purpose): not missed.
                 missing = [agent for agent in post.get("missing") or [] if not retired_in_mail(live.get(agent))]
-                if missing and (post.get("ts_unix") or 0) > max(last_round or 0, began):
+                if missing and (post.get("ts_unix") or 0) >= max(read_round or 0, began):
                     short.setdefault(post.get("sender"), dict(post, missing=missing))
             read = True
         except (urllib.error.URLError, OSError, ValueError):
             missed = {}
     rows = []
-    for agent, record in sorted(members["members"].items(), key=lambda kv: (kv[1].get("role") != "coordinator", kv[0])):
+    first = coordinator_first(board, members["members"])
+    for agent, record in sorted(members["members"].items(), key=lambda kv: first(kv[0])):
         item = None if live is None else live.get(agent) or {}
         state = "?" if live is None else (item.get("category") or "not listed")
         if item and item.get("act_state"):
@@ -2526,9 +2595,19 @@ def board_quotas(members, live, data):
         buckets = [bucket for bucket in row.get("buckets") or [] if isinstance(bucket, dict)
                    and (isinstance(bucket.get("used_percent"), (int, float)) or isinstance(bucket.get("remaining_percent"), (int, float)))
                    and (provider != "antigravity" or (third if str(bucket.get("id") or "").startswith("3p") else other))]
-        found.append({"provider": provider, "label": QUOTA_LABEL.get(provider, provider), "users": users[provider],
-                      "buckets": sorted(buckets, key=left_of)})
-    return sorted(found, key=lambda quota: left_of(quota["buckets"][0]) if quota["buckets"] else 101)
+        quota = {"provider": provider, "label": QUOTA_LABEL.get(provider, provider), "users": users[provider],
+                 "buckets": sorted(buckets, key=left_of)}
+        if row.get("measurement_kind") == "balance" and isinstance(row.get("balance"), dict):
+            quota["balance"] = row["balance"]  # DeepSeek: an account balance, not limits in percent
+        found.append(quota)
+    return sorted(found, key=lambda quota: left_of(quota["buckets"][0]) if quota["buckets"]
+                  else 0 if (quota.get("balance") or {}).get("is_available") is False else 101)
+
+
+def balance_words(balance):
+    """An account balance as a line: what is left, and when the provider refuses new requests."""
+    return "%s %s left%s" % (balance.get("currency") or "", balance.get("total_balance") or "?",
+                             " (used up: the provider refuses new requests)" if balance.get("is_available") is False else "")
 
 
 def bucket_words(bucket):
@@ -2539,7 +2618,7 @@ def bucket_words(bucket):
 def quota_lines(quotas):
     """The usage limits in lines: each provider, who draws on it, and what is left of each limit and when it resets."""
     return ["%s (%s): %s" % (quota["label"], ", ".join(quota["users"]), "; ".join(bucket_words(bucket) for bucket in quota["buckets"])
-                             or "no reading") for quota in quotas]
+                             or (balance_words(quota["balance"]) if quota.get("balance") else "no reading")) for quota in quotas]
 
 
 def quota_items(quotas, previous):
@@ -2547,6 +2626,13 @@ def quota_items(quotas, previous):
     items = []
     for quota in quotas:
         low = [bucket for bucket in quota["buckets"] if left_of(bucket) <= QUOTA_LOW_PERCENT]
+        if not low and (quota.get("balance") or {}).get("is_available") is False:
+            key = "quota:%s:balance" % quota["provider"]
+            items.append({"agent": "", "code": "quota_low", "kind": "look", "key": key, "again": key in previous, "command": "",
+                          "flag": "%s: %s; on it: %s" % (quota["label"], balance_words(quota["balance"]), ", ".join(quota["users"])),
+                          "action": "tell the owner: the account needs topping up, or the members on it move to another "
+                                    "provider (members --to owner)"})
+            continue
         if not low:
             continue
         key = "quota:%s:%s" % (quota["provider"], ",".join(str(bucket.get("id")) for bucket in low))
@@ -2567,7 +2653,7 @@ def cmd_status(args):
     # marks busy, tasks of its own or not.
     busy = [row["agent"] for row in rows if row["desired"] != "left" and row["status"] in BUSY]
     settled = not board.get("closed") and plan_finished(plan) and not left and read and not busy
-    found, rounds = overlaps(members), rounds_state(directory, settled=settled)
+    found, rounds = overlaps(members, directory.parent.parent), rounds_state(directory, settled=settled)
     working = [row["agent"] for row in rows
                if live and (live.get(row["agent"]) or {}).get("running") and (live.get(row["agent"]) or {}).get("act_state") == "work"]
     decisions = merged_decisions(read_decisions(directory))
@@ -2757,7 +2843,7 @@ def round_items(name, actor, members, rows, outside, previous):
                       "action": "copy one onto the board (adopt N), or mark it seen and leave it (outside --ack N)",
                       "command": "orrery-board adopt %s <N> --from %s  /  orrery-board outside %s --ack %s --from %s"
                                  % (name, actor, name, ids, actor)})
-    for overlap in overlaps(members):
+    for overlap in overlaps(members, board_dir(name).parent.parent):
         key = "overlap:%s:%s" % tuple(overlap["members"])
         items.append({"agent": "", "code": "overlap", "kind": "look", "key": key, "again": key in previous, "command": "",
                       "flag": "owns overlap: %s (%s) and %s (%s)" % (overlap["members"][0], overlap["paths"][0],
@@ -3062,6 +3148,13 @@ def cmd_reopen(args):
           % (args.name, args.name, args.name, who), file=sys.stderr)
 
 
+def coordinator_first(board, records):
+    """A sort key: the coordinator the board names first, then by name; a board that names none puts the member
+    whose role is coordinator first."""
+    named = board.get("coordinator")
+    return lambda agent: (agent != named if named else (records.get(agent) or {}).get("role") != "coordinator", agent)
+
+
 def current_members(members):
     return {agent: record for agent, record in members["members"].items() if record.get("desired") != "left"}
 
@@ -3082,7 +3175,18 @@ def exit_request(agent, row):
     payload = {"session": agent}
     if (row or {}).get("session_action_revision"):
         payload["expected_start"] = row["session_action_revision"]
-    return dashboard_call("/api/exit", payload)
+    return dashboard_call("/api/exit", payload, timeout=ACTION_SECONDS)
+
+
+def without_mail(reply):
+    """Whether a resume (its row before, or /api/jump's reply) brings the agent back without Mail (API 5:
+    resume_mode conversation_only, with mail_status unavailable): it could not read the board."""
+    reply = reply or {}
+    return reply.get("resume_mode") == "conversation_only" or reply.get("mail_status") == "unavailable"
+
+
+def mail_words(reply):
+    return (reply or {}).get("mail_message") or (reply or {}).get("mail_reason") or "its Mail is unavailable"
 
 
 def moved_on(directory, board, agent, before, row, force):
@@ -3168,7 +3272,10 @@ def cmd_pause(args):
                 print("missing    %s: it left the dashboard while waiting; nothing was done" % agent)
                 problems += 1
                 continue
-            moved = moved_on(directory, board, agent, row, waited, args.force) if state == "rest" else None
+            # After the wait: its wish and its Mail may have changed, and the launch of one at rest (a stopped row's
+            # launch is told apart differently, so it is not compared).
+            moved = moved_on(directory, board, agent, row if state == "rest" else None, waited, args.force) \
+                if state in ("rest", "stopped") else None
             if moved:  # the wait was long: its wish, its launch or its Mail may have changed meanwhile
                 print("%-10s %s: %s; nothing was done (run pause again)" % (moved[0], agent, moved[1]))
                 problems += 1
@@ -3187,10 +3294,13 @@ def cmd_pause(args):
             print("would exit %s" % agent)
             continue
         reply = exit_request(agent, row)
-        if not reply.get("ok"):
+        if not reply.get("ok") and not reply.get("timeout"):
             print("failed     %s: %s" % (agent, reply.get("error") or reply))
             problems += 1
             continue
+        if reply.get("timeout"):
+            print("unanswered %s: the exit request got no answer in %ss; looking whether it stopped" % (agent, ACTION_SECONDS),
+                  flush=True)
         try:
             row = wait_running(agent, False, args.timeout, board)
         except OtherMail:
@@ -3251,7 +3361,8 @@ def cmd_resume(args):
             problems += 1
             continue
         if row is not None and row.get("running"):
-            print("running    %s" % agent)
+            print("running    %s%s" % (agent, " (it waits at a question on its screen: answer it in the cockpit)"
+                                      if row.get("act_state") in PROMPT_STATES else ""))
             changes[agent] = {"desired": "active"}
             continue
         if row is None:
@@ -3277,11 +3388,14 @@ def cmd_resume(args):
             print("would resume %s" % agent)
             continue
         acted = True
-        reply = dashboard_call("/api/jump", {"session": agent, "open": False})
-        if not reply.get("ok"):
+        reply = dashboard_call("/api/jump", {"session": agent, "open": False}, timeout=ACTION_SECONDS)
+        if not reply.get("ok") and not reply.get("timeout"):
             print("failed     %s: %s" % (agent, reply.get("resume_capability") or reply.get("error") or reply))
             problems += 1
             continue
+        if reply.get("timeout"):  # sent: it may be starting (a slow dashboard), so its row is looked at
+            print("unanswered %s: the resume request got no answer in %ss; looking whether it runs" % (agent, ACTION_SECONDS),
+                  flush=True)
         try:
             row = wait_running(agent, True, args.timeout, board)
         except OtherMail:
@@ -3290,7 +3404,17 @@ def cmd_resume(args):
             problems += 1
             continue
         if row is None:
-            print("failed     %s: resume was accepted but it is not running after %ss" % (agent, args.timeout))
+            if reply.get("timeout"):
+                print("unknown    %s: the resume request got no answer and it is not running after %ss; check it in the "
+                      "cockpit before resuming it again" % (agent, args.timeout))
+            else:
+                print("failed     %s: resume was accepted but it is not running after %ss" % (agent, args.timeout))
+            problems += 1
+            continue
+        if without_mail(reply) or without_mail(row):  # it runs, but cannot read the board
+            print("no Mail    %s: it came back without Mail (%s); hand its work to a new agent: orrery-board brief %s %s"
+                  % (agent, mail_words(reply if without_mail(reply) else row), args.name, agent))
+            changes[agent] = {"desired": "active"}
             problems += 1
             continue
         if (row.get("annot") or {}).get("group") != args.name:
@@ -3305,10 +3429,12 @@ def cmd_resume(args):
         asked = resumed_checks(directory, records, resumed)  # tells only: the resume itself went through
         # Someone outside the team wakes only the coordinator, who then wakes the members it needs.
         coordinator = board.get("coordinator")
-        ready = [agent for agent in resumed if agent not in asked]
+        ready = [agent for agent in resumed if agent not in (asked or [])]
         wake = [coordinator] if coordinator in ready and caller != coordinator else ready
         if wake:
-            print("resumed agents wait until woken; post on the board to the ones that should work now:")
+            print("resumed agents wait until woken; %s post on the board to the ones that should work now:"
+                  % ("their screens could not be checked, so look at them in the cockpit first (a question there would "
+                     "take the post as its answer); then" if asked is None else ""))
             print("  orrery-board members %s --from %s --to %s" % (args.name, caller if caller and caller != OWNER else "<you>",
                                                                   ",".join(wake)))
         if asked:
@@ -3326,7 +3452,7 @@ def resumed_checks(directory, records, resumed):
     if live is None:
         print("note: the dashboard did not answer after the resume, so the screens were not checked for a question: "
               "look at them in the cockpit before posting (status flags a prompt once it answers)")
-        return []
+        return None
     codex_like = lambda row: (row.get("harness") or row.get("program")) in ("codex", "codex-cli")
     asked = [agent for agent in resumed if (live.get(agent) or {}).get("act_state") in PROMPT_STATES]
     for agent in asked:
@@ -3385,12 +3511,19 @@ def cmd_restart(args):
             sys.exit("%s left board %s while waiting; nothing was changed" % (agent, args.name))
     if not same_mail(board, row):
         sys.exit("%s's row is on another ORRERY Mail than the board's; nothing was changed" % agent)
+    if without_mail(row):  # a session without Mail now, and a resume would bring it back without Mail again
+        sys.exit("%s runs without Mail (%s): a restart would bring it back without Mail, unable to read the board; "
+                 "nothing was changed (hand its work to a new agent: orrery-board brief %s %s)"
+                 % (agent, mail_words(row), args.name, agent))
     if row.get("running") is False:  # it stopped by itself while waiting: nothing to exit, it only comes back
         print("%s stopped by itself while waiting; bringing it back" % agent)
+        stopped = row
     else:
         reply = exit_request(agent, row)
-        if not reply.get("ok"):
+        if not reply.get("ok") and not reply.get("timeout"):
             sys.exit("exit refused for %s: %s" % (agent, reply.get("error") or reply))
+        if reply.get("timeout"):
+            print("the exit request got no answer in %ss; looking whether %s stopped" % (ACTION_SECONDS, agent), flush=True)
         try:
             stopped = wait_running(agent, False, args.timeout, board)
         except OtherMail:
@@ -3398,19 +3531,35 @@ def cmd_restart(args):
                      "(on the board's dashboard: orrery-board resume %s --only %s)" % (agent, args.name, agent))
         if stopped is None:
             sys.exit("%s has not stopped after %ss; check it on the dashboard" % (agent, args.timeout))
-    reply = dashboard_call("/api/jump", {"session": agent, "open": False})
-    if not reply.get("ok"):
+    if stopped.get("resume_capability") not in RESUMABLE or without_mail(stopped):
+        sys.exit("%s stopped, but ORRERY cannot bring it back with Mail (%s): it stays stopped; hand its work to a new "
+                 "agent: orrery-board brief %s %s"
+                 % (agent, mail_words(stopped) if without_mail(stopped) else stopped.get("resume_capability") or "not listed",
+                    args.name, agent))
+    reply = dashboard_call("/api/jump", {"session": agent, "open": False}, timeout=ACTION_SECONDS)
+    if not reply.get("ok") and not reply.get("timeout"):
         sys.exit("%s stopped but did not come back: %s (orrery-board resume %s --only %s)"
                  % (agent, reply.get("resume_capability") or reply.get("error") or reply, args.name, agent))
+    if reply.get("timeout"):
+        print("the resume request got no answer in %ss; looking whether %s runs" % (ACTION_SECONDS, agent), flush=True)
     try:
         back = wait_running(agent, True, args.timeout, board)
     except OtherMail:
         sys.exit("the dashboard turned to another ORRERY Mail after %s's resume was accepted; check it in the cockpit"
                  % agent)
     if back is None:
-        sys.exit("%s: resume was accepted but it is not running after %ss" % (agent, args.timeout))
+        sys.exit("%s: %s but it is not running after %ss; check it in the cockpit before resuming it again"
+                 % (agent, "the resume request got no answer" if reply.get("timeout") else "resume was accepted", args.timeout))
+    if without_mail(reply) or without_mail(back):
+        sys.exit("%s came back without Mail (%s): it cannot read the board; hand its work to a new agent: orrery-board "
+                 "brief %s %s" % (agent, mail_words(reply if without_mail(reply) else back), args.name, agent))
     print("restarted %s in the same conversation; orrery-board status %s flags a prompt left on its screen" % (agent, args.name))
     asked = resumed_checks(directory, current_members(members), [agent])  # a question on its screen, a folder it cannot write
+    if asked is None:
+        print("its screen could not be checked: look at it in the cockpit first; then, if it should go on, post to it on "
+              "the board:")
+        print("  orrery-board members %s --from %s --to %s" % (args.name, actor if actor and actor != OWNER else "<you>", agent))
+        return
     if agent in asked:
         print("answer the question on its screen first; then post to it on the board if it should go on")
         return
@@ -3663,7 +3812,7 @@ def merged_decisions(records):
 
 def read_decisions(directory):
     try:
-        lines = (directory / "decisions.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = jsonl_lines(directory / "decisions.jsonl")
     except FileNotFoundError:
         return []
     decisions = []
@@ -3814,7 +3963,7 @@ def cmd_handover(args):
     if old not in members["members"]:
         sys.exit("%s is not a member of board %s" % (old, args.name))
     if not args.no_annotate:  # the new agent is annotated on the dashboard: on another Mail, a namesake
-        bound_instance(directory, board, strict=True)
+        bound_instance(directory, board, strict="post")
     actor = actor_of(args)
     if not may_change_plan(board, actor):
         refuse_plan_change(board)
@@ -4641,7 +4790,7 @@ def record_lines(path):
         return
     try:
         from compression import zstd  # Python 3.14 and later
-        yield from zstd.decompress(path.read_bytes()).decode("utf-8", "replace").splitlines()
+        yield from zstd.decompress(path.read_bytes()).decode("utf-8", "replace").split("\n")
         return
     except ImportError:
         pass
@@ -4651,7 +4800,7 @@ def record_lines(path):
     result = subprocess.run([tool, "-dcq", str(path)], capture_output=True, timeout=120)
     if result.returncode != 0:
         raise OSError("zstd could not read %s" % path)
-    yield from result.stdout.decode("utf-8", "replace").splitlines()
+    yield from result.stdout.decode("utf-8", "replace").split("\n")
 
 
 def add_tokens(totals, model, tokens):
@@ -4757,7 +4906,7 @@ def usage_report(name, extra=(), since_text=None):
         sys.exit("--since takes an ISO time such as 2026-12-04T09:00, or start (the board's start)")
     table, local = price_table(), local_providers()
     roster = members["members"]
-    team = sorted(roster, key=lambda agent: (roster[agent].get("role") != "coordinator", agent))
+    team = sorted(roster, key=coordinator_first(board, roster))
     outside = [agent for agent in extra if agent not in roster]
     report = []
     for agent in team + outside:
@@ -4766,8 +4915,8 @@ def usage_report(name, extra=(), since_text=None):
         start = since if since is not None or agent in roster else epoch(board.get("created_at"))
         item = {"agent": agent, "role": roster.get(agent, {}).get("role", "outside"), "models": {}, "notes": []}
         harness, path = row.get("harness_kind"), record_path(row)
-        is_local = harness == "dsh" and (row.get("provider") in local if local is not None
-                                         else str(row.get("provider")).startswith("strata"))
+        is_local = row.get("locality") == "local" or harness == "dsh" and (
+            row.get("provider") in local if local is not None else str(row.get("provider")).startswith("strata"))
         try:
             if not row:
                 item["notes"].append("not on the dashboard")
@@ -4858,7 +5007,7 @@ def board_entry(name, live, seen, mail):
     stamps = [(directory / file).stat().st_mtime for file in BOARD_FILES if (directory / file).exists()]
     entry = {"name": name, "dir": board.get("dir"), "topic": board.get("topic"), "goal": plan["goal"],
              "coordinator": board.get("coordinator"), "members": len(current),
-             "names": sorted(current, key=lambda agent: (current[agent].get("role") != "coordinator", agent)),
+             "names": sorted(current, key=coordinator_first(board, current)),
              "created_at": board.get("created_at"), "closed": board.get("closed"),
              "tasks": {"done": sum(task.get("status") == "done" for task in tasks), "total": len(tasks)},
              "owner_calls": sum(task.get("needs") == OWNER and task.get("status") != "done" for task in tasks),
@@ -4875,7 +5024,7 @@ def board_entry(name, live, seen, mail):
     # Finished as status says it. The cheap checks first (nobody working or unknown, every task done, no files two
     # members own, nobody the roster marks busy); a board past them gets status's flags from its mail: the viewer's
     # (posts and mail outside the board, as it keeps them), else the posts kept in posts.json. Unknown mail: not finished.
-    if work or unknown or not plan_finished(plan) or overlaps(members) \
+    if work or unknown or not plan_finished(plan) or overlaps(members, directory.parent.parent) \
             or any(record.get("status") in BUSY for record in current.values()):
         return entry
     if mail is not None:
@@ -4917,7 +5066,7 @@ def board_members(name, states=live_states, mail=FETCH):
                          log_minutes=log_minutes(record, now_ts), runs=run_rows(record, now_ts),
                          brief=read_brief(directory, agent)))
     return {"board": board, "goal": plan["goal"], "plan": plan, "plan_history": read_history(directory)[-50:][::-1],
-            "members": rows, "overlaps": overlaps(members), "decisions": merged_decisions(read_decisions(directory))[-20:][::-1],
+            "members": rows, "overlaps": overlaps(members, directory.parent.parent), "decisions": merged_decisions(read_decisions(directory))[-20:][::-1],
             "rounds": rounds_state(directory), "runs_now": runs_now(members, now_ts), "runs_history": read_runs(directory)[-60:][::-1]}
 
 
@@ -4999,7 +5148,7 @@ def board_mail(name, extra=(), skip_left=False, loaded=None, with_outside=True, 
         # Posts of another Mail would mix into the kept ones. ``record`` False: the board list's gathering is no use
         # of the board, and records no Mail.
         served = bound_instance(directory, board, seen, gather=True, record=record)
-    elif seen[0] and board.get("mail_instance_id") and seen[1] != board["mail_instance_id"]:
+    elif board.get("mail_instance_id") and (seen[0] is not True or seen[1] != board["mail_instance_id"]):
         # A closed board is a record: on another Mail its posts are the ones it kept, not gathered there.
         return {"posts": saved_posts(directory, board), "outside": [], "stale": True}
     else:

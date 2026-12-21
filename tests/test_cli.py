@@ -3290,3 +3290,181 @@ def test_a_plan_or_board_file_of_the_wrong_shape_is_that_boards_error(env, tmp_p
     (folder / "board.json").write_text(json.dumps(dict(record, closed=True)), encoding="utf-8")
     listed = board(env, "list").stdout
     assert "cannot read" in listed and "other" in listed
+
+
+# ── round 1, HeartyMendel's REVIEW-r1c ──
+
+def test_init_with_a_coordinator_makes_the_whole_board_when_the_dashboard_cannot_label_it(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()  # the env's dashboard is port 9: nothing answers
+    result = board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--coordinator", "CoolChief", check=False)
+    assert result.returncode == 0 and "could not annotate CoolChief" in result.stderr
+    assert roster_of(work)["CoolChief"]["role"] == "coordinator"
+    fake = FakeDashboard([live("CoolChief")])
+    fake.version_down = True  # it answers, but does not say which Mail it serves
+    other = tmp_path / "other"
+    other.mkdir()
+    result = board(dict(env, ORRERY_BOARD_DASHBOARD=fake.url), "init", "other", "--dir", str(other), "--goal", "g",
+                   "--coordinator", "CoolChief", check=False)
+    assert result.returncode == 0 and "was not annotated" in result.stderr and fake.posted("/api/annotate") == []
+    roster = json.loads((other / ".orrery-board" / "other" / "members.json").read_text())["members"]
+    assert roster["CoolChief"]["role"] == "coordinator"
+
+
+def test_pause_does_not_take_a_namesake_stopped_on_another_mail_for_its_member(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"), live("AceAlpha", act_state="work"))
+    fake.instance = "instance-a"
+    board(env, "status", "demo")
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    process = subprocess.Popen([PYTHON, str(CLI), "pause", "demo", "--from", "CoolChief", "--wait", "20"], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    fake.instance = "instance-b"
+    fake.rows["AceAlpha"].update(running=False, category="retired", act_state=None)
+    out, _err = process.communicate(timeout=60)
+    assert "other Mail AceAlpha" in out and "paused_at" not in roster_of(work)["AceAlpha"]
+
+
+def test_a_closed_board_shows_its_kept_posts_when_the_dashboard_cannot_say_its_mail(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    fake.instance = "instance-a"
+    fake.messages = post_rows(571, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] last", "x", 1)
+    board(env, "posts", "demo")
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    fake.version_down = True
+    assert "#571" in board(env, "posts", "demo").stdout
+    server, fetch = viewer(env)
+    try:
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and data["stale"] and [post["id"] for post in data["posts"]] == [571]
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_an_init_stopped_by_its_folder_or_a_bad_plan_leaves_nothing_registered(env, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    work.chmod(0o555)
+    try:
+        result = board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--no-annotate", check=False)
+    finally:
+        work.chmod(0o755)
+    assert result.returncode != 0 and "was not made" in result.stderr and "Traceback" not in result.stderr
+    registry = Path(env["ORRERY_BOARD_HOME"]) / "boards.json"
+    assert "demo" not in (json.loads(registry.read_text()) if registry.exists() else {})
+    folder = work / ".orrery-board" / "demo"
+    folder.mkdir(parents=True)
+    (folder / "plan.json").write_text(json.dumps({"goal": "g", "tasks": 2}), encoding="utf-8")
+    result = board(env, "init", "demo", "--dir", str(work), "--goal", "g", "--no-annotate", check=False)
+    assert result.returncode != 0 and "tasks is not what the board keeps there" in result.stderr
+    assert not (folder / "board.json").exists()
+
+
+# ── round 2: lines, linked versions, owned paths, the coordinator's place, balances ──
+
+def test_a_line_separator_inside_a_quote_or_a_title_keeps_the_record(env, tmp_path):
+    _work, _fake = team(env, tmp_path)
+    board(env, "decide", "demo", "--quote", "A B", "--from", "CoolChief")
+    board(env, "decide", "demo", "--quote", "C", "--from", "CoolChief")
+    listed = board(env, "decide", "demo", "--list").stdout
+    assert "D1" in listed and "D2" in listed
+    board(env, "plan", "demo", "task", "x", "--title", "one two", "--owner", "AceAlpha", "--announce",
+          "--from", "CoolChief")
+    assert "x" in board(env, "plan", "demo", "history").stdout
+
+
+def test_a_change_after_a_post_was_linked_to_the_version_makes_the_next_version(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "plan", "demo", "task", "t1", "--title", "T1", "--owner", "AceAlpha", "--why", "init", "--from", "CoolChief")
+    board(env, "plan", "demo", "link", "--post", "7001", "--force", "--from", "CoolChief")
+    board(env, "plan", "demo", "task", "t2", "--title", "T2", "--owner", "AceAlpha", "--why", "init", "--from", "CoolChief")
+    folder = work / ".orrery-board" / "demo"
+    assert json.loads((folder / "plan.json").read_text())["version"] == 3
+    assert [task["id"] for task in kept_version(folder, 2)["tasks"]] == ["t1"]
+
+
+def test_owned_paths_overlap_however_they_are_written(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    board(env, "set", "demo", "AceAlpha", "--owns", "./src")
+    board(env, "set", "demo", "BoldBeta", "--owns", "src//file.py")
+    found = json.loads(board(env, "status", "demo", "--json").stdout)["overlaps"]
+    assert [item["paths"] for item in found] == [["./src", "src//file.py"]]
+    board(env, "set", "demo", "AceAlpha", "--owns", ".")
+    board(env, "set", "demo", "BoldBeta", "--owns", str(work / "docs"))
+    assert json.loads(board(env, "status", "demo", "--json").stdout)["overlaps"]
+
+
+def test_the_coordinator_the_board_names_comes_first_after_a_handover_to_a_member(env, tmp_path):
+    _work, _fake = team(env, tmp_path)
+    board(env, "handover", "demo", "CoolChief", "BoldBeta", "--from", "CoolChief", "--no-annotate")
+    rows = json.loads(board(env, "status", "demo", "--json").stdout)["members"]
+    assert rows[0]["agent"] == "BoldBeta"
+
+
+def test_a_provider_measured_by_its_balance_shows_what_is_left(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha", harness_kind="dsh", provider="deepseek"),
+                       live("BoldBeta"))
+    fake.quotas = {"providers": [{"provider": "dsh", "measurement_kind": "balance", "buckets": [],
+                                  "balance": {"currency": "USD", "total_balance": "12.50", "is_available": True}}]}
+    assert "USD 12.50 left" in board(env, "status", "demo", "--quota").stdout
+    fake.quotas["providers"][0]["balance"].update(total_balance="0.00", is_available=False)
+    assert "used up" in board(env, "status", "demo", "--quota").stdout
+
+
+# ── round 2: resumes without Mail, late answers, questions ──
+
+def test_restart_brings_back_no_member_that_would_come_back_without_mail(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("BoldBeta"), live("AceAlpha", parent_agent="CoolChief"))
+    fake.on_exit = lambda session: fake.rows[session].update(resume_mode="conversation_only", mail_status="unavailable",
+                                                            mail_message="Mail could not authenticate it")
+    result = board(env, "restart", "demo", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "cannot bring it back with Mail" in result.stderr and fake.posted("/api/jump") == []
+
+
+def test_resume_tells_a_member_that_came_back_without_mail(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), stopped("AceAlpha"), live("BoldBeta"))
+    fake.after_resume["AceAlpha"] = {"mail_status": "unavailable", "mail_message": "conversation only"}
+    result = board(env, "resume", "demo", "--only", "AceAlpha", "--from", "CoolChief", check=False)
+    assert result.returncode != 0 and "no Mail    AceAlpha" in result.stdout and "members demo" not in result.stdout
+
+
+def test_a_resume_answered_late_is_looked_at_before_it_counts_as_failed(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief"), stopped("AceAlpha"), live("BoldBeta"))
+    board(env, "set", "demo", "AceAlpha", "--desired", "paused")
+    fake.on_jump = lambda session: time.sleep(2.5)  # the row runs already; the answer comes late
+    result = board(dict(env, ORRERY_BOARD_ACTION_SECONDS="1"), "resume", "demo", "--only", "AceAlpha",
+                   "--from", "CoolChief", check=False)
+    assert "unanswered AceAlpha" in result.stdout and "resumed    AceAlpha" in result.stdout
+    assert roster_of(work)["AceAlpha"]["desired"] == "active"
+
+
+def test_resume_says_which_running_member_waits_at_a_question(env, tmp_path):
+    _work, _fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha", act_state="ask"), live("BoldBeta"))
+    result = board(env, "resume", "demo", "--only", "AceAlpha", "--from", "CoolChief", check=False)
+    assert "running    AceAlpha (it waits at a question" in result.stdout
+
+
+def test_resume_gives_no_plain_wake_hint_when_the_screens_could_not_be_checked(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), stopped("AceAlpha"), live("BoldBeta"))
+    asked = []
+
+    def quiet_after_the_resume(path):  # the roster answers twice (before, and the resume's wait), then no more
+        if path == "/api/agents":
+            asked.append(path)
+            if len(asked) >= 3:
+                raise RuntimeError("the dashboard stops answering")
+    fake.on_get = quiet_after_the_resume
+    result = board(env, "resume", "demo", "--only", "AceAlpha", "--from", "CoolChief", check=False)
+    assert "resumed    AceAlpha" in result.stdout and "could not be checked" in result.stdout
+
+
+def test_a_round_that_could_not_read_the_posts_does_not_hide_a_post_that_missed_a_member(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    board(env, "rounds", "demo", "--from", "CoolChief")  # a round that read the posts
+    time.sleep(1.1)
+    fake.messages = post_rows(1001, "BoldBeta", {"CoolChief": "to"}, "[demo] left one out", "x", 0)  # AceAlpha left out
+    fake.edge_down = True
+    board(env, "rounds", "demo", "--from", "CoolChief")  # this round cannot read them
+    fake.edge_down = False
+    assert "post_missed" in codes(status_rows(env)["BoldBeta"])

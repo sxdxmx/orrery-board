@@ -775,7 +775,7 @@ const T = {
   resumable: "resumable", unknown: "unknown", need: "Help!", needTitle: "Members that need you at their terminal: press Enter, answer a prompt, start one again (click to go to the first)",
   needCo: "coordinator", needCoTitle: "Members with something for the coordinator's rounds; nothing for you to do (click to go to the first)",
   usage: "left", usageTitle: "What is left of the usage limits this board's members draw on, the least first (click for all)",
-  u_title: "Usage limits", u_members: "{n} members", u_member: "1 member", u_resets: "resets {t}", u_unavailable: "no reading",
+  u_title: "Usage limits", u_members: "{n} members", u_member: "1 member", u_resets: "resets {t}", u_unavailable: "no reading", u_balance: "{v} left", u_balance_out: "{v} left: used up, the provider refuses new requests",
   u_none: "None of this board's members draws on a provider with a usage limit the dashboard reads (local models have none).",
   u_note: "What is left of each limit, from the dashboard (ORRERY's /api/quotas), read again every minute. 30 % left turns amber, 15 % red.",
   u_seen: "read {t}", u_error: "The dashboard did not answer: {e}",
@@ -1284,13 +1284,19 @@ function boardQuotas() {  // the providers this board's members draw on, each wi
     (users[q] = users[q] || []).push(m.agent);
     (models[q] = models[q] || []).push([m.live.model, m.live.model_id, m.live.model_raw].filter(Boolean).join(" "));
   });
-  const least = (q) => (q.buckets.length ? leftOf(q.buckets[0]) : 101);
+  const least = (q) => (q.buckets.length ? leftOf(q.buckets[0]) : q.balance && q.balance.is_available === false ? 0 : 101);
   return quotaData.providers.filter((q) => users[q.provider]).map((q) => ({
     label: QUOTA_LABEL[q.provider] || q.provider, users: users[q.provider],
     buckets: (q.buckets || []).filter((b) => (typeof b.used_percent === "number" || typeof b.remaining_percent === "number")
                                              && bucketWanted(q.provider, b, models[q.provider]))
-      .sort((a, b) => leftOf(a) - leftOf(b))
+      .sort((a, b) => leftOf(a) - leftOf(b)),
+    // DeepSeek reports an account balance (measurement_kind balance) instead of limits in percent.
+    balance: q.measurement_kind === "balance" && q.balance && typeof q.balance === "object" ? q.balance : null
   })).sort((a, b) => least(a) - least(b));
+}
+function balanceText(balance) {
+  const value = `${balance.currency || ""} ${balance.total_balance == null ? "?" : balance.total_balance}`.trim();
+  return (balance.is_available === false ? T.u_balance_out : T.u_balance).replace("{v}", value);
 }
 function resetIn(seconds) {
   if (!seconds) return "–";
@@ -1311,7 +1317,7 @@ function usageHtml(list) {
       const left = leftOf(b);
       return `<div class="u-row"><div><div>${esc(b.label || b.id)}</div><div class="u-sub">${esc(T.u_resets.replace("{t}", resetIn(b.resets_at)))}</div></div>`
         + `<span class="meter${left <= 15 ? " hot" : left <= 30 ? " warm" : ""}"><i style="width: ${left}%"></i></span><span class="u-pct">${left}%</span></div>`;
-    }).join("") : `<p class="k-dim">${esc(T.u_unavailable)}</p>`)
+    }).join("") : q.balance ? `<p class="k-dim">${esc(balanceText(q.balance))}</p>` : `<p class="k-dim">${esc(T.u_unavailable)}</p>`)
     + `<div class="u-sub" style="margin-top: 6px">${esc(q.users.join(", "))}</div></section>`).join("")
     + `<p class="k-note">${esc(T.u_note)}</p>`;
 }
