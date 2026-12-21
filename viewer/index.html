@@ -1323,13 +1323,18 @@ function usageHtml(list) {
     + `<p class="k-note">${esc(T.u_note)}</p>`;
 }
 function renderUsage() {
-  const list = current ? boardQuotas() : [], top = list.length ? list[0].buckets[0] : null, chip = $("usageChip");
+  const list = current ? boardQuotas() : [], chip = $("usageChip");
   chip.hidden = !list.length;
-  const left = top ? leftOf(top) : null;
+  // The chip shows the least left of the limits in percent; a balance used up (DeepSeek: no limits in percent) shows
+  // as 0 % and red, and hides no other provider's warning behind it.
+  const percent = list.find((q) => q.buckets.length), top = percent ? percent.buckets[0] : null;
+  const usedUp = list.find((q) => !q.buckets.length && q.balance && q.balance.is_available === false);
+  const left = usedUp ? 0 : top ? leftOf(top) : null;
   $("usagePct").textContent = left === null ? "–" : left + "%";
   chip.classList.toggle("hot", left !== null && left <= 30 && left > 15);
   chip.classList.toggle("crit", left !== null && left <= 15);
-  chip.title = top ? `${T.usageTitle} · ${list[0].label} ${top.label || top.id}: ${left}% ${T.usage}` : T.usageTitle;
+  chip.title = usedUp ? `${T.usageTitle} · ${usedUp.label}: ${balanceText(usedUp.balance)}`
+    : top ? `${T.usageTitle} · ${percent.label} ${top.label || top.id}: ${left}% ${T.usage}` : T.usageTitle;
   const sig = JSON.stringify(list);
   if (!$("usageBack").hidden && drawn.usage !== sig) {
     drawn.usage = sig;
@@ -2314,6 +2319,7 @@ async function refreshOnce() {
 
 // A board not drawn yet can take seconds to gather (a big one, the first time): its panes dim and a note says so.
 function loading(name) {
+  if (!name) $("grid").classList.remove("failed");  // the board drawn last is shown again: nothing is hidden any more
   $("grid").classList.toggle("loading", Boolean(name));
   $("loadNote").hidden = !name;
   if (name) $("loadText").textContent = T.loadingBoard.replace("{name}", name);
@@ -2408,6 +2414,7 @@ function chooseBoard(name) {
   expanded.clear();
   opened.clear();
   Object.keys(drawn).forEach((key) => delete drawn[key]);
+  if (name === drawnBoard) loading(null);  // back to the board drawn last: a note of another board's failure goes
   refresh();
 }
 

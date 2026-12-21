@@ -2694,8 +2694,9 @@ def board_quotas(members, live, data):
 
 def balance_words(balance):
     """An account balance as a line: what is left, and when the provider refuses new requests."""
-    return "%s %s left%s" % (balance.get("currency") or "", balance.get("total_balance") or "?",
-                             " (used up: the provider refuses new requests)" if balance.get("is_available") is False else "")
+    total = balance.get("total_balance")
+    return "%s left%s" % (("%s %s" % (balance.get("currency") or "", "?" if total is None else total)).strip(),
+                          " (used up: the provider refuses new requests)" if balance.get("is_available") is False else "")
 
 
 def bucket_words(bucket):
@@ -3198,11 +3199,11 @@ def cmd_close(args):
         print("rounds stopped: delete your rounds schedule (Claude Code: CronList, then CronDelete)", file=sys.stderr)
 
 
-def reopening_post(name, board, members, record, to="", force_wake=False, extra=""):
+def reopening_post(name, board, members, record, to="", force_wake=False, extra="", message=None):
     """The post that brings a closed board back: its rules hold again. By default it wakes nobody, and every member
-    gets a copy."""
+    gets a copy. ``message``: its recipients, when the caller looked at them already (reopen does, before it writes)."""
     actor, why = record.get("reopened_by"), record.get("reopened_why")
-    message = recipients(name, board, members, actor if actor != OWNER else None, to, force_wake)
+    message = message or recipients(name, board, members, actor if actor != OWNER else None, to, force_wake)
     message["subject"] = "%s [reopened] 掲示板をまた使います%s" % (board["subject_prefix"], "：" + why if why else "")
     text = ("掲示板 %s をまた使います（%s、%s）。%s\n\n" % (name, actor, shown_time(record.get("reopened_at")), "理由：" + why if why else "")
             + "これからはまた掲示板の決まりに従ってください。決まりを `orrery-board skill` で読み直し、送るときは返事も含めて毎回 "
@@ -3229,7 +3230,7 @@ def cmd_reopen(args):
         return
     if not board.get("closed"):
         sys.exit("board %s is open" % args.name)
-    recipients(args.name, board, members, actor if actor != OWNER else None, args.to or "", args.force_wake)  # names first
+    head = recipients(args.name, board, members, actor if actor != OWNER else None, args.to or "", args.force_wake)  # first
     extra = filled(text_from(args.body_file)).rstrip() if args.body_file else ""  # a body that cannot be read: first too
     with locked(directory):
         current = read_json(directory / "board.json", {})
@@ -3242,7 +3243,7 @@ def cmd_reopen(args):
                                                        ("reopened_extra", extra)) if value})
         current.setdefault("closings", []).append(record)
         write_json(directory / "board.json", current)
-    print(mail_json(reopening_post(args.name, current, members, record, args.to or "", args.force_wake, extra)))
+    print(mail_json(reopening_post(args.name, current, members, record, args.to or "", args.force_wake, extra, head)))
     who = actor if actor and actor != OWNER else "<the coordinator>"
     print("board %s is open again: send the post above with send_message (a person cannot: ask the coordinator to send "
           "it, orrery-board reopen %s --print). Mail the members sent each other while it was closed does not count as "
@@ -3961,7 +3962,6 @@ def cmd_decide(args):
     sender = sender_of(args)
     if args.amend:
         return amend_decision(args, directory, board, members, sender)
-    message = recipients(args.name, board, members, sender, args.to, args.force_wake)  # a wrong name stops it here
     if args.print:  # a kept decision's post again, nothing written
         record = next((entry for entry in merged_decisions(read_decisions(directory)) if entry.get("id") == args.print), None)
         if record is None:
@@ -3972,6 +3972,8 @@ def cmd_decide(args):
             sys.exit("give the decision's words with --quote or --quote-file")
         record = {"id": "D%d" % (len(merged_decisions(read_decisions(directory))) + 1), "at": now(), "by": args.by, "quote": quote,
                   "posted_by": sender, "note": args.note}
+    message = recipients(args.name, board, members, sender, args.to, args.force_wake)  # a wrong name stops it here
+    if not args.print:
         if not args.dry_run:
             with locked(directory):
                 keep_git_rules(directory)
@@ -4094,6 +4096,7 @@ def cmd_handover(args):
             excepted = list(dict.fromkeys(list(after.get("not_owns") or []) + list(before.get("not_owns") or [])))
         else:
             role = args.role or taken_role
+            rejoin(after)  # one that left the board before: its earlier stay is kept, and its stay now starts
             after.update(role=role, owns=list(before.get("owns") or []), status="todo", desired="active", handed_from=old,
                          task=args.task or taking, updated_at=now())
             excepted = list(before.get("not_owns") or [])
@@ -5379,9 +5382,8 @@ def saved_posts(directory, board):
     """The posts the board kept (posts.json), newest first, for when none can be gathered; none when they were
     gathered from another Mail than the one the board records."""
     cache = read_cache(directory / "posts.json", {})
-    recorded = board.get("mail_instance_id")
-    if cache.get("instance") and recorded and cache.get("instance") != recorded:
-        return []
+    if cache.get("posts") and cache.get("instance") != board.get("mail_instance_id"):
+        return []  # gathered from another Mail, or before the board knew its Mail (kept_posts sets such a file aside)
     return newest_first(post for post in (cache.get("posts") or {}).values() if isinstance(post, dict))
 
 
@@ -5758,7 +5760,8 @@ def cmd_serve(args):
         CLOSED_POSTS_SECONDS) whatever the number of pages open, and by one request at a time."""
         directory = board_dir(name)  # an unknown name exits here
         saved = read_json(directory / "board.json", {})
-        closed = saved.get("closed") if isinstance(saved.get("closed"), dict) else None
+        check_shape(directory / "board.json", board_faults(saved))  # as /api/board does: a damaged board is its error
+        closed = saved.get("closed")
         # Kept per Mail: after a rebind the posts gathered from the old Mail are not served for the new one. A board
         # with no record yet (rare: a project-scope Mail, or before its first use) is kept per the Mail the dashboard
         # serves now, asked each time: what the list gathered before the dashboard turned is not served after.

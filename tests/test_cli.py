@@ -3791,3 +3791,61 @@ def test_posts_while_a_member_was_away_are_not_counted_as_missing_it(env, tmp_pa
     board(env, "set", "demo", "BoldBeta", "--status", "working")  # a later change of its record
     posts = json.loads(board(env, "posts", "demo", "--json").stdout)
     assert [post["id"] for post in posts] == [701] and posts[0]["missing"] == []
+
+
+# ── round 2, HeartyMendel's REVIEW-r2 ──
+
+def test_a_member_back_through_a_handover_keeps_its_earlier_stay(env, tmp_path):
+    _work, fake = team(env, tmp_path)
+    board(env, "set", "demo", "BoldBeta", "--desired", "left")
+    time.sleep(1.1)
+    fake.messages = post_rows(801, "CoolChief", {"AceAlpha": "to"}, "[demo] while away", "x", 0)
+    time.sleep(1.1)
+    board(env, "handover", "demo", "AceAlpha", "BoldBeta", "--from", "CoolChief", "--no-annotate")
+    posts = json.loads(board(env, "posts", "demo", "--json").stdout)
+    assert [post["id"] for post in posts] == [801] and posts[0]["missing"] == []
+
+
+def test_a_used_up_balance_of_zero_reads_as_zero(env, tmp_path):
+    _work, fake = team(env, tmp_path, live("CoolChief"), live("AceAlpha", harness_kind="dsh", provider="deepseek"),
+                       live("BoldBeta"))
+    fake.quotas = {"providers": [{"provider": "dsh", "measurement_kind": "balance", "buckets": [],
+                                  "balance": {"total_balance": 0, "is_available": False}}]}
+    assert ": 0 left (used up" in board(env, "status", "demo", "--quota").stdout
+
+
+def test_the_posts_route_reports_a_damaged_board_as_its_error(env, tmp_path):
+    work, _fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    record = json.loads((folder / "board.json").read_text())
+    (folder / "board.json").write_text(json.dumps(dict(record, closings=123)), encoding="utf-8")
+    server, fetch = viewer(env)
+    try:
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 404 and "closings" in data.get("error", "")
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_the_viewer_serves_no_unbound_kept_posts_for_a_board_with_a_mail(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    fake.messages = post_rows(401, "CoolChief", {"AceAlpha": "to", "BoldBeta": "bcc"}, "[demo] a", "x", 1)
+    board(env, "posts", "demo")  # a project-scope Mail: posts.json says no instance
+    folder = work / ".orrery-board" / "demo"
+    record = json.loads((folder / "board.json").read_text())
+    (folder / "board.json").write_text(json.dumps(dict(record, mail_instance_id="instance-a")), encoding="utf-8")
+    server, fetch = viewer(dict(env, ORRERY_BOARD_DASHBOARD="http://127.0.0.1:9"))
+    try:
+        status, data = fetch("/api/posts?name=demo")
+        assert status == 200 and data["stale"] and data["posts"] == []
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_reopen_says_its_recipient_notes_once(env, tmp_path):
+    _work, _fake = team(env, tmp_path)
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    result = board(env, "reopen", "demo", "--why", "more", "--from", "CoolChief")
+    assert result.stderr.count("note: to is empty on purpose") == 1
