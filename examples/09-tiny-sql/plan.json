@@ -1,0 +1,33 @@
+{
+  "goal": "SQL を受け付ける小さなデータベースを Rust の標準ライブラリだけで一から作り、SQLite との差分ファジングと強制終了の試験で正しさと壊れなさを確かめ、中の動きを映像にする",
+  "threads": [
+    {"id": "interface", "title": "決めごと", "goal": "コマンドの出入り・誤りの種類・強制終了の仕掛け・記録の形・A と B の API・担当を全員で決める"},
+    {"id": "sql", "title": "SQL の層", "goal": "構文解析・問い合わせの組み立て・実行で、SQLite の STRICT の表と同じ答えを返す"},
+    {"id": "storage", "title": "保存の層", "goal": "ページ・B+ 木・WAL・回復で、どこで落ちても確定したコミットを失わない"},
+    {"id": "verify", "title": "独立した検証", "goal": "コードを読まずに、差分ファジングと強制終了の試験で確かめる"},
+    {"id": "bench-viz", "title": "速さ・図・映像", "goal": "SQLite との速さ比べ、B+ 木とファイルの図、デモの映像を本物の記録から作る"},
+    {"id": "reviews", "title": "相互レビュー", "goal": "実行役どうしで、保存・SQL・検証・映像を確かめ合う"},
+    {"id": "final", "title": "仕上げ", "goal": "長い試験・映像・報告をそろえて受け入れる"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "決めごと（docs/INTERFACE.md）と crate の骨組み", "owner": "COORDINATOR", "helpers": ["WorkerA", "WorkerB", "WorkerC", "WorkerD"], "thread": "interface"},
+    {"id": "storage-core", "title": "ページ・B+ 木（表と索引）・行の形・目録・空きページ・.check・.pages・.trace", "owner": "WorkerB", "thread": "storage", "after": ["interface"]},
+    {"id": "sql-core", "title": "字句と構文の解析・CREATE TABLE/INSERT/SELECT（WHERE・ORDER BY・LIMIT）・コマンドの出入り", "owner": "WorkerA", "thread": "sql", "after": ["interface"]},
+    {"id": "fuzz-harness", "title": "差分ファジング（文の生成・SQLite との比べ・最小化）。最初は SQLite どうしで", "owner": "WorkerC", "thread": "verify", "after": ["interface"]},
+    {"id": "viz-tools", "title": "B+ 木の映像・ファイルの地図・図の形（初めは仮の記録で）", "owner": "WorkerD", "thread": "bench-viz", "after": ["interface"]},
+    {"id": "mvp", "title": "端から端まで通る最小の版（ファイルの B+ 木に保存し、その範囲のファジング 1 万文で違い 0 件）", "owner": "WorkerA", "helpers": ["WorkerB", "WorkerC"], "thread": "sql", "after": ["sql-core", "storage-core", "fuzz-harness"]},
+    {"id": "sql-full", "title": "UPDATE/DELETE・索引と使い分け・結合・GROUP BY と集計・DISTINCT・トランザクションと文の取り消し・NULL", "owner": "WorkerA", "thread": "sql", "after": ["mvp"]},
+    {"id": "wal-recovery", "title": "WAL・コミットの順・チェックポイント・回復・強制終了の仕掛け", "owner": "WorkerB", "thread": "storage", "after": ["storage-core"]},
+    {"id": "crash-harness", "title": "強制終了の試験（全部の場所・書きかけ・kill -9）と正しい中身の持ち方", "owner": "WorkerC", "thread": "verify", "after": ["fuzz-harness"]},
+    {"id": "bench", "title": "SQLite との速さ比べ（同じ SQL・同じ条件）", "owner": "WorkerD", "thread": "bench-viz", "after": ["viz-tools", "mvp"]},
+    {"id": "preview-movie", "title": "720p の通しのプレビュー（本物の記録から）", "owner": "WorkerD", "helpers": ["WorkerC"], "thread": "bench-viz", "after": ["bench", "sql-full", "wal-recovery"]},
+    {"id": "campaigns", "title": "最後の版で 100 万文のファジング・全部の場所と書きかけの強制終了・kill -9 を 2000 回・validation と crash_map", "owner": "WorkerC", "helpers": ["WorkerD"], "thread": "final", "after": ["crash-harness", "sql-full", "wal-recovery"]},
+    {"id": "review-storage", "title": "review-storage（A がコードを、C が外から B を）：コミットと回復の順・検査値・空きページ", "owner": "WorkerA", "helpers": ["WorkerC"], "thread": "reviews", "after": ["wal-recovery", "sql-full"]},
+    {"id": "review-sql", "title": "review-sql（B がコードを、C が外から A を）：NULL・並べる順・索引の使い分け・文の取り消し", "owner": "WorkerB", "helpers": ["WorkerC"], "thread": "reviews", "after": ["sql-full", "wal-recovery"]},
+    {"id": "review-verify", "title": "review-verify（B と A が C を）：生成の網羅・比べ方が甘すぎないか・独立性", "owner": "WorkerB", "helpers": ["WorkerA"], "thread": "reviews", "after": ["campaigns"]},
+    {"id": "final-movie", "title": "1080p のデモ映像・hero.png・図の仕上げ", "owner": "WorkerD", "helpers": ["WorkerC"], "thread": "final", "after": ["preview-movie", "campaigns"]},
+    {"id": "review-movie", "title": "review-movie（C・A・B が D を）：本物の記録か・同期・読みやすさ", "owner": "WorkerC", "helpers": ["WorkerA", "WorkerB"], "thread": "reviews", "after": ["final-movie"]},
+    {"id": "report", "title": "REPORT.md と受け入れの判定", "owner": "COORDINATOR", "thread": "final", "after": ["campaigns", "final-movie", "review-storage", "review-sql", "review-verify", "review-movie"]},
+    {"id": "done", "title": "介入の記録の仕上げ・計算の片付け・オーナーへ [done]", "owner": "COORDINATOR", "thread": "final", "after": ["report"]}
+  ]
+}

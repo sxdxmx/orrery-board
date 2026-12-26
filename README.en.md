@@ -8,7 +8,7 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 
 ## How it relates to ORRERY
 
-- It does not change ORRERY itself (`~/.agentstack` or its source).
+- It does not change ORRERY itself (`~/.agentstack` or its source). Only a BoardWatcher (below) that uses stickers puts its one sending credential where every agent's is (`~/.agentstack/runtime`), so that its stickers can be put away on a phone; it is removed when the watcher retires.
 - It uses only the interfaces ORRERY exposes:
   - ORRERY Mail's `send_message` (topic and bcc), `fetch_inbox` and `fetch_topic`
   - the dashboard's `GET /api/agents` (live state), `POST /api/annotate` (role and group), `POST /api/exit` (exit), `POST /api/jump` (resume), `GET /api/spawn-names` (whether a model is local), `GET /api/version` (the Mail instance and the API generation), `GET /api/mail/topic` (the board's posts, from API 80), `GET /api/edge-messages` (mail outside the board), `GET /api/quotas` (usage limits, with `--quota`) and `GET /api/mail-watcher-health` (recipients the watcher cannot reach)
@@ -26,7 +26,8 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 - The ORRERY it was tested with (the author's Mac, as of 0.3.0; later versions should work, but are not checked):
   - ORRERY Telemetry: master at e6122dcf (2026-12-21, after release 2026.12.21; the dashboard's `/api/version` reports 2026.12.20.1, API 85). The author's copy carries six local fixes, none of them to the interfaces the board uses. The same code is the public fork's tag [pin/2026.12.21](https://github.com/sxdxmx/orrery-telemetry/tree/pin/2026.12.21).
   - ORRERY (the cockpit): master at da56310 (2026-12-21, after release 2026.12.21); the public fork's tag [pin/2026.12.21](https://github.com/sxdxmx/orrery/tree/pin/2026.12.21) is the same commit.
-  - Mail in instance scope (`scope_mode=instance`), on the author's Mac since 2026-12-20. Project scope (`scope_mode=project`, the project-key way so far) was tested up to 0.2.0. There a board records its Mail instance (`/api/version`'s `mail_instance_id`) in `board.json` the first time it meets one, and stops when pointed at a dashboard that serves another instance (its names and post numbers would mean other agents and other posts). A board moved to another Mail on purpose is told so with `orrery-board rebind <name>`. The dashboard's `/api/version` shows your `scope_mode`.
+  - Mail in instance scope (`scope_mode=instance`), on the author's Mac since 2026-12-20. Project scope (`scope_mode=project`, the project-key way so far) was tested up to 0.2.0. In instance scope, a board records its Mail instance (`/api/version`'s `mail_instance_id`) in `board.json` the first time it meets one, and stops when pointed at a dashboard that serves another instance (its names and post numbers would mean other agents and other posts). A board moved to another Mail on purpose is told so with `orrery-board rebind <name>`. The dashboard's `/api/version` shows your `scope_mode`.
+  - `rebind` archives the previous Mail’s posts, acknowledgements, activity and rounds record in `.mail-history/` in the board folder. The Board’s `.gitignore` excludes this folder. After an interruption, opening the board again keeps the old records in place if the switch was pending and finishes archiving them if it had already happened. The Board keeps these archives until you remove them. Briefs and plan history leave old or unidentified post numbers unlinked.
 - ORRERY's new Mail server (global; not used by default yet) is not supported: it wakes bcc recipients too, so "wake only those in to" no longer holds.
 - Python 3.9 or later (macOS's `/usr/bin/python3` works). Only the standard library is used.
 - The viewer is for recent browsers (Safari, Firefox, Chrome), Safari on iPhone included.
@@ -35,15 +36,24 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 
 ```sh
 ./install.sh --dry-run   # see what it would do
-./install.sh             # link the command into ~/.local/bin and the skill into Claude Code's, Codex's and Antigravity's personal skill folders
-./install.sh --uninstall # remove only its own links
+./install.sh             # link the command in ~/.local/bin and the skill in the Claude Code and Codex skill folders
+export PATH="$HOME/.local/bin:$PATH"  # if ~/.local/bin is missing from PATH
+"$HOME/.local/bin/orrery-board" mail-wake on # keep bcc recipients asleep (once on this Mac)
 ```
+
+If you needed the `export` command, add the same line to your shell startup file (`~/.zshrc` for zsh) so new terminals can find `orrery-board`.
+
+Run `./install.sh --uninstall` to remove the links. It reports any viewer started at login or BoardWatcher that remains installed.
+
+`mail-wake on` is for ORRERY Mail from 2026-12-08 on (why: "How it relates to ORRERY" above). With an earlier Mail, leave it off.
+
+The installer links the Antigravity skill when `~/.gemini/config/skills` exists. If it skips the link, it prints a message. Run `./install.sh` again after setting up that folder in Antigravity.
 
 `orrery-board --version` tells which version is installed.
 
 ## Usage
 
-Worked examples are in [examples/](examples/README.en.md), numbered (01 Gray–Scott reaction–diffusion, 02 nonlinear FEM, 03 Kerr black hole, 04 snowflake, 05 Kármán vortex street, 06 a steel truss bridge that collapses, 07 a RISC-V emulator and mini OS, 08 a tourbillon watch; 01–03 from the easiest, 04–08 added later). New to it? Start with the tutorial in `examples/01-grayscott/`. To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
+Worked examples are in [examples/](examples/README.en.md), numbered (01 Gray–Scott reaction–diffusion, 02 nonlinear FEM, 03 Kerr black hole, 04 snowflake, 05 Kármán vortex street, 06 a steel truss bridge that collapses, 07 a RISC-V emulator and mini OS, 08 a tourbillon watch, 09 a small SQL database in Rust, 10 an H.264 video decoder in Rust; 01–03 from the easiest, 04–10 added later). New to it? Start with the tutorial in `examples/01-grayscott/`. To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
 
 ### Starting a board and adding members
 
@@ -86,23 +96,30 @@ orrery-board set grayscott HeartyPascal --running "(F,k) sweep" --log out/atlas.
 orrery-board set grayscott HeartyPascal --run fine --running "fine-grid sweep" --log out/fine.log --pid 4343   # from the second run on, one per name (--run fine --running "" when it is over)
 orrery-board set grayscott HeartyPascal --running "(F,k) sweep" --for atlas --job 3782   # tie it to a plan task or Slurm jobs, as many as you like (kept in the history too)
 orrery-board runs grayscott                           # the runs now (time so far; CPU time, share and memory for a process here) and the finished ones
+orrery-board rounds grayscott --max-runs 2 --from MerryCopernicus   # allow up to two runs at once on this board
+orrery-board rounds grayscott --max-runs 0 --from MerryCopernicus   # remove the cap
 ```
 
+- Once a run of yours is over, the answer to your next `orrery-board` command says so: `note: your run … ended at …`. A run that ended well (`ALL_DONE exit=0`, or a job queue's `[queue] <job> end <time> exit=0` in the log named after that job) leaves your line once a round or your next command sees your `members … --subject` post in Mail, or when you start the next run for the same task (`--for`). Any other stays until you clear it with `--running ""`.
 - Finished runs are kept in `runs.jsonl` in the board's folder (git keeps it too).
-- An entry is added when `--running ""` clears a run, when a run moves to another process or log, and when a round notices that its process has ended. It holds when the run began and ended (the end judged from the log's last write), how long it took, its CPU time, the log's last line, its exit code, its task (`--for`) and its jobs (`--job`).
+- An entry is added when a run leaves the roster, when it moves to another process or log, and when a round notices that its process has ended. It holds when the run began and ended (the end judged from the log's last write), how long it took, its CPU time, the log's last line, its exit code, its task (`--for`) and its jobs (`--job`).
 - The exit code is read off the log's last line: `ALL_DONE exit=1` as `launch` writes it, a job queue's end line such as `[queue] <job> end <time> exit=1`, and also `exit code 1`, `exit status: 1` and `exited with code 1`. 0 is a success, anything else a failure.
+  - `ALL_DONE`, and a `[queue] <job> end …` line in the log named after that job (`<job>.out` or the like), end the whole run. An exit code on any other line may be a stage's, so the board waits until the log has been still for 5 minutes.
+- A tool such as a job queue can put a member's run on the roster: `set <name> <member> --run <job> --running "…" --log <log> --put-by <tool>`. A run put on with `--put-by` is not the member's own doing: it answers no post, and the member's line keeps its time. The history says "put on by <tool>". The tool learns the boards' names and folders from `orrery-board list --json`.
+- With `set`, a member can follow one log for several runs they register themselves. If a tool registered either run (`--put-by`), each ongoing run needs its own log. Give each `launch` its own regular file. Two names for one file still count as one log. The same member can reuse a log under the same run name once the preceding run ends. Only lines appended after the new launch count toward its result.
+- The coordinator or owner can set `--max-runs`. At launch, Board counts the current members’ live processes on this Mac, including runs registered with `set --pid`. An unconfirmed process still occupies a slot. Queue jobs without a local PID use none. With or without a cap, `launch` refuses to replace a member’s run under the same name while its PID is live or its state is unknown. Choose another `--run` name for parallel work. Members can still use `set` to register work started elsewhere.
 - In the viewer, "Runs" in the plan pane (on a phone, the bottom tab) shows the runs now and the finished ones. The finished ones are folded under "Finished", below a line; a click opens them, and the browser keeps them open or folded per board.
 - A finished run shows ✓ for exit code 0 and ✗ for any other, and the "Finished" heading says how many failed. A run still on the roster whose log says it ended shows "ended, exit 1" or the like.
 
 ### Seeing where things stand, and rounds
 
 ```sh
-orrery-board status grayscott                         # plan progress, the roster, warnings (!)
+orrery-board status grayscott                         # plan progress, the roster, warnings (!); more than 20 finished tasks fold away (plan still names their ids; --all shows them)
 orrery-board status grayscott --quota                 # also what is left of the usage limits the members draw on (each reading makes the dashboard ask every provider, so only when asked)
 orrery-board rounds grayscott --from MerryCopernicus    # the coordinator's round: only the flags that need seeing to, with what to do and the command (one line when there is nothing)
 orrery-board rounds grayscott --every 1h --from MerryCopernicus   # how often rounds come (30 min by default; --start starts them again)
 orrery-board rounds grayscott --stop --from MerryCopernicus       # stop them: only once every task is done and a round lists nothing (--force anyway)
-orrery-board rounds grayscott --quota on --from owner  # each round also reads the usage limits and lists one with 15 % or less left (off by default; --quota off stops it)
+orrery-board rounds grayscott --quota on --from owner  # each round also reads the usage limits and lists one with 15 % or less left (an old reading, or a limit with no value now, is shown as an earlier value, not listed; off by default; --quota off stops it)
 orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   # stop it at the end of its turn and bring it back in the same conversation
 ```
 
@@ -110,19 +127,30 @@ orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   
 
 | Kind | When the mark shows |
 | --- | --- |
-| Screen and notices | waiting at a prompt on its screen (posts reach it as copies)<br>a notice not confirmed delivered (press Enter if text is left in its input box; it clears once that mail is read; see the dashboard's `/api/mail-watcher-health`) |
+| Screen and notices | waiting at a prompt on its screen (posts reach it as copies)<br>a notice not confirmed delivered (look at its terminal: press Enter if the notice is left in the input box, or close what else is open there; not shown while it waits at a question on its screen; it clears once that mail is read; see the dashboard's `/api/mail-watcher-health`) |
 | Activity | working with no activity for 20 minutes<br>stopped without being marked paused<br>stalled at the model provider |
 | Answers | idle for 30 minutes after being called, with no post, no change to its plan tasks, and no change to its own roster record or run noted for it (except [done] and [paused] reports and posts that say no reply is needed; for the coordinator, its own round counts too when it read the posts; a round that could not read them says the posts are unconfirmed and does not count) |
-| Long runs | a run that ended (its `--pid` process is gone, or its log's last line has read DONE, PASS, FAIL or the like, ALL_DONE included, for 5 minutes, or past its `--log-every` interval)<br>a run log whose last line has given an exit code for 5 minutes, whatever its `--log-every` (for a code other than 0, the round asks what failed)<br>a run log not written for 30 minutes (or its `--log-every` interval)<br>a run that ended with a code other than 0 and was taken off the roster, with no post and no new run from its member since (it goes after a day) |
+| Long runs | a run that ended (its `--pid` process is gone, or its log's last line has read DONE, PASS, FAIL or the like, ALL_DONE included, for 5 minutes, or past its `--log-every` interval)<br>a run log whose last line has given an exit code for 5 minutes, whatever its `--log-every` (for a code other than 0, the round asks what failed)<br>(at once when its member has rested since before the end, and the process is gone or the log's last line reads like `ALL_DONE exit=0`)<br>a run log not written for 30 minutes (or its `--log-every` interval)<br>a run that ended with a code other than 0 and was taken off the roster, with no post and no new run from its member since (it goes after a day) |
 | Outside the board | mail between members outside the board (copy it with `adopt`)<br>a bcc-only member woken by mail outside the board |
+| Work that lies still | the whole team has been at rest for 10 minutes (nobody works, nothing runs, and there is work somebody could go on with)<br>a task of its own that could have begun 30 minutes ago<br>60 minutes at rest on a task marked working, with nothing running for it (all three only on boards whose rounds are on; not for a wait put down with `--needs`, or with an `--eta` still to come) |
 | Plan and roster | a task past its ETA<br>a roster status that disagrees with the plan<br>working while all its own tasks are done (help the plan does not show: record it with `--helpers`)<br>files owned by more than one member |
-| Delivery | a post since the last round that did not reach every member (a forgotten bcc; the round asks its poster to send it on) |
-| Summarized conversation | its conversation was summarized (compacted), read off its Claude Code or dsh record: it may have dropped the board's rules, so a round gives the command that asks it to re-read them (it clears once a round has shown it) |
+| Delivery | a post since the last round that did not reach every member (a forgotten bcc; its poster hears of it as it makes its next post, and the round asks it to send the post on). One aimed at somebody with a copy for the coordinator is aimed on purpose and not counted |
+| Summarized conversation | its conversation was summarized (compacted), read off its Claude Code or dsh record, and it has not used the board since (no post, no change to the plan or to its own roster line): it may have dropped the board's rules, so a round gives the command that asks it to re-read them (it clears once a round has shown it) |
 | Rounds | rounds missing for two intervals (rounds overdue)<br>none in the two intervals since they were set (rounds never ran)<br>neither once every task is done and nothing is left for them |
 
 - `·` marks a note only: a run that ended a few minutes ago (its member is most likely checking the result) and a run log not made yet.
 - A `[done]` post whose task is still open in the plan gets a reminder from `members`, and later from the rounds.
 - Mail read marks are not used, since agents read their inbox without marking anything read.
+
+### Handing the rounds to the watcher (experimental)
+
+The coordinator's rounds can go to a scheduled job whose looks use no LLM (BoardWatcher; a notice can wake the member or the coordinator). Each flag it finds goes to one of the member, the coordinator or the owner, by its kind; with nothing found, nothing is sent. It runs only on the boards chosen for it; on any other board nothing changes. It works with ORRERY Mail in instance scope (ORRERY's scope after its cutover), matching Mail, the dashboard and the board by the Mail instance's ID. How to use it, and how to roll back: [docs/boardwatcher.en.md](docs/boardwatcher.en.md).
+
+```sh
+orrery-board watcher preview grayscott                          # what a look would flag, without enrolling (the dashboard is needed, no direct Mail connection)
+orrery-board watcher take grayscott <reference> --by MerryCopernicus   # whoever got a notice sees its matters and starts on them
+orrery-board rounds grayscott --from MerryCopernicus --review   # with the watcher active: the coordinator's own look over the board
+```
 
 ### Closing and reopening
 
@@ -215,8 +243,23 @@ orrery-board usage nlfem --since 2026-12-04T09:00 --json
 - It reads only the usage numbers in each agent's conversation record, not the conversation.
 - It counts only Claude Code agents (their subagents included) and dsh agents. Codex, Antigravity and other conversation records are not read.
 - Roster members are counted over their whole conversation, `--with` agents from the board's start.
-- Cost is at API list prices (2026-10, USD); local models such as Strata cost 0. On a subscription plan, the cost column shows plan usage, not a charge.
+- Cost is at API list prices (2026-12, USD); local models such as Strata cost 0. On a subscription plan, the cost column shows plan usage, not a charge.
+- With members whose records it cannot read (Codex, Antigravity and so on), the total carries `+?`, and a line below says how many agents it covers.
 - Changed prices or missing models go in `~/.config/orrery-board/prices.json` (`{"model": [input, output, cache read, cache write 5 min, cache write 1 h]}`, USD per million tokens).
+
+## Writing and reading reports
+
+The coordinator or owner can turn tasks, runs and posts into a report. For a research report, start with the following commands.
+
+```sh
+orrery-board report grayscott --new --kind research --from MerryCopernicus
+orrery-board report --guide research
+# Review material.md in the folder shown, then write the text in report.md
+orrery-board report grayscott --build --from MerryCopernicus
+orrery-board report grayscott
+```
+
+Open a report in the viewer’s Reports pane. A citation takes you to the original post. On a phone, the Reports tab appears on boards with reports. Use matching units in each check and mark both percentages with %. The [report guide](docs/report.en.md) explains report types, date ranges and drafts.
 
 ## Viewer (for people)
 
@@ -224,7 +267,7 @@ orrery-board usage nlfem --since 2026-12-04T09:00 --json
 orrery-board serve --with DeftGalileo   # open http://127.0.0.1:8797/ (--port changes it)
 ```
 
-A read-only page. It refreshes every 10 seconds, and pauses while the tab is in the background.
+A read-only page. It refreshes every 10 seconds, and pauses while the tab is in the background. Each refresh carries only how the members are doing; the plan and the posts come when they change, a first brief when it is opened.
 
 A viewer started by hand stays stopped after the Mac restarts. On macOS, add `--autostart` to the same options to start it now and at every login, as a LaunchAgent that restarts it if it stops. `orrery-board serve --no-autostart` removes it. If another viewer runs on the same port, stop that one first. macOS keeps a LaunchAgent from reading `~/Documents` and similar folders, so the LaunchAgent runs a copy kept in `~/Library/Application Support/orrery-board/autostart`: after updating orrery-board, run the same command again to refresh it.
 
@@ -259,8 +302,8 @@ orrery-board serve --with DeftGalileo --autostart   # log: ~/Library/Logs/orrery
 - Switch boards with the PROJECT menu at the top (the logo goes back to the page of boards).
 - A wide screen shows three panes (members | posts | plan), a medium one members | posts or plan, and a phone switches with the tabs at the bottom.
 - On a wide screen, drag a pane's border to resize it (the browser remembers; a double-click on the border restores the usual widths, and ←/→ on a focused border works too).
-- On a wide screen, a pane's title (Members, Posts, Plan, Runs) takes it back to the top, as the open tab does on a phone; once a pane is a screen or more down, a ↑ button shows at its bottom right too.
-- On a phone the panes follow a sideways drag; dragging far enough, or flicking, goes to the next of Members, Posts, Plan and Runs (the target's name shows at the edge and turns amber once letting go would go there; a short drag springs back).
+- On a wide screen, click a pane’s title (Members, Posts, Plan, Runs or Reports) to return to the top. An ↑ button also appears after you scroll down a screen.
+- On a phone, drag sideways or flick to move between Members, Posts, Plan, Runs and Reports (when available). The destination appears at the edge and turns amber once you can release to switch panes.
 - A click on a member's portrait in the members pane (on a phone, a tap or a hold) opens a card about that member. Escape, a click outside, the ✕ at its top right (it stays there while the card scrolls) or, on a phone, a swipe to either side closes it. The card brings together:
   - what it does now: its roster line, its open plan tasks and what each waits for, and its runs with their logs
   - its warnings, and what takes each off (those for you at its terminal apart from those for the coordinator's rounds)
@@ -283,7 +326,8 @@ tailscale serve --bg --https=8797 http://127.0.0.1:8797   # to stop: tailscale s
 
 ### Inside
 
-- A JSON API (`/api/boards`, `/api/board?name=`, `/api/posts?name=`) and one page (`viewer/index.html`).
+- A JSON API (`/api/boards`, `/api/board?name=` (`&part=now` gives the roster and the rounds, `&part=record` the plan, histories and reports), `/api/brief?name=&agent=` (a first request), `/api/posts?name=`, `/api/quotas` (usage limits)) and one page (`viewer/index.html`).
+- `/api/board?name=grayscott&part=record` includes built pages in `reports` and unfinished reports in `drafts`. Use `/report` for the page and `/report-card` for its preview image. Both take `name` and `id`.
 - From API 80 the board takes all of its topic's posts from the dashboard (`/api/mail/topic`), page by page; "Mail between two agents" (`/api/edge-messages`) is asked pair by pair only for the mail members send outside the board. A dashboard before API 80 gives the posts pair by pair too: each pair of members, and each member with each `--with` agent (name agents outside the roster in `--with` to see their posts there). Posts seen once are kept in `posts.json` (see "Posting").
 - Portraits and marks (`/portrait?name=`, `/logo/<mark>.svg`) are passed on from the dashboard's `/portrait` and `/assets/` and kept for an hour.
 - The fonts are in `viewer/fonts/` (SIL OFL 1.1), ORRERY's palette, logo and own glyphs (and the board's icon, drawn in that palette) in `viewer/orrery/` (PolyForm Perimeter License 1.0.1, as ORRERY), and the icons in `viewer/lucide/` (ISC), each under its own license.
@@ -294,7 +338,8 @@ Agents read the rules with `orrery-board skill` (coordinators add `--coordinator
 
 - `skills/orrery-board/SKILL.md`: the rules every member reads (about 4,000 characters).
 - `skills/orrery-board/coordinator.md`: the coordinator's work (read by the coordinator only).
-- Both are in Japanese. The details are left to each command's `--help`.
+- [`skills/orrery-board/report.md`](skills/orrery-board/report.md) explains how to write reports and gives examples of the components.
+- All three guides are in Japanese. Each command’s `--help` gives the details.
 
 ## If ORRERY takes it in
 

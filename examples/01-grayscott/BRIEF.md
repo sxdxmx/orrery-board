@@ -22,9 +22,9 @@
     - 「掲示板に送るときは、返事も含めて毎回 `orrery-board members grayscott --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON を（wake があればそれも含めて）丸ごと、そのまま send_message に使ってください。」
     - 「相方（もう 1 体）とは、案内役を通さずに掲示板で直接相談してください。案内役に送るのは、2 人で決まらないことと、仕上がりの報告だけです。」
   - dsh の子には、次の 1 行も入れるとよい（dsh の bash は 60 秒ほどで打ち切られることがある）。
-    - 「60 秒を超えそうな計算は `nohup .venv/bin/python -u <スクリプト> > out/<名前>.log 2>&1 &` で裏に流し、`echo $!` の番号を `orrery-board set grayscott <自分> --running "…" --log out/<名前>.log --pid <番号> --for <作業>` に書いてからターンを終えてください。」
+    - 「60 秒を超えそうな計算は `orrery-board launch grayscott <自分> --log out/<名前>.log --running "…" --for <作業> -- .venv/bin/python -u <スクリプト>` で流してからターンを終えてください。名簿にも書かれ、ターンが終わっても止まらず、ログの最後に `ALL_DONE exit=<終了コード>` が出ます。`nohup … &` だけだと、dsh ではターンの終わりに計算ごと止められます。」
 - 計画：`plan.json` の `WorkerA`・`WorkerB`・`COORDINATOR` を、作った子の名前と自分の名前に置き換えてから、`orrery-board plan grayscott apply plan.json --why "初版" --from <あなた>` で入れる（先に `--dry-run`）。
-- CPU：このマシンでは、計算を同時に 2 本まで（1 本 1 コア。`.venv` は数値計算を 1 スレッドに抑えてある）。長い計算は裏で流し、`orrery-board set grayscott <自分> --running "…" --log <ログ> --pid <番号> --for <作業>` を書く。
+- CPU：このマシンでは、計算を同時に 2 本まで（1 本 1 コア。`.venv` は数値計算を 1 スレッドに抑えてある）。長い計算は、上の `orrery-board launch` で流す。
 - ローカルのモデルで 1 枚の GPU を 2 体が分け合うときは、片方が計算を流している間に、もう片方が書く、というように交代する（計画の順もそうなっている）。
 - 周回：自分のスケジュール機能（Antigravity なら定期実行）で、30 分ごとに次の文を入れる。文面は `orrery-board rounds grayscott --every 30m --from <あなた>` が出す。「`orrery-board rounds grayscott --from <あなた>` を実行し、出た項目だけ手当てする。何もなければ何もしない（投稿もしない）。」 仕上がったら消す。定期実行を使えないときは、その旨をオーナーに伝え、起きている間の見回りと、受けた報告への対応に切り替える。
 - オーナーへの連絡は `orrery-board members grayscott --from <あなた> --to owner`（ビュワーの For you に出る）で、始めたとき、大きな判断が要るとき、仕上がったときだけ。

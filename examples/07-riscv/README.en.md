@@ -51,7 +51,7 @@ The author reran these numbers to check them.
 
 ## 1. What you need
 
-- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in this repository).
+- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in this repository, then `orrery-board mail-wake on` once).
 - An agent as the coordinator, **preferably one that can schedule itself**.
 - Models for five workers: anything ORRERY can start as a child, local models, Claude or Codex alike.
 - **A RISC-V toolchain**:

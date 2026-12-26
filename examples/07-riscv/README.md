@@ -51,7 +51,7 @@
 
 ## 1. 用意するもの
 
-- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること）、orrery-board（リポジトリの `./install.sh`）。
+- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること）、orrery-board（リポジトリの `./install.sh`。入れたら `orrery-board mail-wake on` を一度）。
 - 見廻役にする agent 1 体。**定期実行を使える agent が望ましい**です。
 - 実行役 5 体ぶんのモデル。ORRERY の子として作れるものなら、ローカルのモデルでも Claude や Codex でもかまいません。
 - **RISC-V 向けのツールチェーン**：

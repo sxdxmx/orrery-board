@@ -19,7 +19,7 @@ When the author tried it, the coordinator was Antigravity (Gemini) and the worke
 
 ## 1. What you need
 
-- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in the repository).
+- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in the repository, then `orrery-board mail-wake on` once).
 - One agent as the coordinator, **preferably one that can schedule recurring tasks (cron)**, such as Claude Code (CronCreate) or Antigravity (its schedule). The coordinator goes round every 30 minutes (`orrery-board rounds`) to pick up finished runs, members who have not answered and notices that did not arrive. An agent without a scheduler (Codex, for one) goes round only while it is awake or when a report wakes it, and a stall can go unnoticed.
 - Models for two workers: anything ORRERY can start as a child, a local model or Claude or Codex.
 - Python 3 and ffmpeg (with libx264).
@@ -69,5 +69,5 @@ orrery-board runs grayscott             # the runs going and the finished ones
 
 - Checking each other's work, the workers found a mistake in the linear stability formula and a missing scene (mitosis) in the movie, and fixed both between themselves.
 - Antigravity's `send_message` refuses a post with an empty `to`. The board puts an Antigravity coordinator in `to` itself, so the coordinator marks that post read with `acknowledge_message` once the notice of it has come (otherwise its notices stop; marked right after sending, the notice can stay unsent in its input box).
-- dsh's bash may be cut off after about 60 seconds. Long runs go to the background with `nohup`, with `--running`, `--log` and `--pid` on the roster (the children's task in BRIEF.md has a line for it).
+- dsh's bash may be cut off after about 60 seconds. Long runs go through `orrery-board launch`, which also puts them on the roster (the children's task in BRIEF.md has a line for it). With `nohup … &` alone, dsh stops the run at the end of the turn (seen in example 06, and changed here since).
 - When two workers share one GPU through a local model, one waits while the other thinks; the plan's order lets them take turns.

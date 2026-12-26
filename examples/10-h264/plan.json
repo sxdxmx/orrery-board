@@ -1,0 +1,43 @@
+{
+  "goal": "H.264 の動画デコーダを Rust の標準ライブラリだけで一から作り、ffmpeg とフレームごとにビット単位で一致する段をどこまで登れるかを確かめ、届いた段と止まった理由を記録する",
+  "threads": [
+    {"id": "interface", "title": "決めごと", "goal": "コマンドの出入り・--dump の形・担当・共通の型・CAVLC と CABAC の差し替え口・近くのマクロブロックの扱いを全員で決める"},
+    {"id": "syntax", "title": "構文と CAVLC", "goal": "NAL・パラメータの組・スライスの見出し・マクロブロックの層を仕様書どおりに読む"},
+    {"id": "cabac", "title": "CABAC", "goal": "算術復号と文脈の表を仕様書から写し、全部の要素を読む"},
+    {"id": "recon", "title": "画面内予測・変換・デブロッキング", "goal": "予測・逆量子化・逆変換・デブロッキングを、ビット単位で合わせる"},
+    {"id": "inter", "title": "画面間予測と参照の管理", "goal": "動きベクトル・補間・重み付き予測・参照の並べと印付け・出す順を合わせる"},
+    {"id": "verify", "title": "答え合わせ", "goal": "段の動画と正解・比べる道具・ずれを指す道具・壊れた入力・適合性試験・図と映像"},
+    {"id": "ladder", "title": "段", "goal": "L1 から順に、凍結した版で ffmpeg とビット単位で一致させる"},
+    {"id": "reviews", "title": "相互レビュー", "goal": "表・答え合わせの道具・映像を、実行役どうしで確かめ合う"},
+    {"id": "final", "title": "区切りと仕上げ", "goal": "5 時間で区切り、凍結した版で測り直し、映像と報告をそろえて受け入れる"}
+  ],
+  "tasks": [
+    {"id": "interface", "title": "決めごと（docs/INTERFACE.md）と crate の骨組み", "owner": "COORDINATOR", "helpers": ["WorkerA", "WorkerB", "WorkerC", "WorkerD", "WorkerE"], "thread": "interface"},
+    {"id": "harness", "title": "段の動画と正解の作り方・比べる道具・最初のずれを指す道具・小さくする道具（ffmpeg どうしで道具を確かめる）", "owner": "WorkerE", "thread": "verify", "after": ["interface"]},
+    {"id": "syntax-core", "title": "NAL・SPS と PPS・スライスの見出し・CAVLC のマクロブロックの層（I と P）・近くのマクロブロック・デコードの流れ・コマンド", "owner": "WorkerA", "thread": "syntax", "after": ["interface"]},
+    {"id": "recon-core", "title": "Intra 4×4・16×16・色差の予測・逆量子化・4×4 の逆変換と DC の変換・絵の組み立て", "owner": "WorkerC", "thread": "recon", "after": ["interface"]},
+    {"id": "deblock", "title": "デブロッキング", "owner": "WorkerC", "thread": "recon", "after": ["recon-core"]},
+    {"id": "cabac-core", "title": "算術復号・文脈の初期化の表・I と P の要素（表は単体の試験で確かめる）", "owner": "WorkerB", "thread": "cabac", "after": ["interface"]},
+    {"id": "inter-p", "title": "P の予測（動きベクトルの予測・P_Skip・分け方）・補間・POC・frame_num・P の参照の並べ・sliding window・出す順", "owner": "WorkerD", "thread": "inter", "after": ["interface"]},
+    {"id": "l1-l2", "title": "L1（I・CAVLC・デブロッキングなし）と L2（デブロッキング）に合格", "owner": "WorkerC", "helpers": ["WorkerA", "WorkerE"], "thread": "ladder", "after": ["harness", "syntax-core", "recon-core", "deblock"]},
+    {"id": "l3-l4", "title": "L3（P・参照 1 枚）と L4（参照が複数・複数のスライス）に合格", "owner": "WorkerD", "helpers": ["WorkerA", "WorkerC", "WorkerE"], "thread": "ladder", "after": ["l1-l2", "inter-p"]},
+    {"id": "l5", "title": "L5（CABAC、P まで）に合格", "owner": "WorkerB", "helpers": ["WorkerA", "WorkerE"], "thread": "ladder", "after": ["l3-l4", "cabac-core"]},
+    {"id": "inter-b", "title": "B の予測（直接モードの空間と時間・両方向）・重み付き予測（明示と暗黙）・B の参照の並べ・並べ替え・MMCO", "owner": "WorkerD", "thread": "inter", "after": ["inter-p"]},
+    {"id": "cabac-b", "title": "B の要素と 8×8 の変換の要素の文脈", "owner": "WorkerB", "thread": "cabac", "after": ["cabac-core"]},
+    {"id": "l6", "title": "L6（B スライスと重み付き予測）に合格", "owner": "WorkerD", "helpers": ["WorkerB", "WorkerA", "WorkerE"], "thread": "ladder", "after": ["l5", "inter-b", "cabac-b"]},
+    {"id": "high", "title": "8×8 の変換・8×8 の画面内予測（参照の画素の平滑化）・量子化の行列", "owner": "WorkerC", "thread": "recon", "after": ["recon-core"]},
+    {"id": "l7", "title": "L7（High の道具、x264 の標準の設定を含む）に合格", "owner": "WorkerC", "helpers": ["WorkerA", "WorkerB", "WorkerE"], "thread": "ladder", "after": ["l6", "high"]},
+    {"id": "mbaff", "title": "MBAFF（近くのマクロブロック・フィールドの動きベクトルと参照・CABAC の文脈・デブロッキング）", "owner": "WorkerA", "helpers": ["WorkerB", "WorkerC", "WorkerD"], "thread": "syntax", "after": ["l5"]},
+    {"id": "l8", "title": "L8（インターレース、MBAFF）に合格", "owner": "WorkerA", "helpers": ["WorkerB", "WorkerC", "WorkerD", "WorkerE"], "thread": "ladder", "after": ["l7", "mbaff"]},
+    {"id": "fuzz", "title": "壊れた入力の試験（panic と時間切れを数え、最小の入力を残す）", "owner": "WorkerE", "thread": "verify", "after": ["l1-l2"]},
+    {"id": "conformance", "title": "適合性試験の分け方・正解・比べる道具", "owner": "WorkerE", "thread": "verify", "after": ["harness"]},
+    {"id": "viz-tools", "title": "図の形と 720p の通しのプレビュー（本物の記録から）", "owner": "WorkerE", "thread": "verify", "after": ["harness"]},
+    {"id": "review-tables", "title": "review-tables（A の表を B が、B の表を C が、C の表を D が、D の表を A が、仕様書と突き合わせる）", "owner": "WorkerD", "helpers": ["WorkerA", "WorkerB", "WorkerC"], "thread": "reviews", "after": ["syntax-core", "cabac-core", "recon-core", "inter-p"]},
+    {"id": "review-harness", "title": "review-harness（A と C が E の道具を）：甘すぎないか・段の動画の条件・適合性試験の数え方。ここで段の動画の一覧を固定する", "owner": "WorkerA", "helpers": ["WorkerC"], "thread": "reviews", "after": ["harness"]},
+    {"id": "freeze", "title": "5 時間で区切る：届かなかった段を dropped にし、凍結した版で全部の段・壊れた入力 1 万個以上・適合性試験・速さを測る", "owner": "COORDINATOR", "helpers": ["WorkerE"], "thread": "final", "after": ["l1-l2", "fuzz", "conformance", "review-harness"]},
+    {"id": "final-movie", "title": "1080p の映像・hero.png・図の仕上げ", "owner": "WorkerE", "thread": "final", "after": ["freeze", "viz-tools"]},
+    {"id": "review-movie", "title": "review-movie（C・A・B が E のものを）：本物の記録か・数字・読みやすさ", "owner": "WorkerC", "helpers": ["WorkerA", "WorkerB"], "thread": "reviews", "after": ["final-movie"]},
+    {"id": "report", "title": "REPORT.md と受け入れの判定", "owner": "COORDINATOR", "thread": "final", "after": ["freeze", "final-movie", "review-movie", "review-tables"]},
+    {"id": "done", "title": "介入の記録の仕上げ・計算の片付け・オーナーへ [done]", "owner": "COORDINATOR", "thread": "final", "after": ["report"]}
+  ]
+}

@@ -30,7 +30,7 @@
     - 「掲示板に送るときは、返事や窓口役への報告も含めて毎回 `orrery-board members nlfem --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON を（wake があればそれも含めて）丸ごと、そのまま send_message に使ってください。」
     - 「相方（もう 1 体）とは、窓口役を通さずに掲示板で直接相談してください。」
   - dsh の子には、次の 1 行も入れるとよい（dsh の bash は 60 秒ほどで打ち切られることがある）。
-    - 「60 秒を超えそうな計算は `nohup .venv/bin/python -u <スクリプト> > out/<名前>.log 2>&1 &` で裏に流し、`echo $!` の番号を `orrery-board set nlfem <自分> --running "…" --log out/<名前>.log --pid <番号> --for <作業>` に書いてからターンを終えてください。`--pid` が断られたら（ps の使えないサンドボックスなど）`--pid` なしで書き、計算の最後にログへ `ALL_DONE` を出してください。」
+    - 「60 秒を超えそうな計算は `orrery-board launch nlfem <自分> --log out/<名前>.log --running "…" --for <作業> -- .venv/bin/python -u <スクリプト>` で流してからターンを終えてください。名簿にも書かれ、ターンが終わっても止まらず、ログの最後に `ALL_DONE exit=<終了コード>` が出ます。`nohup … &` だけだと、dsh ではターンの終わりに計算ごと止められます。」
 - 計画：`plan.json`（下書き）の `WorkerA`・`WorkerB`・`COORDINATOR` を、作った子の名前と自分の名前に置き換え、必要なら直してから、`orrery-board plan nlfem apply plan.json --why "初版" --from <あなた>` で入れる（先に `--dry-run`）。オーナーから次のラウンドを頼まれたら、そのラウンドの thread と作業を計画に足す。
 - 依頼・報告・判断は掲示板に投稿する。
 - 周回：自分のスケジュール機能で、30 分ごとに次の文を入れる。文面は `orrery-board rounds nlfem --every 30m --from <あなた>` が出す。「`orrery-board rounds nlfem --from <あなた>` を実行し、出た項目だけ手当てする。何もなければ何もしない（投稿もしない）。」 定期実行を使えないときは、その旨をオーナーに伝え、起きている間の見回りと、受けた報告への対応に切り替える。

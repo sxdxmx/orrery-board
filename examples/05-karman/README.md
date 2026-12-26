@@ -24,7 +24,7 @@
 
 ## 1. 用意するもの
 
-- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること），orrery-board（リポジトリの `./install.sh`）．
+- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること），orrery-board（リポジトリの `./install.sh`．入れたら `orrery-board mail-wake on` を一度）．
 - 見廻役にする agent 1 体．**画像を見られること**が要ります（見た目の判断と，照合の図の確認を見廻役が受け持ちます）．式やコードの誤りを見分けて差し戻せるモデルにし，**定期実行を使える agent が望ましい**です（Claude Code の CronCreate，Antigravity の定期実行など）．
 - 実行役 2 体ぶんのモデル．ORRERY の子として作れるものなら，ローカルのモデルでも Claude や Codex でもかまいません．
 - Python 3 と ffmpeg（libx264 つき）．計算は CPU だけで，長い計算を同時に 2 本（1 本 1 コア）流します．

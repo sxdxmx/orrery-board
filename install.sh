@@ -19,7 +19,11 @@ LINKS=(
     "$HOME/.claude/skills/orrery-board|$REPO/skills/orrery-board"
     "$HOME/.codex/skills/orrery-board|$REPO/skills/orrery-board"
 )
-[ -d "$HOME/.gemini/config/skills" ] && LINKS+=("$HOME/.gemini/config/skills/orrery-board|$REPO/skills/orrery-board")
+if [ -d "$HOME/.gemini/config/skills" ]; then
+    LINKS+=("$HOME/.gemini/config/skills/orrery-board|$REPO/skills/orrery-board")
+elif ! $UNINSTALL; then
+    echo "Skipped the Antigravity skill because $HOME/.gemini/config/skills is absent. Run install.sh again once it exists."
+fi
 
 run() { if $DRY; then echo "DRY-RUN: $*"; else "$@"; fi; }
 done_word() { if $DRY; then echo "would be $1"; else echo "$1"; fi; }
@@ -46,23 +50,52 @@ for pair in "${LINKS[@]}"; do
         echo "$(done_word linked) $link -> $target"
     fi
 done
+COPY="$HOME/Library/Application Support/orrery-board/autostart" AGENTS="$HOME/Library/LaunchAgents"
+if $UNINSTALL; then
+    # What runs by itself does not go through the links: it goes on until it is stopped, so say what is still there.
+    left=()
+    for path in "$AGENTS"/local.orrery-board.*.plist "$COPY"; do [ -e "$path" ] && left+=("$path"); done
+    if [ "${#left[@]}" -gt 0 ]; then
+        {
+            echo "note: these are still there, and what they start still runs (they do not use the links):"
+            printf '  %s\n' "${left[@]}"
+            echo "a BoardWatcher first: end it as docs/boardwatcher.md says (its jobs, then retire); then the viewer and the"
+            echo "copy: python3 \"$REPO/bin/orrery-board\" serve --no-autostart"
+        } >&2
+    fi
+fi
 # The viewer's autostart copy (serve --autostart) does not follow this checkout: say when it is another version.
-COPY="$HOME/Library/Application Support/orrery-board/autostart"
 if ! $UNINSTALL && [ -f "$COPY/bin/orrery-board" ]; then
-    python3 - "$REPO" "$COPY" <<'PY' || true
+    python3 - "$REPO" "$COPY" "$AGENTS/local.orrery-board.viewer.plist" <<'PY' || true
 import hashlib, json, pathlib, sys
-def fingerprint(root):
-    digest = hashlib.sha256()
-    for part in ("bin/orrery-board", "viewer/index.html"):
+def fingerprint(root):  # as copy_fingerprint in bin/orrery-board
+    digest, root = hashlib.sha256(), pathlib.Path(root)
+    for name in sorted(path.relative_to(root).as_posix() for part in ("bin", "viewer", "skills")
+                       for path in (root / part).rglob("*") if path.is_file()):
+        if "__pycache__" in name or name.rsplit("/", 1)[-1].startswith("."):
+            continue
+        digest.update(name.encode("utf-8") + b"\0")
         try:
-            digest.update((pathlib.Path(root) / part).read_bytes())
+            digest.update((root / name).read_bytes())
         except OSError:
             digest.update(b"-")
     return digest.hexdigest()[:12]
 here, copy = fingerprint(sys.argv[1]), fingerprint(sys.argv[2])  # its files, also for a copy made before meta.json
 if copy != here:
-    print("note: the viewer's autostart copy (%s) is not this checkout (%s): run orrery-board serve --autostart again, "
-          "with the options it was set with" % (copy, here), file=sys.stderr)
+    print("note: the autostart copy (%s) is not this checkout (%s): run orrery-board serve --autostart again, with the "
+          "options it was set with%s" % (copy, here, "" if pathlib.Path(sys.argv[3]).exists() else
+                                         "; the viewer does not start by itself here (a BoardWatcher runs from the copy), so "
+                                         "run orrery-board serve --no-autostart after it: the copy stays"), file=sys.stderr)
 PY
+fi
+if [ "$status" -eq 0 ] && ! $UNINSTALL && ! $DRY; then
+    case ":$PATH:" in
+        *":$HOME/.local/bin:"*) ;;
+        *)
+            echo 'To use orrery-board in this shell, run the following command.'
+            echo 'export PATH="$HOME/.local/bin:$PATH"'
+            echo 'Add the same line to your shell startup file for future sessions.'
+            ;;
+    esac
 fi
 exit "$status"

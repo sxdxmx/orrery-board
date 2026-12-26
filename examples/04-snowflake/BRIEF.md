@@ -164,7 +164,7 @@
 - 「掲示板 snowflake のメンバーです。掲示板の決まりを `orrery-board skill` で読んで従ってください。」
 - 「掲示板に送るときは、返事や窓口役への報告も含めて毎回 `orrery-board members snowflake --from <自分> --to <相手> --subject "…" --body-file <本文>` を実行し、出力の JSON を（wake があればそれも含めて）丸ごと、そのまま send_message に使ってください。」
 - 「ほかの実行役とは、窓口役を通さずに掲示板で直接相談してください。窓口役に送るのは、実行役どうしで決まらないことと、仕上がりの報告だけです。」
-- 「60 秒を超えそうな計算は `nohup .venv/bin/python -u <スクリプト> > out/<名前>.log 2>&1 &` で裏に流し、`echo $!` の番号を `orrery-board set snowflake <自分> --running "…" --log out/<名前>.log --pid <番号> --for <作業>` に書いてからターンを終えてください。`--pid` が断られたら `--pid` なしで書き、計算の最後にログへ `ALL_DONE` を出してください。」
+- 「60 秒を超えそうな計算は `orrery-board launch snowflake <自分> --log out/<名前>.log --running "…" --for <作業> -- .venv/bin/python -u <スクリプト>` で流してからターンを終えてください。名簿にも書かれ、ターンが終わっても止まらず、ログの最後に `ALL_DONE exit=<終了コード>` が出ます。`nohup … &` だけだと、dsh ではターンの終わりに計算ごと止められます。」
 
 ### 担当と計画
 

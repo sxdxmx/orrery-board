@@ -63,7 +63,7 @@ When the author tried it, the coordinator and the workers were all OpenCode Go m
 
 ## 1. What you need
 
-- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in this repository).
+- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in this repository, then `orrery-board mail-wake on` once).
 - An agent as the coordinator, **preferably one that can schedule itself** (Claude Code's CronCreate, dsh's schedules and the like). If it cannot, the brief tells it to go round while it is awake instead.
 - Models for four workers: anything ORRERY can start as a child, local models, Claude or Codex alike.
 - Python 3 and ffmpeg (with libx264). Everything runs on the CPU, at most two long runs at a time. PyVista (VTK) draws the 3D steel.

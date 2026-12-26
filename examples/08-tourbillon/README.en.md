@@ -94,7 +94,7 @@ When the author tried it, the coordinator and all five workers were OpenCode Go 
 
 ## 1. What you need
 
-- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in the repository).
+- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in the repository, then `orrery-board mail-wake on` once).
 - One agent as the coordinator. **An agent that can schedule its own runs is best** (Claude Code's CronCreate, dsh's schedules and so on). If it cannot, the brief tells it to switch to rounds while it is awake.
 - Models for five workers. Any model ORRERY can start as a child will do: local models, Claude or Codex. Since the workers check frames by eye, **models that can read images** are best.
 - Blender (the author used 5.3.1). The brief assumes an Apple Silicon Mac rendering Cycles on the Metal GPU. For another GPU, rewrite the brief's section on tools.

@@ -17,7 +17,7 @@ ORRERY で，オーケストレーター役の agent が子を作って進めて
 
 ## 移す前に
 
-- orrery-board を入れておきます（README の「入れ方」）．Claude・Codex・Antigravity の agent には skill として入ります．skill の仕組みのない DeepSeek や Strata の agent は，`orrery-board skill` で決まりを読みます．
+- orrery-board を入れておきます（README の「入れ方」．`orrery-board mail-wake on` も一度）．Claude・Codex・Antigravity の agent には skill として入ります．skill の仕組みのない DeepSeek や Strata の agent は，`orrery-board skill` で決まりを読みます．
 - 決めておくこと：
   - 掲示板の名前（例 `nlfem`）と作業フォルダ．
   - 窓口役：ふつうは今のオーケストレーターです．定期実行（cron）を使える agent が向いています（Claude Code の CronCreate，Antigravity の定期実行，dsh の予約の道具など）．Codex は Mac の launchd から `codex queue` で周回の指示を受けます（手順は `orrery-board skill --coordinator`）．どれもないときは，見回りは起こされたときだけになります．
@@ -99,3 +99,5 @@ orrery-board rounds nlfem --every 30m --from GentleVesalius
 ### orrery-board そのものをやめるとき
 
 `./install.sh --uninstall` で，入れたリンクを外します．Board のフォルダと記録は残ります．
+
+ビュワーの自動起動（`serve --autostart`）と BoardWatcher は，リンクを使わずに動いているので，これでは止まりません（残っていれば，`--uninstall` がそう言います）．先に BoardWatcher を [docs/boardwatcher.md](boardwatcher.md) の「切り戻し」の 1〜3 と 5 で外し，次に `orrery-board serve --no-autostart` でビュワーと写しを外してから，`--uninstall` を実行します．

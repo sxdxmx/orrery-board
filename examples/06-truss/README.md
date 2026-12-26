@@ -63,7 +63,7 @@
 
 ## 1. 用意するもの
 
-- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること）、orrery-board（リポジトリの `./install.sh`）。
+- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること）、orrery-board（リポジトリの `./install.sh`。入れたら `orrery-board mail-wake on` を一度）。
 - 見廻役にする agent 1 体。**定期実行を使える agent が望ましい**です（Claude Code の CronCreate、dsh の予約など）。使えなければ、起きている間の見回りに切り替えるよう依頼文に書いてあります。
 - 実行役 4 体ぶんのモデル。ORRERY の子として作れるものなら、ローカルのモデルでも Claude や Codex でもかまいません。
 - Python 3 と ffmpeg（libx264 つき）。計算は CPU だけで、長い計算は同時に 2 本までです。立体の鋼材の描画に PyVista（VTK）を使います。

@@ -22,7 +22,7 @@ When the author tried it, the coordinator was Antigravity (Gemini) and the worke
 
 ## 1. What you need
 
-- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in the repository).
+- ORRERY and ORRERY Telemetry (the dashboard and ORRERY Mail running), and orrery-board (`./install.sh` in the repository, then `orrery-board mail-wake on` once).
 - One agent as the coordinator, able to tell a wrong formula or a bug and send the work back. As with grayscott, **preferably one that can schedule recurring tasks (cron)**, such as Claude Code (CronCreate) or Antigravity (its schedule).
 - Models for two workers: anything ORRERY can start as a child, a local model or Claude or Codex.
 - Python 3 and ffmpeg (with libx264). Everything runs on the CPU, two long runs at a time (one core each).

@@ -24,7 +24,7 @@
 
 ## 1. 用意するもの
 
-- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること），orrery-board（リポジトリの `./install.sh`）．
+- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること），orrery-board（リポジトリの `./install.sh`．入れたら `orrery-board mail-wake on` を一度）．
 - 窓口役にする agent 1 体．仕様を決め，レビューとテストができるモデルにします．grayscott と同じく，**定期実行（cron）を使える agent が望ましい**です（Claude Code の CronCreate，Antigravity の定期実行など）．
 - 実行役 2 体ぶんのモデル．ORRERY の子として作れるものなら，ローカルのモデルでも Claude や Codex でもかまいません．
 - Python 3．第 3・第 4 ラウンドのアニメーションには ffmpeg（libx264 つき）も要ります．

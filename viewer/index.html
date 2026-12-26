@@ -159,7 +159,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .vswitch { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--hair); border-radius: 8px; }
 .vswitch button { padding: 3px 10px; border: 0; border-radius: 6px; background: none; color: var(--ink-dim); font-size: 12px; }
 .vswitch button[aria-selected="true"] { background: rgb(var(--amber-rgb) / .12); color: var(--amber); }
-.grid[data-view="runs"] .for-plan, .grid:not([data-view="runs"]) .for-runs { display: none !important; }
+.grid:not([data-view="plan"]) .for-plan, .grid:not([data-view="runs"]) .for-runs, .grid:not([data-view="reports"]) .for-reports { display: none !important; }
 .search { position: relative; display: flex; align-items: center; margin-left: auto; min-width: 0; }
 .search .i { position: absolute; left: 9px; width: 13px; height: 13px; color: var(--ink-faint); pointer-events: none; }
 .search input { width: 210px; max-width: 100%; height: 30px; padding: 0 10px 0 28px; border: 1px solid var(--hair); border-radius: 7px;
@@ -242,6 +242,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .stat.usage.crit { border-color: rgb(var(--alert-rgb) / .6); } .stat.usage.crit b { color: var(--alert); }
 .u-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px 44px; gap: 10px; align-items: center; margin-top: 6px; }
 .u-row .meter { width: 100%; }
+.u-row.old { grid-template-columns: minmax(0, 1fr) 44px; color: var(--ink-faint); }
 .u-row .meter.warm i { background: var(--amber); }
 .u-pct { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
 .u-sub { font-size: 11px; color: var(--ink-faint); }
@@ -274,6 +275,18 @@ button.medal { display: block; flex: none; padding: 0; border: 0; border-radius:
 button.medal img { -webkit-touch-callout: none; -webkit-user-drag: none; }
 button.medal:hover .face { box-shadow: 0 0 0 1.5px var(--line); }
 button.medal:focus-visible { outline: 2px solid var(--line); outline-offset: 3px; }
+/* a report, over the board: its page in a frame that reaches nothing */
+.reading { position: fixed; inset: 0; z-index: 55; display: flex; flex-direction: column; background: var(--bg); }
+.reading[hidden] { display: none; }
+.reading-bar { display: flex; align-items: center; gap: 12px; flex: none; min-height: 50px; padding: env(safe-area-inset-top) 10px 0 16px; border-bottom: 1px solid var(--hair); background: var(--bar-bg); }
+.reading-bar .rc-kind { flex: none; }
+.reading-bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 15px/1.3 var(--serif); }
+.reading-bar select { max-width: min(300px, 34vw); padding: 5px 8px; border: 1px solid var(--hair); border-radius: 8px; background: var(--panel); font: 12px var(--sans); text-overflow: ellipsis; }
+@media (max-width: 819px) { .reading-bar .rc-kind { display: none; } }
+.reading iframe { flex: 1; width: 100%; border: 0; background: var(--bg); }
+html.reads { overflow: hidden; }
+.fact .paper { padding: 0; border: 0; background: none; color: var(--amber); font-size: 12px; text-align: left; }
+.fact .paper:hover { text-decoration: underline; text-underline-offset: 3px; }
 .karte-back { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; background: rgb(0 0 0 / .42); }
 .karte-back[hidden] { display: none; }
 .karte { position: relative; width: min(640px, 100%); max-height: min(780px, calc(100vh - 48px)); overflow-y: auto; overscroll-behavior: contain;
@@ -423,6 +436,7 @@ details.brief .body { max-height: 24em; overflow: auto; margin-top: 4px; padding
 .fy-from .mini { width: 14px; height: 14px; }
 .fy-gist { grid-column: 2 / 4; min-width: 0; margin-top: 1px; font-size: 11.5px; color: var(--ink-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fy-when { font: 11px var(--mono); color: var(--ink-faint); white-space: nowrap; padding-top: 2px; }
+.fy-row .rc-kind { margin-right: 7px; }
 .fy-more { display: block; width: 100%; margin: 2px 0 2px; padding: 5px; border: 0; background: none; color: var(--teal); font-size: 11.5px; cursor: pointer; }
 .tagpill.t-owner { color: var(--teal); border-color: rgb(var(--teal-rgb) / .5); }
 .post.outside .subject::before { content: attr(data-outside); margin-right: 6px; padding: 1px 6px; border: 1px dashed rgb(var(--alert-rgb) / .55);
@@ -515,6 +529,49 @@ details.history { margin-top: 4px; }
 .log .at { margin-right: 6px; font: 10.5px var(--mono); color: var(--ink-dim); }
 .log .why { color: var(--ink-dim); }
 
+/* ── reports: the cards of a board's own list ── */
+.k-overview { --k: var(--ink-rgb); } .k-research { --k: var(--teal-rgb); } .k-progress { --k: var(--green-rgb); } .k-decision { --k: var(--amber-rgb); } .k-lookback { --k: 158 134 190; }
+.rc-kind { display: inline-flex; align-items: center; gap: 5px; font: 500 11px/1.5 var(--sans); color: var(--ink-dim); white-space: nowrap; }
+.rc-kind::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: rgb(var(--k, var(--ink-rgb)) / .85); }
+.rcard { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--hair); border-radius: 14px;
+         background: var(--card-bg); color: var(--ink); text-decoration: none; transition: transform .16s ease, box-shadow .16s ease, border-color .16s; }
+.rcard.bare { background: linear-gradient(155deg, rgb(var(--k) / .17), rgb(var(--k) / .04) 75%), var(--panel); border-color: rgb(var(--k) / .3); }
+.rcard:focus-visible { outline: 2px solid rgb(var(--amber-rgb) / .6); outline-offset: 2px; }
+.rcard:active { transform: scale(.985); }
+.rc-pic { flex: none; aspect-ratio: 16 / 8.4; overflow: hidden; border-bottom: 1px solid var(--hair-2); background: rgb(var(--k) / .1); }
+.rc-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.rc-body { display: flex; flex: 1; flex-direction: column; gap: 7px; min-width: 0; padding: 12px 14px 11px; }
+.rc-line { display: flex; align-items: center; gap: 4px 10px; min-width: 0; font-size: 11px; color: var(--ink-faint); white-space: nowrap; }
+.rc-line .rc-min { margin-left: auto; }
+.rc-new { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--teal); box-shadow: 0 0 6px rgb(var(--teal-rgb) / .6); }
+.rc-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font: 500 14.5px/1.55 var(--serif); overflow-wrap: anywhere; }
+.rcard.bare .rc-title { -webkit-line-clamp: 5; font-size: 17px; }
+.rc-lead { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; font-size: 12.5px; line-height: 1.7; color: var(--ink-dim); overflow-wrap: anywhere; }
+.rc-foot { display: flex; align-items: center; gap: 4px 10px; min-width: 0; margin-top: auto; padding-top: 2px; font-size: 11.5px; color: var(--ink-dim); }
+.rc-foot > * { flex: none; white-space: nowrap; }
+.rc-foot .rc-of { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rc-foot .rc-when { margin-left: auto; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+.rc-mark { padding: 0 7px; border: 1px solid var(--hair); border-radius: 999px; font-size: 10.5px; line-height: 1.7; }
+.rc-mark.ok { color: var(--green); border-color: rgb(var(--green-rgb) / .5); } .rc-mark.late, .rc-mark.until { color: var(--amber); border-color: rgb(var(--amber-rgb) / .5); }
+.rc-mark.stuck { color: var(--alert); border-color: rgb(var(--alert-rgb) / .5); }
+@media (hover: hover) { .rcard:hover { transform: translateY(-2px); box-shadow: var(--lift); border-color: rgb(var(--ink-rgb) / .16); } }
+.rlist { display: grid; gap: 10px; padding: 0 4px; }
+.rlist .rcard + .rcard { flex-direction: row; }  /* the newest one large, the others as rows */
+.rlist .rcard + .rcard .rc-pic { width: 104px; aspect-ratio: auto; border: 0; border-right: 1px solid var(--hair-2); }
+.rlist .rcard + .rcard .rc-pic img { position: absolute; width: 104px; }
+.rlist .rcard + .rcard .rc-body { gap: 4px; padding: 9px 12px 8px; }
+.rlist .rcard + .rcard .rc-title { -webkit-line-clamp: 2; font-size: 13.5px; }
+.rlist .rcard + .rcard .rc-lead { display: none; }
+.rdraft { display: flex; align-items: flex-start; gap: 10px; margin: 0 4px 10px; padding: 10px 13px; border: 1px dashed var(--hair); border-radius: 12px; font-size: 12.5px; line-height: 1.55; color: var(--ink-dim); }
+.rdraft .pulse { flex: none; margin-top: 7px; }
+.rdraft b { font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+.rask { margin: 14px 4px 0; }
+.rask h4 { margin: 0 8px; font-size: 14px; font-weight: 600; }
+.rask p { margin: 4px 8px 8px; font-size: 12px; line-height: 1.6; color: var(--ink-dim); }
+.rask button { display: block; width: 100%; margin-top: 6px; padding: 8px 12px; border: 1px solid var(--hair-2); border-radius: 10px; background: var(--card-bg); color: var(--ink); font-size: 12.5px; line-height: 1.6; text-align: left; cursor: copy; }
+.rask button:hover { border-color: rgb(var(--amber-rgb) / .5); }
+.rask .rc-kind { display: flex; }
+
 /* ── phone: tab bar and toast ── */
 .tabbar { display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; gap: 4px;
           padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--hair); background: var(--bar-bg); }
@@ -526,6 +583,7 @@ details.history { margin-top: 4px; }
 .tab-pill { position: absolute; top: 6px; bottom: calc(6px + env(safe-area-inset-bottom)); left: 0; width: 0; border-radius: 10px;
             background: rgb(var(--amber-rgb) / .09); pointer-events: none; will-change: transform;
             transition: transform .3s cubic-bezier(.2, .8, .2, 1), width .3s cubic-bezier(.2, .8, .2, 1); }
+.tabbar .alert.fresh { background: var(--teal); }
 .tabbar .alert { position: absolute; top: 4px; left: calc(50% + 7px); width: 7px; height: 7px; border-radius: 50%; background: var(--alert); }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 70; max-width: min(430px, calc(100vw - 40px)); padding: 10px 14px;
          border: 1px solid rgb(var(--ink-rgb) / .1); border-radius: 8px; background: var(--glass); box-shadow: var(--shadow);
@@ -570,7 +628,7 @@ details.history { margin-top: 4px; }
   .top { gap: 12px; }
   .clock, .stat .lbl { display: none; }  /* two columns: the numbers stay, their words and the clock go */
   .grid { grid-template-columns: 290px minmax(0, 1fr); }
-  .grid:not([data-tab="plan"]):not([data-tab="runs"]) .col.plan, .grid[data-tab="plan"] .col.posts, .grid[data-tab="runs"] .col.posts { display: none; }
+  .grid:not([data-tab="plan"]):not([data-tab="runs"]):not([data-tab="reports"]) .col.plan, .grid[data-tab="plan"] .col.posts, .grid[data-tab="runs"] .col.posts, .grid[data-tab="reports"] .col.posts { display: none; }
   .switch { display: inline-flex; order: -1; margin-left: 0; }  /* first in either pane's head: the tabs do not move when you switch */
   .vswitch { display: none; }
   .posts .colhead .title, .plan .colhead .title { display: none; }
@@ -602,7 +660,7 @@ details.history { margin-top: 4px; }
   .col { display: none; }
   .col + .col { border-left: 0; }
   .grid[data-tab="members"] .col.roster, .grid[data-tab="posts"] .col.posts, .grid[data-tab="plan"] .col.plan,
-  .grid[data-tab="runs"] .col.plan { display: block; }
+  .grid[data-tab="runs"] .col.plan, .grid[data-tab="reports"] .col.plan { display: block; }
   .vswitch { display: none; }
   .colhead { position: sticky; top: var(--top-h, 48px); z-index: 5; padding: 0 12px; background: var(--sticky-bg);
              -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
@@ -610,7 +668,7 @@ details.history { margin-top: 4px; }
   .search input { width: 100%; font-size: 16px; }  /* smaller type makes iOS zoom in when the box takes focus */
   .tabbar { display: flex; }
   .app { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
-  .toast { left: 16px; right: 16px; bottom: calc(74px + env(safe-area-inset-bottom)); max-width: none; text-align: center; }
+  .toast { background: var(--elev); left: 16px; right: 16px; bottom: calc(74px + env(safe-area-inset-bottom)); max-width: none; text-align: center; }
   .post { scroll-margin-top: calc(var(--top-h, 48px) + 56px); }
 }
 /* ── the page of boards: open ones, then closed ones ── */
@@ -725,7 +783,7 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
     <div class="progress" id="progress" hidden></div>
     <div class="warnline" id="overlaps" hidden></div>
   </section>
-  <main class="grid" id="grid" data-tab="members">
+  <main class="grid" id="grid" data-tab="members" data-view="plan">
     <div class="loadnote" id="loadNote" role="status" hidden><span class="spin"></span><span id="loadText"></span></div>
     <section class="col roster">
       <div class="colhead"><span class="title" id="t-members"></span><span class="tag" id="memberCount"></span></div>
@@ -734,17 +792,18 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
     <section class="col posts">
       <div class="resizer" data-resize="roster" role="separator" aria-orientation="vertical" tabindex="0"></div>
       <div class="colhead"><span class="title" id="t-posts"></span><span class="tag" id="postCount"></span>
-        <span class="switch" role="tablist"><button type="button" data-tab-btn="posts"></button><button type="button" data-tab-btn="plan"></button><button type="button" data-tab-btn="runs"></button></span>
+        <span class="switch" role="tablist"><button type="button" data-tab-btn="posts"></button><button type="button" data-tab-btn="plan"></button><button type="button" data-tab-btn="runs"></button><button type="button" data-tab-btn="reports"></button></span>
         <label class="search"><svg class="i" aria-hidden="true"><use href="lucide/icons.svg#i-search"/></svg><input id="search" type="search" autocomplete="off" enterkeyhint="search"></label></div>
       <div class="scroll" id="postsScroll"><section class="foryou" id="forYouShelf" hidden></section><div id="posts"></div><p class="legend" id="legend"></p></div>
     </section>
     <section class="col plan">
       <div class="resizer" data-resize="plan" role="separator" aria-orientation="vertical" tabindex="0"></div>
-      <div class="colhead"><span class="title for-plan" id="t-plan"></span><span class="title for-runs" id="t-runs"></span><span class="tag for-plan" id="planTag"></span><span class="tag for-runs" id="runsTag"></span>
-        <span class="vswitch push" role="tablist"><button type="button" data-view-btn="plan"></button><button type="button" data-view-btn="runs"></button></span>
-        <span class="switch push" role="tablist"><button type="button" data-tab-btn="posts"></button><button type="button" data-tab-btn="plan"></button><button type="button" data-tab-btn="runs"></button></span></div>
+      <div class="colhead"><span class="title for-plan" id="t-plan"></span><span class="title for-runs" id="t-runs"></span><span class="title for-reports" id="t-reports"></span><span class="tag for-plan" id="planTag"></span><span class="tag for-runs" id="runsTag"></span><span class="tag for-reports" id="reportsTag"></span>
+        <span class="vswitch push" role="tablist"><button type="button" data-view-btn="plan"></button><button type="button" data-view-btn="runs"></button><button type="button" data-view-btn="reports"></button></span>
+        <span class="switch push" role="tablist"><button type="button" data-tab-btn="posts"></button><button type="button" data-tab-btn="plan"></button><button type="button" data-tab-btn="runs"></button><button type="button" data-tab-btn="reports"></button></span></div>
       <div class="scroll for-plan" id="plan"></div>
       <div class="scroll for-runs" id="runs"></div>
+      <div class="scroll for-reports" id="reports"></div>
     </section>
   </main>
   <main class="index" id="index" hidden></main>
@@ -754,11 +813,17 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
     <button type="button" data-tab-btn="posts"><svg class="i" aria-hidden="true"><use href="lucide/icons.svg#i-mail"/></svg><span></span></button>
     <button type="button" data-tab-btn="plan"><svg class="i" aria-hidden="true"><use href="orrery/sprite.svg?v=2#i-timeline"/></svg><span></span></button>
     <button type="button" data-tab-btn="runs"><svg class="i" aria-hidden="true"><use href="lucide/icons.svg#i-activity"/></svg><span></span></button>
+    <button type="button" data-tab-btn="reports" id="tabReports" hidden><svg class="i" aria-hidden="true"><use href="lucide/icons.svg?v=2#i-paper"/></svg><span></span><i class="alert fresh" id="tabReportNew" hidden></i></button>
   </nav>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="karte-back" id="karteBack" hidden><div class="karte" id="karte" role="dialog" aria-modal="true" aria-labelledby="karteName" tabindex="-1"></div></div>
 <div class="karte-back" id="usageBack" hidden><div class="karte" id="usagePanel" role="dialog" aria-modal="true" aria-labelledby="usageTitle" tabindex="-1"></div></div>
+<div class="reading" id="reading" role="dialog" aria-modal="true" aria-labelledby="readingTitle" hidden>
+  <div class="reading-bar"><span class="rc-kind" id="readingKind"></span><b id="readingTitle"></b><select id="readingPick" hidden></select>
+    <a class="icon-btn" id="readingOut" target="_blank" rel="noopener"><svg class="i" aria-hidden="true"><use href="lucide/icons.svg?v=2#i-out"/></svg></a>
+    <button class="icon-btn" id="readingClose" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+</div>
 <div class="swipe-hint" id="swipeHint" aria-hidden="true"></div>
 <script>
 "use strict";
@@ -767,6 +832,10 @@ const T = {
   project: "Project", chooseProject: "Choose a project", boardsTitle: "Boards", allBoards: "All boards",
   openBoards: "Open", closedBoards: "Closed", boardsCount: "{open} open · {closed} closed", started: "Started", updatedAgo: "Files last changed", member: "member", members: "Members", posts: "Posts", plan: "Plan",
   resizeTitle: "Drag to resize the panes (double-click: back to the usual widths)",
+  reports: "Reports", kind_overview: "Overview", kind_research: "Research report", kind_progress: "Progress", kind_decision: "Decision", kind_lookback: "Look back",
+  rp_min: "{n} min read", rp_new: "Not read yet",
+  rp_ok: "On track", rp_late: "Falling behind", rp_stuck: "Stuck", rp_until: "answer by {t}", rp_writing: "{who} has been writing since {t}",
+  report: "Report", reportTitle: "Read the board's report, written {t} by {who} (ask the coordinator for a new one)", reportClose: "Close the report", reportOut: "Open it in a tab of its own (to print it, or keep it as a PDF)", reportPick: "Reports of this board",
   corrected: "corrected", runs: "Runs", runsNow: "Running now", runsDone: "Finished", noRuns: "No runs on the roster now", noRunsDone: "No finished runs yet",
   runsTag: "{n} now", soFar: "{d} so far", since: "since {t}", cpuUse: "CPU {cpu} · {pct}% · {mb} MB", procGone: "process {pid} is gone",
   forTask: "for {task}", jobId: "job {id}", procs: "{n} processes", how_cleared: "cleared", how_replaced: "replaced",
@@ -782,17 +851,18 @@ const T = {
   u_title: "Usage limits", u_members: "{n} members", u_member: "1 member", u_resets: "resets {t}", u_unavailable: "no reading", u_balance: "{v} left", u_balance_out: "{v} left: used up, the provider refuses new requests",
   u_none: "None of this board's members draws on a provider with a usage limit the dashboard reads (local models have none).",
   u_note: "What is left of each limit, from the dashboard (ORRERY's /api/quotas), read again every minute. 30 % left turns amber, 15 % red.",
-  u_seen: "read {t}", u_error: "The dashboard did not answer: {e}",
+  u_old: "not known now · read {t}", u_earlier: "earlier", u_stale: "The dashboard does not answer now. What it said last:", u_error: "The dashboard did not answer: {e}",
   finished: "finished", finishedTitle: "Every task is done, nothing is left for the coordinator and nobody is working. It stays until the plan gets new tasks or work starts again; a click opens the last [done] post for you",
   copies: "copies", read: "read", missing: "Members this post did not reach",
   unconfirmed: "Members not checked (post too old for the dashboard's list; check Mail)", more: "Show all", less: "Collapse",
   paused: "paused", left: "left", gone: "Members who left", brief: "First brief", details: "Details", owns: "Owns",
+  briefLoading: "Loading…", briefFailed: "Could not load it: {e}",
   joined: "Joined", contextTitle: "Context {pct}% of {of}", local: "local", noThread: "No thread", doneGroup: "{n} done", droppedGroup: "{n} dropped", finishedThreads: "Finished",
   overlap: "Files owned twice", planEmpty: "No plan yet", doneTasks: "tasks done",
   s_todo: "todo", s_working: "working", s_review: "review", s_waiting: "waiting", s_blocked: "blocked", s_done: "done",
   s_dropped: "dropped", s_standby: "standby", revised: "Last revised", history: "History", why: "why",
   running: "running", logAgo: "log {n} min ago",
-  f_log_quiet: "its run log has not been written for {minutes} min", f_log_missing: "its run log {log} is missing",
+  f_log_quiet: "its run log has not been written for {minutes} min", f_log_missing: "its run log {log} is missing", f_log_unreadable: "its run log {log} cannot be read here",
   f_run_ended: "its run has ended (process {pid} is gone): it may not have reported yet",
   f_run_just_ended: "its run ended {minutes} min ago (process {pid} is gone): likely checking the result",
   f_log_pending: "its run log is not there yet (a new run, or output still in a buffer)",
@@ -800,6 +870,12 @@ const T = {
   f_run_exited: "its run log says the run ended with exit {exit}, {minutes} min ago: it may not have reported yet",
   roundsEvery: "Rounds every {n} min", roundsStopped: "Rounds stopped", roundsLast: "last {t}", roundsOverdue: "overdue",
   roundsSettled: "plan finished, nothing left for them", roundsQuota: "reading usage limits",
+  watcherSays: "Watcher: {what}", watcherStopped: "stopped, last look {t}", watcherFails: "its last {n} look{s} failed",
+  watcherPending: "{n} notice{s} of unknown outcome", watcherOwner: "{n} matter{s} for you",
+  watcherLeft: "{n} notice{s} in a row not read by the coordinator",
+  watcherUnread: "its state cannot be read", watcherSwitching: "left halfway between modes", watcherLook: "needs a look",
+  watcherClock: "its times are ahead of this Mac's clock: check the clock",
+  watcherTitle: "BoardWatcher goes round this board by itself, without an LLM, and shows here only when it needs you. What it says: orrery-board watcher health <board>",
   roundsNever: "none since set", roundsTitle: "The coordinator's rounds (orrery-board rounds). Overdue: no round for two intervals (or none at all since they were set), so its schedule may be gone. Reading usage limits: set with rounds --quota on, each round reads what is left of the members' limits (--quota off stops it)",
   closed: "closed", closedFact: "Closed {t} by {who}",
   closedTitle: "The team no longer uses this board; members mail each other directly. It stays as a record (orrery-board reopen opens it again)",
@@ -812,10 +888,13 @@ const T = {
   fld_after: "after", fld_eta: "ETA", fld_needs: "needs", fld_verified_by: "verified by", fld_briefs: "briefs",
   fld_artifacts: "artifacts", fld_runs: "runs", fld_evidence: "evidence",
   f_eta_passed: "task {task} is {minutes} min past its ETA",
+  f_not_begun: "task {task} has been able to begin for {minutes} min, and it rests with nothing else in hand",
+  f_idle_work: "at rest for {minutes} min on task {task}, marked working, with nothing running for it",
+  standstill: "Nobody has worked and nothing has run since {t}; {n} task{s} still open",
   except: "Except", copiesOnly: "copies only", copiesOnlyTitle: "Usage is tight: posts reach it as copies unless sent with --force-wake",
   k_task: "task", k_thread: "thread", k_goal: "goal", a_add: "added", a_remove: "removed", a_drop: "dropped",
   fld_title: "title", fld_owner: "owner", fld_thread: "thread", fld_status: "status", fld_note: "note", fld_goal: "goal",
-  h_baseline: "history started (the plan so far kept as v1)", h_init: "board started",
+  h_baseline: "history started (the plan so far kept as v1)", h_init: "board started", oldMail: "earlier Mail",
   f_blocked: "blocked", f_not_listed: "not on the dashboard", f_not_running: "not running (not marked paused)",
   f_provider_stall: "provider stalled: {detail}", f_quiet: "working, but no activity for {minutes} min",
   f_unanswered: "woken by #{id} {minutes} min ago; idle, with no post, task, run or roster change of its own since",
@@ -824,9 +903,10 @@ const T = {
   f_unplanned_work: "roster says {status}, but its plan tasks are done: if it waits for its next task, set it to standby; if it helps with another task, that task's owner adds it (plan task --helpers)",
   f_status_stale: "roster says {status}, but it has been working for {minutes} min: if it took up work, set --status working",
   f_rules_unread: "took over as coordinator {since} but has not posted that it read the coordinator rules (orrery-board skill --coordinator)",
+  f_rules_changed: "has not posted that it read the coordinator rules again since they changed {since} (the Board was updated; orrery-board skill --coordinator)",
   untied: "no longer tied to", fld_helpers: "helpers", helpersTitle: "Helping the owner (plan task --helpers)", writtenAgo: "written {n} min ago",
-  f_mail_blocked: "notice not confirmed delivered: if text is left in its input box, press Enter in its terminal (clears once it reads that mail)",
-  f_on_prompt: "waits at a prompt on its screen; answer it in its terminal (posts reach it as copies meanwhile)",
+  f_mail_blocked: "notice not confirmed delivered: look at its terminal; press Enter if the notice is left in the input box, or close what else is open there (clears once it reads that mail)",
+  f_on_prompt: "waits at a prompt on its screen{hint}; answer it in its terminal (posts reach it as copies meanwhile)",
   f_mail_blocked_self: "its own post #{self_post} went to itself, so its notices wait until that post is read (acknowledge_message or mark_message_read)",
   copyName: "Copy name", copyText: "Click to copy", copied: "Copied", copyFailed: "Copy failed",
   clipboardSilent: "the clipboard did not answer", clipboardRefused: "the browser refused to copy",
@@ -838,6 +918,8 @@ const T = {
   f_retired: "not running, and ORRERY Mail retired it though it is not marked paused: posts leave it out until a resume takes it back",
   f_retired_alive: "still runs, but ORRERY Mail retired it, so posts that name it fail: reactivate it in the cockpit",
   f_state_unknown: "the dashboard cannot tell right now whether it runs",
+  f_limit_over: "stopped at a usage limit that {since}, and has not gone on: a word is enough",
+  fx_limit_over: "Wake it with a post that names it; the BoardWatcher, where one runs, does this by itself.",
   f_stalled: "stalled: {reason}{reset}; its last turn ended on a limit or an error, and it waits for someone to act",
   f_folder_elsewhere: "works in {cwd}, outside the board folder {folder}: if its {harness} sandbox keeps it to its own folder, it cannot write the board's files there",
   f_run_failed: "its run ended with exit {exit} at {when} and was taken off the roster, with no post from it since",
@@ -863,7 +945,10 @@ const T = {
   fx_run_exited: "It should check the result, post [done] (or what failed and what comes next) and clear the run (set --running '').",
   fx_log_quiet: "Stuck or over? A run that writes rarely says so with set --log-every. Its log's last lines:",
   fx_log_missing: "The member points set --log at the real log.",
+  fx_log_unreadable: "The owner checks the log's permissions (or where it lies: macOS keeps some folders from background jobs).",
   fx_eta_passed: "The member puts a new ETA in the plan (plan task <ID> --eta HH:MM).",
+  fx_not_begun: "The member begins it, or puts down what it waits for (plan task <ID> --needs <whom>).",
+  fx_idle_work: "The member goes on with it, or puts down what it waits for (plan task <ID> --needs <whom>).",
   fx_quiet: "Look at its screen on the dashboard; ask it if it seems stuck.",
   fx_blocked: "See what blocks it; it may need the owner's decision.",
   fx_not_running: "Resume it (or mark it paused if it is meant to rest):",
@@ -871,19 +956,43 @@ const T = {
   fx_provider_stall: "Its model provider is not answering; it may come back by itself, or need a restart."
 };
 // Only the owner can clear these, at the member's terminal (the CLI's ROUND_ACTIONS of kind "owner"): the red "Help!".
-// The rest are for the coordinator's rounds.
-const HARD = new Set(["not_listed", "not_running", "retired", "retired_alive", "stalled", "provider_stall", "mail_blocked", "on_prompt"]);
+// But for log_unreadable: nothing waits at a terminal then, and it may be this viewer alone that cannot read the log
+// (macOS keeps ~/Documents from a LaunchAgent). The rest are for the coordinator's rounds.
+const HARD = new Set(["not_listed", "not_running", "retired_alive", "stalled", "provider_stall", "mail_blocked", "on_prompt"]);
 const NOTE = new Set(["run_just_ended", "log_pending", "folder_elsewhere"]);  // these only tell: no warning sign, not counted in "Help!"
 const BUSY_STATUS = ["working", "review", "waiting", "blocked"];  // a member the roster marks busy keeps a board from finished, tasks or not
 const RESUMABLE = ["ready", "verification_required"];
 const MARK_LABEL = { anthropic: "Claude", openai: "Codex (OpenAI)", google: "Gemini", deepseek: "DeepSeek", qwen: "Qwen", glm: "GLM",
                      "thinking-machines": "Thinking Machines Lab" };
+// How to ask the coordinator for a report, in the language the board is in: what to do, each kind's name, and the words to
+// send. These are for whoever reads the board, and are to be understood at a glance.
+const ASKING = {
+  ja: { none: "レポートは、まだありません。", title: "レポートの頼み方", say: "知りたいことに近いものを押してください。頼む文が写されるので、窓口役（{who}）に貼って送ります。期間（「この 3 日」「12/23 から」など）は、送る前に書きかえてかまいません。",
+        overview: "まとめ", research: "研究レポート", progress: "進みぐあい", decision: "相談（案の比べ）", lookback: "ふりかえり" },
+  en: { none: "No reports yet", title: "How to ask for a report", say: "Click what comes nearest to what you want to know. Its words are copied: paste them to the coordinator ({who}). You may change the period (\"the last 3 days\", \"since 12/23\") before you send them.",
+        overview: "Overview", research: "Research report", progress: "Progress", decision: "Decision", lookback: "Look back" }
+};
+const ASKS = {
+  // They name the Board's report feature: a coordinator that began before it came may not know it, and writes a file of
+  // its own instead (one board, 12-25).
+  ja: { overview: "掲示板「{board}」の、ここまでのまとめのレポートを、Board のレポート機能（orrery-board report）で作ってください。",
+        research: "掲示板「{board}」の研究レポートを、Board のレポート機能（orrery-board report）で作ってください。何が分かったか、どこまで確かかを知りたいです。",
+        progress: "掲示板「{board}」の進みぐあいのレポートを、Board のレポート機能（orrery-board report）で作ってください。この 1 週間の分です。",
+        decision: "掲示板「{board}」で、（　　）を決めたいです。案を比べる相談のレポートを、Board のレポート機能（orrery-board report）で作ってください。",
+        lookback: "掲示板「{board}」のふりかえりのレポートを、Board のレポート機能（orrery-board report）で作ってください。何がうまくいかず、次に何を変えるかを知りたいです。" },
+  en: { overview: "Please write a report of what board {board} has done so far (overview), with the Board's report feature (orrery-board report).",
+        research: "Please write a research report of board {board}, with the Board's report feature (orrery-board report): what was found, and how sure it is.",
+        progress: "Please write a progress report of board {board} for the last week, with the Board's report feature (orrery-board report).",
+        decision: "I have to decide on (   ) on board {board}. Please write a decision report that compares the options, with the Board's report feature (orrery-board report).",
+        lookback: "Please write a report that looks back on board {board}, with the Board's report feature (orrery-board report): what went wrong, why, and what will change." }
+};
+const REPORT_KINDS = Object.keys(ASKS.en);
 const HEX = '<svg viewBox="0 0 100 100" aria-hidden="true"><polygon points="50,4 90,27 90,73 50,96 10,73 10,27"/></svg>';
 const $ = (id) => document.getElementById(id);
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const OWN_GLYPHS = new Set(["timeline", "clock"]);  // ORRERY's own (orrery/sprite.svg); the rest are Lucide's (lucide/icons.svg)
 // ?v= changes with the sprite's symbols, here and in the page above: browsers keep it an hour, and an old copy lacks new ones
-const icon = (name, cls) => `<svg class="i${cls ? " " + cls : ""}" aria-hidden="true"><use href="${OWN_GLYPHS.has(name) ? "orrery/sprite.svg?v=2" : "lucide/icons.svg"}#i-${name}"/></svg>`;
+const icon = (name, cls) => `<svg class="i${cls ? " " + cls : ""}" aria-hidden="true"><use href="${OWN_GLYPHS.has(name) ? "orrery/sprite.svg?v=2" : "lucide/icons.svg?v=2"}#i-${name}"/></svg>`;
 const store = {
   get(key) { try { return localStorage.getItem("orrery-board." + key); } catch (error) { return null; } },
   set(key, value) { try { localStorage.setItem("orrery-board." + key, value); } catch (error) { /* not kept */ } }
@@ -892,7 +1001,7 @@ let current = null, boards = [], lastBoard = null, posts = [], unanswered = {}, 
 let postsStale = false;  // the server gave the posts it kept, not current ones (the dashboard did not answer)
 let postsSeen = "", postsFound = null, postsVersion = 0, searchTimer = 0, postsRun = 0, postsQuery = null, postsLeft = null;
 const POSTS_FIRST = 40, POSTS_SLICE = 120;  // a new search: the posts drawn at once, then each slice after it
-const expanded = new Set(), opened = new Set(), faceless = new Set(), drawn = {};
+const expanded = new Set(), opened = new Set(), faceless = new Map(), drawn = {};
 
 // The server tags its data: a refresh that finds it unchanged gets 304 and no body, and the page keeps what it has
 // (the same object, so the redraws below see at once that nothing changed).
@@ -901,16 +1010,21 @@ async function get(path) {
   const kept = tagged[path];
   const response = await fetch(path, { cache: "no-store", headers: kept ? { "If-None-Match": kept.tag } : {} });
   if (response.status === 304 && kept) return kept.data;
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || response.status);
+  const data = await response.json().catch(() => null);  // a refusal, or a proxy's own page, may be no JSON
+  if (!response.ok || !data) throw new Error((data && data.error) || `HTTP ${response.status}`);
   const tag = response.headers.get("ETag");
   if (tag) tagged[path] = { tag, data };
   return data;
 }
 
 // A name in the address after "#"; a broken one (a stray "%") is no board rather than an error.
-function hashName() {
-  try { return decodeURIComponent(location.hash.slice(1)); } catch (error) { return ""; }
+function hashParts() {
+  try { return decodeURIComponent(location.hash.slice(1)).split("/"); } catch (error) { return [""]; }
+}
+const hashName = () => hashParts()[0];  // #board, or #board/report/2026-12-22 for one of its reports
+function hashReport() {
+  const [, what, id] = hashParts();
+  return what === "report" && /^\d{4}-\d{2}-\d{2}(-\d{1,3})?$/.test(id || "") ? id : null;
 }
 
 // "How long ago" changes on every refresh while the time it comes from does not: it is left out of a redraw's signature.
@@ -924,9 +1038,11 @@ function initials(name) {
   return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : String(name).slice(0, 2)).toUpperCase();
 }
 
-// A portrait the dashboard does not have is asked for once; its initials stay.
+// A portrait the dashboard does not give is not asked for again for a while (the browser keeps the refusal that long, and
+// the dashboard may only have been away); its initials stay meanwhile.
+const FACE_AGAIN = 11 * 60 * 1000;
 function face(name, cls) {
-  const img = faceless.has(name) ? "" : `<img src="/portrait?name=${encodeURIComponent(name)}" alt="" data-face="${esc(name)}">`;
+  const img = Date.now() - (faceless.get(name) || 0) < FACE_AGAIN ? "" : `<img src="/portrait?name=${encodeURIComponent(name)}" alt="" data-face="${esc(name)}">`;
   return `<span class="${cls}">${esc(initials(name))}${img}</span>`;
 }
 
@@ -966,7 +1082,7 @@ function stateOf(live) {
 function flagsOf(m) {
   const flags = (m.flags || []).slice(), missed = unanswered[m.agent];
   if (missed && !flags.some((f) => f.code === "unanswered") && m.live && m.live.running && m.live.act_state === "wait")
-    flags.push(Object.assign({ code: "unanswered" }, missed));
+    flags.push(Object.assign({ code: "unanswered", minutes: Math.max(0, Math.floor((Date.now() / 1000 - missed.ts_unix) / 60)) }, missed));
   return flags;
 }
 
@@ -976,8 +1092,9 @@ function flagText(flag) {
   const text = template.replace(/\{(\w+)\}/g, (_, key) => value(key));
   const exit = flag.exit !== undefined && flag.exit !== null && !template.includes("{exit}") ? ` (${exitWords(flag.exit)})` : "";
   const age = flag.log_minutes !== undefined && flag.log_minutes !== null ? ", " + T.writtenAgo.replace("{n}", flag.log_minutes) : "";
+  const more = flag.code === "unanswered" ? (flag.ids || []).slice(1) : [];  // the command takes these off too
   return (flag.run ? `[${flag.run}] ` : "") + text + exit + (flag.tail ? ` (${T.logEnds} "${flag.tail}"${age})` : "")
-    + (flag.subject ? `: "${flag.subject}"` : "");
+    + (flag.subject ? `: "${flag.subject}"` : "") + (more.length ? `; ${more.length} more since (#${more.join(", #")})` : "");
 }
 
 // The exit code a run's last log line gave: 0 is a success, anything else a failure.
@@ -1009,12 +1126,12 @@ function when(post) {
 }
 
 // Bodies are Markdown from agents: escape first, then only code, bold, headings, bullets and post numbers.
-function markdown(text) {
+function markdown(text, linkPosts = true) {
   const decorate = (piece) => piece
     .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
     .replace(/^#{1,4} +(.+)$/gm, '<span class="h">$1</span>')
     .replace(/^(\s*)[-*] /gm, "$1• ")
-    .replace(/(^|[^\w&#])#(\d{3,})\b/g, '$1<button type="button" class="ref" data-post="$2">#$2</button>');
+    .replace(/(^|[^\w&#])#(\d{3,})\b/g, linkPosts ? '$1<button type="button" class="ref" data-post="$2">#$2</button>' : '$1#$2');
   return esc(text).split("```").map((part, i) => i % 2
     ? "<pre><code>" + part.replace(/^[^\n]*\n/, "") + "</code></pre>"
     : part.split(/(`[^`\n]+`)/).map((piece, j) => j % 2 ? "<code>" + piece.slice(1, -1) + "</code>" : decorate(piece)).join("")).join("");
@@ -1041,6 +1158,30 @@ function context(live) {
   const title = T.contextTitle.replace("{pct}", pct).replace("{of}", size(live.ctx_window_tokens) || live.ctx_window || "?");
   return `<span class="ctx" title="${esc(title)}"><span class="meter${pct >= 70 ? " hot" : ""}"><i style="width: ${pct}%"></i></span>${pct}%</span>`;
 }
+
+// A member's first brief is fetched when it is opened: they are long, and most are never read here. The words stay for
+// this visit; opening one again asks whether it changed.
+const briefs = {};
+function briefBody(agent) {
+  const kept = briefs[current + "/" + agent];
+  return `<div class="body" data-brief="${esc(agent)}"${kept === undefined ? "" : ' data-shown="1"'}>${kept === undefined ? esc(T.briefLoading) : markdown(kept, !lastBoard?.board.rebound)}</div>`;
+}
+function loadBrief(fold) {
+  const body = fold.querySelector(":scope > [data-brief]"), board = current;
+  if (!body || !board) return;
+  const agent = body.dataset.brief, key = board + "/" + agent;
+  get(`/api/brief?name=${encodeURIComponent(board)}&agent=${encodeURIComponent(agent)}`).then((data) => {
+    const text = data.brief || "";
+    if (briefs[key] === text && body.dataset.shown) return;
+    briefs[key] = text;
+    if (current !== board) return;
+    document.querySelectorAll("[data-brief]").forEach((el) => {  // its tile and its karte, whichever are there now
+      if (el.dataset.brief === agent) { el.innerHTML = markdown(text, !lastBoard?.board.rebound); el.dataset.shown = "1"; }
+    });
+  }).catch((error) => { if (briefs[key] === undefined) body.textContent = T.briefFailed.replace("{e}", (error && error.message) || error); });
+}
+// Every way a fold opens (a click, or drawn open again by a refresh) is announced as a toggle.
+document.addEventListener("toggle", (event) => { if (event.target.open) loadBrief(event.target); }, true);
 
 function nameButton(name, cls) {
   return `<button type="button" class="${cls}" data-copy="${esc(name)}" title="${esc(T.copyName)}">${esc(name)}</button>`;
@@ -1074,7 +1215,7 @@ function memberTile(m, compact) {
     (m.not_owns || []).length ? `<dt>${T.except}</dt><dd class="files">${m.not_owns.map(esc).join("<br>")}</dd>` : "",
     m.added_at ? `<dt>${T.joined}</dt><dd>${stamp(m.added_at)}</dd>` : ""
   ].join("");
-  const brief = m.brief ? details("brief:" + m.agent, "brief", T.brief, `<div class="body">${markdown(m.brief)}</div>`) : "";
+  const brief = m.brief ? details("brief:" + m.agent, "brief", T.brief, briefBody(m.agent)) : "";
   const extra = facts || brief ? `<button type="button" class="more" data-toggle="${esc(key)}">${icon("chevron")}${T.details}</button><div class="extra">${facts ? `<dl>${facts}</dl>` : ""}${brief}</div>` : "";
   return `<article class="${cls.filter(Boolean).join(" ")}" data-agent="${esc(m.agent)}">${medal}<div class="cbody">${row1}${row2}${row3}${run}${flagLines}${extra}</div><span class="dot-state" title="${esc(state.label)}"></span></article>`;
 }
@@ -1113,8 +1254,10 @@ function renderStats(active, data) {
   // left unhandled, and posts that are current.
   const busy = active.some((m) => BUSY_STATUS.includes(m.status) || stateOf(m.live).cls === "unknown"),
         away = posts.some((p) => p.outside && !p.handled);
-  const finished = planDone(data.plan) && !need && !rounds && !work && !busy && !away && !(data.overlaps || []).length
-    && !postsStale && active.some((m) => m.live) && !data.board.closed;
+  // The server's verdict, the one the page of boards shows, when it gives one (each refresh); else the page's own.
+  const finished = typeof data.finished === "boolean" ? data.finished && !data.board.closed
+    : planDone(data.plan) && !need && !rounds && !work && !busy && !away && !(data.overlaps || []).length
+      && !postsStale && active.some((m) => m.live) && !data.board.closed;
   $("finished").hidden = !finished;  // a state, not news: it stays until new tasks or new work take it off
 }
 
@@ -1124,7 +1267,7 @@ function renderStats(active, data) {
 let karteFor = null, karteBoard = null, karteReturn = null;
 const FINISHED = new Set(["done", "dropped"]);
 const FIX_CMD = {  // the command that takes the mark off, for the flags that have exactly one
-  unanswered: (board, m, f) => `orrery-board rounds ${board} --ack ${m.agent} ${f.id}`,
+  unanswered: (board, m, f) => `orrery-board rounds ${board} --ack ${m.agent} ${(f.ids || [f.id]).join(" ")}`,
   not_running: (board, m) => `orrery-board resume ${board} --only ${m.agent}`
 };
 const CLOSE_GLYPH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
@@ -1165,7 +1308,9 @@ function karteHtml(m) {
   // of. Each mark in words, what takes it off, and the command when there is exactly one.
   const flags = flagsOf(m);
   const flagSec = (title, list) => list.length ? `<section class="k-sec"><h4>${esc(title)}</h4>${list.map((f) => {
-    const cmd = FIX_CMD[f.code] && FIX_CMD[f.code](board.name, m, f), fix = T["fx_" + f.code];
+    const cmd = FIX_CMD[f.code] && FIX_CMD[f.code](board.name, m, f);
+    const run = /^[\w@%+=:,.\/-]+$/.test(f.run || "") ? f.run : `'${String(f.run || "").replace(/'/g, `'"'"'`)}'`;  // as a shell takes it (run_option in bin/orrery-board)
+    const fix = (T["fx_" + f.code] || "").replace(/\bset --(?=running|log)/, () => f.run ? `set --run${f.run.startsWith("-") ? "=" : " "}${run} --` : "set --");  // of several runs, this one
     return `<div class="flag${HARD.has(f.code) ? " hard" : NOTE.has(f.code) ? " note" : ""}">${icon(NOTE.has(f.code) ? "clock" : "warning")}<span>${esc(flagText(f))}</span></div>`
       + (fix ? `<div class="k-fix">${esc(fix)}</div>` : "") + (cmd ? `<button type="button" class="k-cmd" data-copy="${esc(cmd)}" title="${esc(T.copyText)}">${esc(cmd)}</button>` : "");
   }).join("")}</section>` : "";
@@ -1209,7 +1354,7 @@ function karteHtml(m) {
   ].join("");
   const briefPath = m.brief && board.dir ? `${board.dir}/.orrery-board/${board.name}/briefs/${name}.md` : "";
   const who = `<section class="k-sec"><h4>${esc(T.k_who)}</h4>${facts ? `<dl class="k-dl">${facts}</dl>` : ""}
-    ${m.brief ? `<details class="brief"><summary>${icon("chevron")}${esc(T.brief)}</summary><div class="body">${markdown(m.brief)}</div></details>` : ""}
+    ${m.brief ? `<details class="brief"><summary>${icon("chevron")}${esc(T.brief)}</summary>${briefBody(name)}</details>` : ""}
     <div class="k-actions"><button type="button" class="k-btn" data-copy="${esc(name)}">${icon("copy")}${esc(T.k_copyName)}</button>
       ${briefPath ? `<button type="button" class="k-btn" data-copy="${esc(briefPath)}">${icon("copy")}${esc(T.k_copyBrief)}</button>` : ""}</div></section>`;
   return head + now + flagSecs + postSec + who;
@@ -1219,7 +1364,10 @@ function renderKarte() {
   if (!karteFor) return;
   const m = current === karteBoard && lastBoard && lastBoard.members.find((x) => x.agent === karteFor);
   if (!m) { closeKarte(); return; }
-  const sig = JSON.stringify([karteFor, withoutRel(m), postsVersion, unanswered[karteFor] || null, Math.floor(Date.now() / 60000)]);
+  const its = (r) => r.agent === karteFor, tasks = ((lastBoard.plan && lastBoard.plan.tasks) || [])
+    .filter((t) => t.owner === karteFor || (t.helpers || []).includes(karteFor));
+  const sig = JSON.stringify([karteFor, withoutRel(m), postsVersion, unanswered[karteFor] || null, Math.floor(Date.now() / 60000),
+                              tasks, (lastBoard.runs_now || []).filter(its), (lastBoard.runs_history || []).filter(its)]);
   if (drawn.karte === sig) return;
   drawn.karte = sig;
   const card = $("karte"), top = card.scrollTop, folds = [...card.querySelectorAll("details")].map((d) => d.open);
@@ -1288,16 +1436,26 @@ function boardQuotas() {  // the providers this board's members draw on, each wi
     (users[q] = users[q] || []).push(m.agent);
     (models[q] = models[q] || []).push([m.live.model, m.live.model_id, m.live.model_raw].filter(Boolean).join(" "));
   });
+  // An earlier reading is not what is left now (as board_quotas in bin/orrery-board has it): the whole answer is the last one
+  // the dashboard gave (stale), a provider's is an old cache, or a value is an earlier one. It is shown apart, with its time.
+  const oldAnswer = (q) => Boolean(quotaData.stale) || q.status === "stale" || q.status === "unavailable";
+  const oldValue = (q, v) => oldAnswer(q) || (v.value_status != null && v.value_status !== "current");
+  const seen = (q, v) => v.observed_at || q.observed_at || quotaData.read_at || null;
   const least = (q) => (q.buckets.length ? leftOf(q.buckets[0]) : q.balance && q.balance.is_available === false ? 0 : 101);
-  return quotaData.providers.filter((q) => users[q.provider]).map((q) => ({
-    label: QUOTA_LABEL[q.provider] || q.provider, users: users[q.provider],
-    buckets: (q.buckets || []).filter((b) => (typeof b.used_percent === "number" || typeof b.remaining_percent === "number")
-                                             && bucketWanted(q.provider, b, models[q.provider]))
-      .sort((a, b) => leftOf(a) - leftOf(b)),
+  return quotaData.providers.filter((q) => users[q.provider]).map((q) => {
+    const given = (q.buckets || []).filter((b) => (typeof b.used_percent === "number" || typeof b.remaining_percent === "number")
+                                                  && bucketWanted(q.provider, b, models[q.provider])).sort((a, b) => leftOf(a) - leftOf(b));
     // DeepSeek reports an account balance (measurement_kind balance) instead of limits in percent.
-    balance: q.measurement_kind === "balance" && q.balance && typeof q.balance === "object" ? q.balance : null
-  })).sort((a, b) => least(a) - least(b));
+    const balance = q.measurement_kind === "balance" && q.balance && typeof q.balance === "object" ? q.balance : null;
+    const oldBalance = balance && (oldValue(q, balance) || typeof balance.is_available !== "boolean");
+    return {
+      label: QUOTA_LABEL[q.provider] || q.provider, users: users[q.provider], buckets: given.filter((b) => !oldValue(q, b)),
+      old: given.filter((b) => oldValue(q, b)).map((b) => ({ ...b, seen: seen(q, b) })),
+      balance: oldBalance ? null : balance, oldBalance: oldBalance ? { ...balance, seen: seen(q, balance) } : null
+    };
+  }).sort((a, b) => least(a) - least(b));
 }
+const readAt = (seconds) => T.u_old.replace("{t}", seconds ? stamp(seconds * 1000) : T.u_earlier);
 function balanceText(balance) {
   const value = `${balance.currency || ""} ${balance.total_balance == null ? "?" : balance.total_balance}`.trim();
   return (balance.is_available === false ? T.u_balance_out : T.u_balance).replace("{v}", value);
@@ -1316,12 +1474,14 @@ function usageHtml(list) {
     <div class="k-head u-head"><div><div class="k-name" id="usageTitle">${esc(T.u_title)}</div><div class="k-sub">${esc(current || "")}</div></div></div>`;
   if (quotaData && quotaData.error) return head + `<section class="k-sec"><p class="k-dim">${esc(T.u_error.replace("{e}", quotaData.error))}</p></section>`;
   if (!list.length) return head + `<section class="k-sec"><p class="k-dim">${esc(T.u_none)}</p></section>`;
-  return head + list.map((q) => `<section class="k-sec"><h4>${esc(q.label)} · ${esc(q.users.length === 1 ? T.u_member : T.u_members.replace("{n}", q.users.length))}</h4>`
+  return head + (quotaData && quotaData.stale ? `<section class="k-sec"><p class="k-dim">${esc(T.u_stale)}</p></section>` : "") + list.map((q) => `<section class="k-sec"><h4>${esc(q.label)} · ${esc(q.users.length === 1 ? T.u_member : T.u_members.replace("{n}", q.users.length))}</h4>`
     + (q.buckets.length ? q.buckets.map((b) => {
       const left = leftOf(b);
       return `<div class="u-row"><div><div>${esc(b.label || b.id)}</div><div class="u-sub">${esc(T.u_resets.replace("{t}", resetIn(b.resets_at)))}</div></div>`
         + `<span class="meter${left <= 15 ? " hot" : left <= 30 ? " warm" : ""}"><i style="width: ${left}%"></i></span><span class="u-pct">${left}%</span></div>`;
-    }).join("") : q.balance ? `<p class="k-dim">${esc(balanceText(q.balance))}</p>` : `<p class="k-dim">${esc(T.u_unavailable)}</p>`)
+    }).join("") : q.balance ? `<p class="k-dim">${esc(balanceText(q.balance))}</p>` : q.old.length || q.oldBalance ? "" : `<p class="k-dim">${esc(T.u_unavailable)}</p>`)
+    + q.old.map((b) => `<div class="u-row old"><div><div>${esc(b.label || b.id)}</div><div class="u-sub">${esc(readAt(b.seen))}</div></div><span class="u-pct">${leftOf(b)}%</span></div>`).join("")
+    + (q.oldBalance ? `<p class="k-dim">${esc(balanceText(q.oldBalance))} · ${esc(readAt(q.oldBalance.seen))}</p>` : "")
     + `<div class="u-sub" style="margin-top: 6px">${esc(q.users.join(", "))}</div></section>`).join("")
     + `<p class="k-note">${esc(T.u_note)}</p>`;
 }
@@ -1337,7 +1497,8 @@ function renderUsage() {
   chip.classList.toggle("hot", left !== null && left <= 30 && left > 15);
   chip.classList.toggle("crit", left !== null && left <= 15);
   chip.title = usedUp ? `${T.usageTitle} · ${usedUp.label}: ${balanceText(usedUp.balance)}`
-    : top ? `${T.usageTitle} · ${percent.label} ${top.label || top.id}: ${left}% ${T.usage}` : T.usageTitle;
+    : top ? `${T.usageTitle} · ${percent.label} ${top.label || top.id}: ${left}% ${T.usage}`
+    : list.some((q) => q.old.length || q.oldBalance) ? `${T.usageTitle} · ${T.u_old.split(" ·")[0]}` : T.usageTitle;
   const sig = JSON.stringify(list);
   if (!$("usageBack").hidden && drawn.usage !== sig) {
     drawn.usage = sig;
@@ -1369,6 +1530,19 @@ function closeUsage() {
 
 // ── board heading ──
 function roundsFact(r, settled) {
+  if (r && r.watcher) {
+    // A watcher stays out of sight while all is well (the coordinator answers for the board). Only what needs a person
+    // shows, a stopped one above all: nobody else goes round then, and the board would merely look quiet.
+    const w = r.watcher, count = (text, n) => text.replace("{n}", Number(n)).replace("{s}", Number(n) === 1 ? "" : "s");
+    if (!w.attention && !w.overdue) return "";
+    const parts = w.invalid ? [T.watcherUnread] : w.switching ? [T.watcherSwitching] : [
+      w.clock ? T.watcherClock : w.overdue ? T.watcherStopped.replace("{t}", w.last_ok ? stamp(Number(w.last_ok) * 1000) : "—") : "",
+      !w.overdue && w.failures ? count(T.watcherFails, w.failures) : "",
+      w.pending ? count(T.watcherPending, w.pending) : "",
+      w.unread ? count(T.watcherLeft, w.unread) : "",
+      w.owner ? count(T.watcherOwner, w.owner) : ""].filter(Boolean);
+    return `<span class="fact warn" title="${esc(T.watcherTitle)}">${icon("refresh")}<span>${esc(T.watcherSays.replace("{what}", parts.join(" · ") || T.watcherLook))}</span></span>`;
+  }
   if (!r) return "";
   const parts = [r.stopped ? T.roundsStopped : T.roundsEvery.replace("{n}", Number(r.every))];
   if (r.last && !r.stopped) parts.push(T.roundsLast.replace("{t}", stamp(r.last)));
@@ -1394,9 +1568,136 @@ function closedFact(c) {
   return `<span class="fact shut" title="${esc(T.closedTitle)}">${icon("lock")}<span>${esc(T.closedFact.replace("{t}", stamp(c.at)).replace("{who}", c.by || "?"))}${c.why ? " · " + esc(c.why) : ""}</span></span>`;
 }
 
+// ── reports: written by the coordinator when the owner asks (orrery-board report), read here over the board ──
+let reports = [], readingFrom = null, readingFrame = null;  // the board a report was opened from here (closing it is going
+// back), and the frame it is in: a new one for each, since a frame led to another page would add a step to go back over
+const FRESH = 7 * 86400e3, WRITING = 2 * 3600e3;  // a report counts as new for a week, a draft as being written for two hours
+const kindOf = (r) => REPORT_KINDS.includes(r.kind) ? r.kind : "overview";
+const younger = (iso, than) => { const age = Date.now() - Date.parse(iso); return age < than && age > -than; };
+
+// Which reports were opened in this browser, and as drawn when ("board/id": time): one drawn anew since is new again.
+function readReports() {
+  try { return JSON.parse(store.get("read-reports") || "{}") || {}; } catch (error) { return {}; }
+}
+const isFresh = (board, r) => younger(r.at, FRESH) && !(readReports()[`${board}/${r.id}`] >= r.at);
+function markRead(board, r) {
+  if (!r || !isFresh(board, r)) return false;
+  const kept = Object.entries(readReports()).filter(([, at]) => younger(at, FRESH));  // older ones count as read anyway
+  store.set("read-reports", JSON.stringify(Object.assign(Object.fromEntries(kept), { [`${board}/${r.id}`]: r.at })));
+  return true;
+}
+
+function reportCard(r, board) {
+  const fresh = isFresh(board, r), mark = kindOf(r) === "progress" && ["ok", "late", "stuck"].includes(r.status) ? `<span class="rc-mark ${r.status}">${esc(T["rp_" + r.status])}</span>`
+    : r.until && younger(r.at, 3 * 86400e3) ? `<span class="rc-mark until">${esc(T.rp_until.replace("{t}", r.until))}</span>` : "";
+  return `<a class="rcard k-${kindOf(r)}${r.picture ? "" : " bare"}" href="#${encodeURIComponent(board)}/report/${encodeURIComponent(r.id)}" data-report="${esc(r.id)}">
+    ${r.picture ? `<span class="rc-pic"><img src="report-card?name=${encodeURIComponent(board)}&id=${encodeURIComponent(r.id)}&v=${encodeURIComponent(r.picture)}" alt="" loading="lazy"></span>` : ""}
+    <span class="rc-body"><span class="rc-line"><span class="rc-kind">${esc(T["kind_" + kindOf(r)])}</span>${fresh ? `<span class="rc-new" title="${esc(T.rp_new)}"></span>` : ""}${r.minutes ? `<span class="rc-min">${esc(T.rp_min.replace("{n}", r.minutes))}</span>` : ""}</span>
+      <b class="rc-title">${esc(r.title)}</b>${r.lead && !r.picture ? `<span class="rc-lead">${esc(r.lead)}</span>` : ""}
+      <span class="rc-foot">${r.about || (r.themes || []).length ? `<span class="rc-of">${esc(r.about || r.themes.join("、"))}</span>` : r.days ? `<span>${esc(r.days)}</span>` : ""}${mark}<span class="rc-when" title="${esc(r.by || "")}">${esc(ago(Date.parse(r.at) / 1000))}</span></span></span></a>`;
+}
+
+// The board's reports, newest first and large, one that is being written above them, and how to ask for one.
+function renderReports(data) {
+  const drafts = (data.drafts || []).filter((r) => younger(r.begun, WRITING)), board = data.board.name;
+  const some = reports.length || drafts.length || !data.board.closed;  // on an open board there is always how to ask for one
+  if ($("tabReports").hidden === Boolean(some)) {
+    $("tabReports").hidden = !some;
+    pillAt($("grid").dataset.tab, null, 0, false);
+  }
+  if (!some && $("grid").dataset.tab === "reports" && matchMedia("(max-width: 819px)").matches) showTab("posts");  // kept from another board: here is nothing to see
+  $("tabReportNew").hidden = !reports.some((r) => isFresh(board, r));
+  $("reportsTag").textContent = reports.length || "";
+  document.querySelectorAll('[data-view-btn="reports"], .switch [data-tab-btn="reports"]').forEach((b) => { b.textContent = T.reports + (reports.length ? " " + reports.length : ""); });
+  const lang = /[\u3040-\u30ff\u4e00-\u9fff]/.test(data.goal || "") ? "ja" : "en", who = data.board.coordinator || "–", how = ASKING[lang];
+  const writing = drafts.map((r) => `<div class="rdraft"><span class="pulse"></span><span><span class="rc-kind k-${kindOf(r)}">${esc(T["kind_" + kindOf(r)])}</span>${r.about || r.title ? ` <b>${esc(r.about || r.title)}</b>` : ""}<br>${esc(T.rp_writing.replace("{who}", r.begun_by || "?").replace("{t}", stamp(r.begun)))}</span></div>`).join("");
+  const asks = `<p>${esc(how.say.replace("{who}", who))}</p>` + REPORT_KINDS.map((kind) => {
+    const words = ASKS[lang][kind].replace("{board}", board);
+    return `<button type="button" data-copy="${esc(words)}"><span class="rc-kind k-${kind}">${esc(how[kind])}</span>${esc(words)}</button>`;
+  }).join("");
+  const html = writing + (reports.length ? `<div class="rlist">${reports.map((r) => reportCard(r, board)).join("")}</div>` : `<div class="empty">${esc(how.none)}</div>`)
+    + (data.board.closed ? "" : `<div class="rask">${reports.length ? details("report-asks", "", esc(how.title), asks) : `<h4>${esc(how.title)}</h4>${asks}`}</div>`);
+  if (drawn.reports === html) return;
+  drawn.reports = html;
+  $("reports").innerHTML = html;
+  watchDetails($("reports"));
+}
+
+function reportFact(list) {
+  const newest = (list || [])[0];
+  if (!newest) return "";
+  return `<span class="fact"><span class="lbl">${T.report}</span><button type="button" class="paper" data-report="${esc(newest.id)}" title="${esc(T.reportTitle.replace("{t}", stamp(newest.at)).replace("{who}", newest.by || "?"))}">${esc(newest.title)}</button><span class="lbl">${esc(stamp(newest.at))}</span></span>`;
+}
+function showReport() {
+  const wanted = current ? hashReport() : null, box = $("reading");
+  document.documentElement.classList.toggle("reads", !!wanted);
+  if (!wanted) {
+    box.hidden = true;
+    if (readingFrame) { readingFrame.remove(); readingFrame = null; }
+    return;
+  }
+  const src = `report?name=${encodeURIComponent(current)}&id=${encodeURIComponent(wanted)}&theme=${theme()}`;
+  if (!readingFrame || readingFrame.getAttribute("src") !== src) {
+    if (readingFrame) readingFrame.remove();
+    readingFrame = document.createElement("iframe");
+    readingFrame.setAttribute("sandbox", "allow-scripts");
+    readingFrame.referrerPolicy = "no-referrer";
+    readingFrame.src = src;
+    box.append(readingFrame);
+  }
+  const ours = lastBoard && lastBoard.board.name === current ? reports : [];  // by its address, before the board itself is here
+  const one = ours.find((r) => r.id === wanted);
+  if (markRead(current, one)) {  // its marks go at once, not with the next refresh
+    renderReports(lastBoard);
+    renderForYou();
+    paintForYou();
+  }
+  $("readingTitle").textContent = one ? one.title : `${T.report} ${wanted}`;
+  $("readingKind").textContent = one ? T["kind_" + kindOf(one)] : "";
+  $("readingKind").className = "rc-kind" + (one ? " k-" + kindOf(one) : "");
+  $("readingPick").hidden = ours.length < 2;
+  const choices = ours.map((r) => `<option value="${esc(r.id)}">${esc(`${r.id.slice(5)}　${T["kind_" + kindOf(r)]}　${r.title}`)}</option>`).join("");
+  if ($("readingPick").dataset.of !== choices) { $("readingPick").innerHTML = choices; $("readingPick").dataset.of = choices; }  // not while it is open
+  $("readingPick").value = wanted;
+  $("readingOut").href = src;
+  if (box.hidden) { box.hidden = false; $("readingClose").focus({ preventScroll: true }); }
+}
+function openReport(id) {
+  readingFrom = current;
+  location.hash = `${encodeURIComponent(current)}/report/${id}`;
+}
+function closeReport() {
+  const back = readingFrom === current && readingFrom !== null;
+  readingFrom = null;
+  if (!hashReport()) showReport(); else if (back) history.back(); else location.hash = current;
+}
+$("readingClose").title = $("readingClose").ariaLabel = T.reportClose;
+$("readingPick").title = $("readingPick").ariaLabel = T.reportPick;
+$("readingOut").title = $("readingOut").ariaLabel = T.reportOut;
+$("readingClose").addEventListener("click", () => closeReport());
+$("readingPick").addEventListener("change", (event) => { location.replace(`#${encodeURIComponent(current)}/report/${event.target.value}`); });
+window.addEventListener("message", (event) => {  // a post's number touched in the report: that post, on the board; or words to copy
+  if (!readingFrame || event.source !== readingFrame.contentWindow || !event.data) return;
+  if (event.data.orreryBoardClose === true) return closeReport();
+  if (typeof event.data.orreryBoardCopy === "string") {
+    const words = event.data.orreryBoardCopy.slice(0, 4000);
+    copyText(words).then(() => toast(`${T.copied} · ${words}`), () => window.prompt(T.copyFailed, words));  // no leave to copy: they can be taken by hand
+    return;
+  }
+  if (!Number.isInteger(event.data.orreryBoardPost)) return;
+  const id = String(event.data.orreryBoardPost);
+  let left = 200;
+  const go = () => $("reading").hidden && drawnBoard === current ? goToPost(id) : left-- > 0 && setTimeout(go, 50);
+  closeReport();
+  setTimeout(go, 0);  // once the board is there
+});
+
 function renderStrip(data) {
   const b = data.board, plan = data.plan, settled = roundsSettled(data);
-  const sig = JSON.stringify([b, data.goal, data.overlaps, data.rounds, settled, plan && plan.version, plan && plan.tasks.map((t) => t.status)]);
+  reports = data.reports || [];
+  showReport();
+  const still = data.standstill && data.standstill.still ? data.standstill : null;
+  const sig = JSON.stringify([b, data.goal, data.overlaps, data.rounds, reports, settled, plan && plan.version, plan && plan.tasks.map((t) => t.status), still && [still.since, still.open]]);
   if (drawn.strip === sig) return;
   drawn.strip = sig;
   $("goal").textContent = data.goal || "";
@@ -1405,16 +1706,19 @@ function renderStrip(data) {
     b.coordinator ? `<span class="fact"><button type="button" class="person" data-copy="${esc(b.coordinator)}" title="${esc(T.copyName)}">${face(b.coordinator, "mini")}<span>${esc(b.coordinator)}</span></button><span class="lbl">${T.coordinator}</span></span>` : "",
     b.dir ? `<span class="fact">${icon("folder")}<button type="button" class="path" data-copy="${esc(b.dir)}" title="${esc(b.dir)} · ${esc(T.copyText)}">${esc(home)}</button></span>` : "",
     b.topic ? `<span class="fact">${icon("mail")}<button type="button" class="path" data-copy="${esc(b.topic)}" title="topic · ${esc(T.copyText)}">${esc(b.topic)}</button></span>` : "",
-    closedFact(b.closed) || roundsFact(data.rounds, settled)
+    reportFact(reports),
+    closedFact(b.closed),  // a closed board has no rounds, but a watcher that needs someone still says so
+    !b.closed || (data.rounds && data.rounds.watcher && data.rounds.watcher.attention) ? roundsFact(data.rounds, settled) : ""
   ].join("");
   const live = plan ? plan.tasks.filter((t) => t.status !== "dropped") : [];
   const done = live.filter((t) => t.status === "done").length;
   $("progress").hidden = !live.length;
   $("progress").innerHTML = live.length ? `<div class="big">${done}<span>/${live.length}</span></div>
     <span class="meter"><i style="width: ${Math.round(done / live.length * 100)}%"></i></span><div class="cap">${T.doneTasks}${plan.version ? ` · ${T.plan} v${Number(plan.version)}` : ""}</div>` : "";
-  const overlaps = data.overlaps || [];
-  $("overlaps").hidden = !overlaps.length;
-  $("overlaps").innerHTML = overlaps.map((o) => `${icon("warning")}<span>${T.overlap}: ${esc(o.members[0])} (${esc(o.paths[0])}) ↔ ${esc(o.members[1])} (${esc(o.paths[1])})</span>`).join("<br>");
+  const warns = (data.overlaps || []).map((o) => `${T.overlap}: ${esc(o.members[0])} (${esc(o.paths[0])}) ↔ ${esc(o.members[1])} (${esc(o.paths[1])})`);
+  if (still) warns.unshift(esc(T.standstill.replace("{t}", stamp(new Date(still.since * 1000).toISOString())).replace("{n}", still.open).replace("{s}", still.open === 1 ? " is" : "s are")));
+  $("overlaps").hidden = !warns.length;
+  $("overlaps").innerHTML = warns.map((words) => `${icon("warning")}<span>${words}</span>`).join("<br>");
 }
 
 // ── plan ──
@@ -1435,10 +1739,15 @@ function describeEdit(e) {
   return `${label}: ` + fields.map((f) => `${T["fld_" + f] || esc(f)} ${shown(f, b[f])} → ${shown(f, a[f])}`).join(", ");
 }
 
+function historyPost(e, board) {
+  const moved = board.rebound || {}, number = Number(e.post);
+  if ((moved.id || moved.to) !== e.post_mail) return `#${number} (${T.oldMail})`;
+  return `<button type="button" class="ref" data-post="${number}">#${number}</button>`;
+}
+
 function describeEntry(e) {
   if (e.kind === "baseline") return T.h_baseline;
-  if (e.kind === "link") return `v${Number(e.version)} ${T.announced} <button type="button" class="ref" data-post="${Number(e.post)}">#${Number(e.post)}</button>`;
-  if (e.kind === "unlink") return `v${Number(e.version)} ${T.untied} <button type="button" class="ref" data-post="${Number(e.post)}">#${Number(e.post)}</button>`;
+  if (e.kind === "link" || e.kind === "unlink") return `v${Number(e.version)} ${e.kind === "link" ? T.announced : T.untied}`;
   if (e.kind === "init") return T.h_init;
   return (e.edits || []).map(describeEdit).join("; ") || "-";
 }
@@ -1509,9 +1818,11 @@ function renderRuns(data) {
 // The plan now (dropped tasks stay, struck through) and every change to it, newest first.
 function renderPlan(data) {
   const plan = data.plan, history = data.plan_history || [];
-  const sig = JSON.stringify([plan, history, data.decisions, Math.floor(Date.now() / 60000)]);  // the minute: ETAs turn late
-  if (drawn.plan === sig) return;
-  drawn.plan = sig;
+  // The same plan object means the server said nothing changed: a big plan need not be written out each time to tell.
+  const minute = Math.floor(Date.now() / 60000);  // the minute: ETAs turn late
+  const move = JSON.stringify(data.board.rebound);
+  if (drawn.plan && drawn.plan.of === plan && drawn.plan.minute === minute && drawn.plan.move === move) return;
+  drawn.plan = { of: plan, minute, move };
   const open = (tasks) => tasks.filter((t) => t.status !== "dropped");
   const live = plan ? open(plan.tasks) : [], done = live.filter((t) => t.status === "done").length;
   $("planTag").textContent = plan && plan.version ? `v${Number(plan.version)}` + (live.length ? ` · ${done}/${live.length}` : "") : "";
@@ -1544,7 +1855,7 @@ function renderPlan(data) {
   const asks = asked.length ? `<section class="asks" id="asks"><h4>${T.ownersCall} <span class="tag">${asked.length}</span></h4>${asked.map((task) =>
     `<button type="button" class="ask" data-task="${esc(task.id)}"><span class="tid">${esc(task.id)}</span><span class="tt">${esc(task.title || "")}</span>${task.needs !== "owner" ? ` <span class="tag">${esc(T.needsWho.replace("{who}", task.needs))}</span>` : ""}</button>`).join("")}</section>` : "";
   const revised = plan && plan.revised_at ? `<div class="plan-meta">${T.revised} ${stamp(plan.revised_at)} · ${esc(plan.revised_by || "?")}${plan.revision_why ? " — " + esc(plan.revision_why) : ""}</div>` : "";
-  const log = history.map((e) => `<li class="${e.bumped || e.joined ? "" : "minor"}">${e.bumped || e.joined ? `<span class="v">v${Number(e.version)}</span>` : ""}<span class="at">${stamp(e.at)}</span>${esc(e.by || "?")} — ${describeEntry(e)}${e.why ? ` <span class="why">(${T.why}: ${esc(e.why)})</span>` : ""}${e.post ? ` <button type="button" class="ref" data-post="${Number(e.post)}">#${Number(e.post)}</button>` : ""}</li>`).join("");
+  const log = history.map((e) => `<li class="${e.bumped || e.joined ? "" : "minor"}">${e.bumped || e.joined ? `<span class="v">v${Number(e.version)}</span>` : ""}<span class="at">${stamp(e.at)}</span>${esc(e.by || "?")} — ${describeEntry(e)}${e.why ? ` <span class="why">(${T.why}: ${esc(e.why)})</span>` : ""}${e.post ? ` ${historyPost(e, data.board)}` : ""}</li>`).join("");
   const decided = (data.decisions || []).map((d) => `<div class="decision">${esc(d.quote).replace(/\n/g, "<br>")}${d.note ? `<span class="dnote">${esc(d.note)}${d.amended_at ? ` · ${esc(T.corrected)} ${stamp(d.amended_at)}` : ""}</span>` : ""}<span class="who">${esc(d.by || "")} · ${esc(d.id || "")} · ${stamp(d.at)}</span></div>`).join("");
   const decisions = decided ? details("decisions", "decisions", `${T.decisions} <span class="tag">${data.decisions.length}</span>`, decided) : "";
   $("plan").innerHTML = asks + decisions + (cards ? revised + cards : `<div class="empty">${T.planEmpty}</div>`)
@@ -1601,21 +1912,23 @@ let forYouSince = null, forYouAll = false, forYouOpened = new Set();
 const gist = (body) => String(body || "").replace(/```[\s\S]*?```/g, " ").replace(/[`*#>_]/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
 function renderForYou() {
   const shelf = $("forYouShelf"), query = $("search").value.trim();
-  const mine = posts.filter((p) => forOwner(p)).sort((a, b) => Number(b.id) - Number(a.id));
+  const mine = posts.filter((p) => forOwner(p)).sort((a, b) => Number(b.id) - Number(a.id)), papers = reports.filter((r) => isFresh(current, r));  // new reports stand first
   const since = forYouSince ?? Number(store.get(seenKey()) || 0), folded = store.get("fy-folded." + current) === "1";
-  const sig = JSON.stringify([mine.map((p) => p.id), since, forYouAll, folded, query, current, [...forYouOpened]]);
+  const sig = JSON.stringify([mine.map((p) => p.id), papers, since, forYouAll, folded, query, current, [...forYouOpened]]);
   if (drawn.forYou === sig) return;
   drawn.forYou = sig;
-  shelf.hidden = !mine.length || Boolean(query);
+  shelf.hidden = !(mine.length || papers.length) || Boolean(query);
   if (shelf.hidden) return;
   const isNew = (p) => Number(p.id) > since && !forYouOpened.has(Number(p.id));
-  const fresh = mine.filter(isNew).length, shown = forYouAll ? mine : mine.slice(0, 5);
+  const fresh = mine.filter(isNew).length + papers.length, shown = forYouAll ? mine : mine.slice(0, 5);
+  const paper = (r) => `<li><button type="button" class="fy-row new" data-report="${esc(r.id)}"><span class="fy-dot"></span><span class="fy-subj"><span class="rc-kind k-${kindOf(r)}">${esc(T["kind_" + kindOf(r)])}</span>${esc(r.title)}</span>
+    <span class="fy-when">${esc(stamp(r.at))}</span></button></li>`;
   const row = (p) => `<li><button type="button" class="fy-row${isNew(p) ? " new" : ""}" data-post="${Number(p.id)}">
     <span class="fy-dot"></span><span class="fy-subj"><span class="fy-from">${face(p.sender, "mini")}${esc(p.sender || "")}</span>${subjectParts(p.subject, ["owner"])}</span>
     <span class="fy-when">${esc(when(p))}</span><span class="fy-gist">${esc(gist(p.body))}</span></button></li>`;
-  shelf.innerHTML = `<div class="fy-head">${icon("mail")}<h4>${T.fyTitle}</h4><span class="tag">${mine.length}${fresh ? " · " + esc(T.fyNew.replace("{n}", fresh)) : ""}</span>
+  shelf.innerHTML = `<div class="fy-head">${icon("mail")}<h4>${T.fyTitle}</h4><span class="tag">${mine.length + papers.length}${fresh ? " · " + esc(T.fyNew.replace("{n}", fresh)) : ""}</span>
       <button type="button" class="fy-fold" data-fy="fold">${folded ? T.fyShow : T.fyHide}</button></div>`
-    + (folded ? "" : `<ul class="fy-list">${shown.map(row).join("")}</ul>`
+    + (folded ? "" : `<ul class="fy-list">${papers.map(paper).join("")}${shown.map(row).join("")}</ul>`
        + (mine.length > 5 ? `<button type="button" class="fy-more" data-fy="all">${forYouAll ? T.fyFewer : esc(T.fyAll.replace("{n}", mine.length))}</button>` : ""));
 }
 function markForYouSeen() {
@@ -1623,6 +1936,7 @@ function markForYouSeen() {
   const seen = Number(store.get(seenKey()) || 0), mine = posts.filter((p) => forOwner(p));
   forYouSince = forYouSince ?? seen;
   store.set(seenKey(), String(Math.max(seen, ...mine.map((p) => Number(p.id)))));
+  if (reports.length) store.set("seen-reports." + current, reports[0].at);
   paintForYou();
 }
 function openForYou() {
@@ -1642,12 +1956,17 @@ function forOwner(p) {
   return /^\s*(\[[^\]]*\]\s*)*\[owner\]/i.test(String(p.subject || "")) && !p.outside;
 }
 
-function seenKey() { return "seen." + current; }
+// What the owner has seen goes by the posts' numbers. A board moved to another Mail (rebind) has other numbers: it starts anew.
+function seenKey() {
+  const moved = lastBoard && lastBoard.board.name === current && lastBoard.board.rebound;
+  return "seen." + current + (moved && moved.to ? "." + (moved.id || moved.to) : "");
+}
 
 function paintForYou() {
   const seen = Number(store.get(seenKey()) || 0), unseen = posts.filter((p) => forOwner(p) && Number(p.id) > seen);
-  $("forYou").hidden = !unseen.length;
-  $("forYouCount").textContent = unseen.length;
+  const papers = reports.filter((r) => isFresh(current, r) && !((store.get("seen-reports." + current) || "") >= r.at));
+  $("forYou").hidden = !(unseen.length + papers.length);
+  $("forYouCount").textContent = unseen.length + papers.length;
 }
 
 function postItem(p) {
@@ -1784,17 +2103,17 @@ function copyText(text) {
 
 // On a phone the tabs share the page's scroll, so each tab keeps its own place: a tab opens at the top the first time
 // and where it was left after that, never where another tab was.
-const tabScroll = {};
+const tabScroll = {}, VIEWS = ["plan", "runs", "reports"];  // what the plan's column shows
 function showTab(tab) {
   const was = $("grid").dataset.tab, phone = matchMedia("(max-width: 819px)").matches;
   if (phone && was !== tab) tabScroll[was] = scrollY;
   $("grid").dataset.tab = tab;
   document.querySelectorAll("[data-tab-btn]").forEach((b) => {
-    const on = b.closest(".switch") ? b.dataset.tabBtn === (["plan", "runs"].includes(tab) ? tab : "posts") : b.dataset.tabBtn === tab;
+    const on = b.closest(".switch") ? b.dataset.tabBtn === (VIEWS.includes(tab) ? tab : "posts") : b.dataset.tabBtn === tab;
     b.setAttribute("aria-selected", String(on));
   });
   store.set("tab", tab);
-  if (tab === "plan" || tab === "runs") showView(tab);
+  if (VIEWS.includes(tab)) showView(tab);
   measurePosts();
   if (phone && was !== tab) scrollTo(0, tabScroll[tab] || 0);
   pillAt(tab);
@@ -1852,7 +2171,11 @@ document.querySelectorAll(".resizer").forEach((handle) => {
 // pace, while the next tab's pane slides in; a short drag springs back, and past the first or the last tab the pane
 // only gives a little. A drag that starts at a screen edge (the browser's own back gesture), in code or on a menu,
 // or that runs mostly up or down, is left to the browser.
-const TABS = ["members", "posts", "plan", "runs"], PANES = { members: ".col.roster", posts: ".col.posts", plan: ".col.plan", runs: ".col.plan" };
+const TABS = ["members", "posts", "plan", "runs", "reports"], PANES = { members: ".col.roster", posts: ".col.posts", plan: ".col.plan", runs: ".col.plan", reports: ".col.plan" };
+const beside = (dx) => {  // the tab a drag that way leads to; the reports' one only where there are some
+  const next = TABS[TABS.indexOf($("grid").dataset.tab) + (dx < 0 ? 1 : -1)];
+  return next === "reports" && $("tabReports").hidden ? undefined : next;
+};
 const stillMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let drag = null;
 const paneOf = (tab) => document.querySelector(PANES[tab]);
@@ -1903,7 +2226,7 @@ $("grid").addEventListener("touchmove", (event) => {
     return;
   }
   if (event.cancelable) event.preventDefault();  // the page holds still while the pane follows the finger
-  const next = TABS[TABS.indexOf($("grid").dataset.tab) + (dx < 0 ? 1 : -1)];
+  const next = beside(dx);
   slide(drag.pane, next ? dx : dx * .25, 0);
   pillAt($("grid").dataset.tab, next, Math.min(1, Math.abs(dx) / pageWidth()), false);
   hint(next, dx);
@@ -1929,7 +2252,7 @@ function letGo(event) {
   if (!held || held.axis !== "x" || !touch) return;
   const dx = touch.clientX - held.x, [then, from] = held.trail[0];
   const speed = (touch.clientX - from) / Math.max(1, Date.now() - then);  // px per ms over the last moves
-  const next = TABS[TABS.indexOf($("grid").dataset.tab) + (dx < 0 ? 1 : -1)];
+  const next = beside(dx);
   const flick = Math.abs(speed) > .45 && Math.abs(dx) > 30 && Math.sign(speed) === Math.sign(dx);
   const width = pageWidth();
   if (!next || !(flick || Math.abs(dx) > width * .3)) {
@@ -2020,7 +2343,7 @@ if (window.ResizeObserver) {
 function showView(view) {
   $("grid").dataset.view = view;
   document.querySelectorAll("[data-view-btn]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.viewBtn === view)));
-  if (["plan", "runs"].includes($("grid").dataset.tab) && $("grid").dataset.tab !== view) showTab(view);
+  if (VIEWS.includes($("grid").dataset.tab) && $("grid").dataset.tab !== view) showTab(view);
   store.set("view", view);
   paintTops();
 }
@@ -2042,10 +2365,14 @@ function goToPost(id) {
 
 document.addEventListener("click", (event) => {
   if (!$("boardMenu").hidden && !event.target.closest("#pick")) openMenu(false);
-  const target = event.target.closest("[data-karte], [data-copy], [data-toggle], [data-expand], [data-post], [data-tab-btn], [data-view-btn], [data-board], [data-home], [data-task]");
+  const target = event.target.closest("[data-report], [data-karte], [data-copy], [data-toggle], [data-expand], [data-post], [data-tab-btn], [data-view-btn], [data-board], [data-home], [data-task]");
   if (!target) return;
   const data = target.dataset;
-  if (data.karte) {
+  if (data.report) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey) return;  // a card is a link: a new tab, as the browser has it
+    event.preventDefault();
+    openReport(data.report);
+  } else if (data.karte) {
     openKarte(data.karte, target);
   } else if (data.copy !== undefined) {
     event.preventDefault();
@@ -2068,7 +2395,7 @@ document.addEventListener("click", (event) => {
   } else if (data.viewBtn) {
     showView(data.viewBtn);
   } else if (data.task) {
-    if ($("grid").dataset.view === "runs") showView("plan");
+    if ($("grid").dataset.view !== "plan") showView("plan");
     const row = document.getElementById("task-" + data.task);
     if (row) {
       for (let fold = row.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
@@ -2144,7 +2471,8 @@ $("karteBack").addEventListener("click", (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && karteFor) { event.stopPropagation(); closeKarte(); }
+  if (event.key === "Escape" && !$("reading").hidden) { event.stopPropagation(); closeReport(); }
+  else if (event.key === "Escape" && karteFor) { event.stopPropagation(); closeKarte(); }
   else if (event.key === "Escape" && !$("usageBack").hidden) { event.stopPropagation(); closeUsage(); }
 }, true);
 $("usageChip").addEventListener("click", openUsage);
@@ -2202,7 +2530,7 @@ swipeAway($("usagePanel"), closeUsage, () => !$("usageBack").hidden && current);
 document.addEventListener("error", (event) => {
   const img = event.target;
   if (img.tagName !== "IMG") return;
-  if (img.dataset.face) faceless.add(img.dataset.face);
+  if (img.dataset.face) faceless.set(img.dataset.face, Date.now());
   img.remove();
 }, true);
 document.addEventListener("load", (event) => {
@@ -2212,6 +2540,7 @@ document.addEventListener("load", (event) => {
 $("forYou").addEventListener("click", openForYou);
 $("forYouShelf").addEventListener("click", (event) => {
   const row = event.target.closest(".fy-row");
+  if (row && row.dataset.report) return;  // it opens through its data-report, and is read then
   if (row) {  // the post itself opens through its data-post; its dot goes once the click is through
     forYouOpened.add(Number(row.dataset.post));
     markForYouSeen();
@@ -2258,6 +2587,7 @@ $("theme").addEventListener("click", () => {
   document.documentElement.dataset.theme = next;
   store.set("theme", next);
   paintTheme();
+  showReport();
 });
 matchMedia("(prefers-color-scheme: light)").addEventListener("change", paintTheme);
 
@@ -2303,9 +2633,14 @@ async function refreshOnce() {
   try {
     if (current) await refreshBoard();
     else {
-      const data = await get("/api/boards");
+      const data = await get("/api/boards"), wanted = hashName();
       viewerMeta = data.viewer || viewerMeta;
-      renderIndex(boards = sortBoards(data.boards));
+      boards = sortBoards(data.boards);
+      if (boards.some((b) => b.name === wanted && !b.error)) {  // named in the address, and it can be read now
+        chooseBoard(wanted);  // (it could not when the page opened): its refresh runs right after this one
+        return;
+      }
+      renderIndex(boards);
     }
     renderUsage();  // the chip goes with the page of boards; a board's page reads the limits below
     clock.textContent = new Date().toTimeString().slice(0, 8);
@@ -2344,9 +2679,24 @@ function loading(name) {
 async function refreshBoard() {
   const shown = current, name = encodeURIComponent(current);
   if (drawnBoard !== shown) loading(shown);
-  const [board, found] = await Promise.all([get(`/api/board?name=${name}`), get(`/api/posts?name=${name}`)]);
+  // What moves (the members, the rounds, the runs) and what hardly does (the plan, the decisions) come apart, so that a
+  // busy member does not bring the whole plan along every 10 s.
+  const [now, record, found] = await Promise.all([get(`/api/board?name=${name}&part=now`), get(`/api/board?name=${name}&part=record`),
+                                                  get(`/api/posts?name=${name}`)]);
   if (current !== shown) return;  // another board was chosen meanwhile: the refresh after this one draws it
+  const board = Object.assign({}, record, now, record.plan ? { goal: record.plan.goal } : {});  // the goal and the plan of one moment
+  const previousKey = seenKey();
   lastBoard = board;
+  if (previousKey !== seenKey()) {  // rebind can happen with the shelf open
+    forYouSince = null;
+    forYouAll = false;
+    forYouOpened.clear();
+    expanded.clear();
+    delete drawn.forYou;
+    delete drawn.members;
+    delete drawn.karte;
+    if (readingFrame) { readingFrame.remove(); readingFrame = null; }  // reopen it against this Mail
+  }
   if (found !== postsFound) {  // the same object: the server said 304, nothing to compare or index again
     postsFound = found;
     posts = found.posts.concat(found.outside || []).sort((a, b) => (b.ts_unix || 0) - (a.ts_unix || 0));
@@ -2360,6 +2710,7 @@ async function refreshBoard() {
   renderMembers(board);
   renderPlan(board);
   renderRuns(board);
+  renderReports(board);
   renderPosts();
   paintForYou();
   renderForYou();
@@ -2410,10 +2761,19 @@ function renderIndex(list) {
   $("index").innerHTML = html;
 }
 
-function goHome() {
+// What was searched for and scrolled to is the board's before.
+function newPage() {
   closeKarte();
   closeUsage();
+  clearTimeout(searchTimer);
+  $("search").value = "";
+  Object.keys(tabScroll).forEach((key) => delete tabScroll[key]);
+}
+
+function goHome() {
+  newPage();
   current = null;
+  showReport();
   showBoardName();
   Object.keys(drawn).forEach((key) => delete drawn[key]);
   window.scrollTo(0, 0);
@@ -2421,9 +2781,9 @@ function goHome() {
 }
 
 function chooseBoard(name) {
-  closeKarte();
-  closeUsage();
+  newPage();
   current = name;
+  showReport();
   postsQuery = null;  // a board drawn for the first time gets its posts a slice at a time
   window.scrollTo(0, 0);
   forYouSince = null;
@@ -2443,6 +2803,7 @@ $("t-members").textContent = T.members;
 $("t-posts").textContent = T.posts;
 $("t-plan").textContent = T.plan;
 $("t-runs").textContent = T.runs;
+$("t-reports").textContent = T.reports;
 document.querySelectorAll(".resizer").forEach((handle) => { handle.title = handle.ariaLabel = T.resizeTitle; });
 $("t-runs").title = T.runsTitle;
 document.querySelectorAll("[data-view-btn]").forEach((b) => { b.textContent = T[b.dataset.viewBtn]; });
@@ -2474,8 +2835,8 @@ document.querySelectorAll("[data-tab-btn]").forEach((b) => {
   span ? (span.textContent = label) : (b.textContent = label);
 });
 paintTheme();
-showView(store.get("view") === "runs" ? "runs" : "plan");
-showTab(["members", "posts", "plan", "runs"].includes(store.get("tab")) ? store.get("tab") : "members");
+showView(VIEWS.includes(store.get("view")) ? store.get("view") : "plan");
+showTab(TABS.includes(store.get("tab")) ? store.get("tab") : "members");
 $("search").addEventListener("input", () => {  // typing runs on; the list follows once the keys pause
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { renderPosts(); renderForYou(); }, 150);
@@ -2508,7 +2869,7 @@ document.addEventListener("keydown", (event) => {
 window.addEventListener("hashchange", async () => {
   const wanted = hashName();
   if (!wanted) { if (current) goHome(); return; }
-  if (wanted === current) return;
+  if (wanted === current) return showReport();
   if (!boards.some((b) => b.name === wanted)) {  // a board made after the page opened: look again
     try { boards = sortBoards((await get("/api/boards")).boards); } catch (error) { return; }
   }

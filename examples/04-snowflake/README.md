@@ -29,7 +29,7 @@
 
 ## 1. 用意するもの
 
-- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること），orrery-board（リポジトリの `./install.sh`）．
+- ORRERY と ORRERY Telemetry（ダッシュボードと ORRERY Mail が動いていること），orrery-board（リポジトリの `./install.sh`．入れたら `orrery-board mail-wake on` を一度）．
 - 窓口役にする agent 1 体．**定期実行を使える agent が望ましい**です（Claude Code の CronCreate，Antigravity の定期実行など）．使えなければ，起きている間の見回りに切り替えるよう依頼文に書いてあります．
 - 実行役 3 体ぶんのモデル．ORRERY の子として作れるものなら，ローカルのモデルでも Claude や Codex でもかまいません．
 - Python 3 と ffmpeg（libx264 つき）．計算は CPU だけで，長い計算を同時に 3 本（1 本 1 コア）まで流します．
