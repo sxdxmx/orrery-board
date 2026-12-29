@@ -2729,7 +2729,7 @@ def test_a_member_hears_of_its_runs_ends_in_the_answer_to_its_own_command(env, t
 
 
 def test_version_posts_beyond_the_limit_and_a_refused_ps(env, tmp_path):
-    assert board(env, "--version").stdout.strip() == "orrery-board 0.3.0"
+    assert board(env, "--version").stdout.strip() == "orrery-board 0.4.0"
     work, fake = team(env, tmp_path)
     for number, minutes in ((9901, 30), (9902, 20), (9903, 10)):
         fake.messages += post_rows(number, "AceAlpha", {"BoldBeta": "to", "CoolChief": "bcc"}, "[demo] @BoldBeta n%d" % number, "x", minutes)
