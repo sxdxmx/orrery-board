@@ -1,0 +1,19 @@
+{
+ "steps": [
+  {
+   "type": "current",
+   "current_A": 2.5,
+   "duration_s": 1800
+  },
+  {
+   "type": "rest",
+   "duration_s": 600
+  },
+  {
+   "type": "current",
+   "current_A": -2.5,
+   "duration_s": 3600,
+   "stop_voltage_V": 4.2
+  }
+ ]
+}

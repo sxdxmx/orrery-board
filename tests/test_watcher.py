@@ -1384,6 +1384,30 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(w.Stop, "board-changed-during-scan"):
                 w.scan(b, "demo", self.cfg)
 
+    def test_watcher_tracks_only_named_requests_in_broadcasts_until_ack(self):
+        b = self.demo_board()
+        members = b.load.return_value[2]
+        items, rows, _, _, _ = b.scan_rounds.return_value
+        posts = [dict(id=n, ts_unix=6000+n, sender="Alpha", subject="[demo] @all " + text,
+                      recipients={"Beta": {"kind": "to"}})
+                 for n, text in ((44, "@Beta second"), (43, "notice"), (42, "@Beta first"), (41, "notice"))]
+
+        def scan(*acked):
+            waiting = BOARD.unanswered_map(members, posts, now_ts=10000, acked={("Beta", str(n)) for n in acked})
+            rows[1]["missed"] = waiting.get("Beta")
+            rows[1]["flags"] = [dict(waiting["Beta"], code="unanswered")] if waiting else []
+            with patch.object(BOARD, "board_dir", return_value=b.load.return_value[0]):
+                items[:] = BOARD.round_items("demo", "Alpha", members, rows, [], set())
+            found, _, _, retained = w.scan(b, "demo", self.cfg)
+            return [e["ids"] for e in found.values() if e["code"] == "unanswered"], retained
+
+        ids, retained = scan()
+        self.assertEqual(ids, [[42, 44]])
+        self.assertEqual({k for k in retained if ":unanswered:" in k},
+                         {"Beta:unanswered:post:42", "Beta:unanswered:post:44"})
+        self.assertEqual(scan(42)[0], [[44]])
+        self.assertEqual(scan(42, 44)[0], [])
+
     def test_work_does_not_resolve_or_repeat_the_same_unanswered_post(self):
         b = self.demo_board()
         items, rows, live, _, _ = b.scan_rounds.return_value
@@ -1812,6 +1836,18 @@ class Tests(unittest.TestCase):
                 self.d["events"].clear()
                 self.matter(code)
                 self.assertEqual(self.go(100), {"Alpha": [code]})
+
+    def test_rules_changed_waits_for_another_notice_to_the_coordinator(self):
+        b = self.demo_board()
+        folder, _, members, _ = b.load.return_value
+        items, rows, _, _, _ = b.scan_rounds.return_value
+        rows[0]["flags"] = [{"code": "rules_changed", "since": "12:00"}]
+        with patch.object(BOARD, "board_dir", return_value=folder):
+            items[:] = BOARD.round_items("demo", "Alpha", members, rows, [], set(), "Alpha")
+        self.obs, self.ready, _, _ = w.scan(b, "demo", self.cfg)
+        [key] = self.obs
+        self.assertEqual(self.obs[key]["route"], "coordinator")
+        self.assertEqual(self.along(1000), [key])  # no wake on its own, then with a matter that does wake it
 
     def test_the_coordinator_is_not_woken_for_a_small_matter_alone(self):
         """On 12-23 nine of the eighteen notices that woke a coordinator held nothing else."""
@@ -5031,6 +5067,175 @@ class Tests(unittest.TestCase):
             b.live_states.return_value["Beta"].update(dict(act_state="wait"), **more)
         return b, look, forget, lambda: {e["code"]: (e["id"], e["state"]) for e in self.d["events"].values() if e["agent"] == "Beta"}
 
+    def weekly_stop(self, direct=True):
+        """The clock and dashboard are fixtures. Use the actual bucket selection and resume decision."""
+        b, look, forget, matters = self.stopped_team(program="claude-code", model="Opus 5.5", stall_reset="2026-12-27 14:00 JST")
+        row = b.live_states.return_value["Beta"]
+        reset = BOARD.limit_reset(row)
+        row.update(stall_at=reset-43620, last_active=reset-43620)  # 01:53
+        if not direct:
+            self.cfg["targets"].pop("Beta")
+            self.d["targets"].pop("Beta")
+        b.quota_of = BOARD.quota_of
+        b.limits_back = lambda live, members: BOARD.limits_back(live, b.load.return_value[2])
+        b.rows_of_mail = lambda board, rows: rows
+        b.run_flags, b.resting_since, b.member_runs = BOARD.run_flags, BOARD.resting_since, BOARD.member_runs
+        b.live_states.return_value["Alpha"]["last_active"] = 3000
+        week = dict(id="seven_day", remaining_percent=4, used_percent=96, resets_at=reset,
+                    value_status="current", observed_at=reset-40900, unrelated="omit me")
+        five = dict(week, id="five_hour", remaining_percent=80, used_percent=20, resets_at=reset-30000)
+        data = dict(providers=[dict(provider="claude", status="ok", buckets=[five, week, dict(week, id="model-fable")])])
+        cache = patch.dict(BOARD.QUOTAS_KEPT, at=time.monotonic(), data=data)
+        cache.start()
+        self.addCleanup(cache.stop)
+        return b, look, forget, matters, row, reset, five, week
+
+    def test_a_weekly_stop_ignores_three_or_four_percent_on_both_routes(self):
+        for direct in (True, False):
+            with self.subTest(direct=direct):
+                self.setUp()
+                b, look, _, matters, row, reset, five, week = self.weekly_stop(direct)
+                for n in range(12):
+                    now = reset - 40800 + n * 3600  # 02:40 to 13:40
+                    five.update(observed_at=now - 5, resets_at=now + 7200)
+                    week.update(observed_at=now - 5, remaining_percent=3 + n % 2, used_percent=97 - n % 2)
+                    self.assertEqual(look(now), [])
+                    self.assertNotIn("limit_over", matters())
+                self.assertFalse(self.d.get("limit_sent"))
+                self.assertEqual(look(reset + 89), [])
+                self.assertEqual(look(reset + 90), [("Beta" if direct else "Alpha", {"limit_over": 1})])
+
+    def test_a_dated_reset_gets_one_delivery_even_after_three_early_notices(self):
+        for direct in (True, False):
+            with self.subTest(direct=direct):
+                self.setUp()
+                b, look, forget, matters, row, reset, five, week = self.weekly_stop(direct)
+                self.d["limit_sent"] = {"Beta": [reset - dt for dt in (15660, 12540, 8160)]}
+                self.assertEqual(look(reset - 30), [])
+                forget()  # incoming mail hid the stop, so the watcher's own record has to carry it
+                self.assertEqual(look(reset + 120), [("Beta" if direct else "Alpha", {"limit_over": 1})])
+                self.assertEqual(look(reset + 121), [])
+                self.assertEqual(matters()["limit_over"][1], "sent")
+                self.assertEqual(look(reset + 181), [("Alpha", {"limit_over": 1})] if direct else [])
+                self.assertEqual(look(reset + 242), [])
+                self.assertEqual(matters()["limit_over"][1], "owner")
+                self.assertEqual(sum(h["state"] == "sent" for h in self.d["history"] if h.get("code") == "limit_over"), 1)
+
+    def test_a_ticket_that_leaves_the_weeks_reset_is_told_and_so_is_a_second_one(self):
+        for direct in (True, False):
+            with self.subTest(direct=direct):
+                self.setUp()
+                b, look, _, matters, row, reset, five, week = self.weekly_stop(direct)
+                word = [("Beta" if direct else "Alpha", {"limit_over": 1})]
+                at = reset - 4 * 86400
+                row.update(stall_at=at - 1680, last_active=at - 1680)
+                five.update(observed_at=at - 5, resets_at=at + 17000)
+                week.update(observed_at=at - 5, remaining_percent=100, used_percent=0)  # its reset as quoted, as it was on 12-23
+                self.assertEqual(look(at), word)
+                # It went on for days, and used up the same week, which quotes the same reset.
+                row.update(stall_at=reset - 43620, last_active=reset - 43620)
+                week.update(observed_at=reset - 40000, remaining_percent=4, used_percent=96)
+                five.update(observed_at=reset - 40000)
+                self.assertEqual(look(reset - 39900), [])
+                week.update(remaining_percent=100, used_percent=0)
+                self.assertEqual(look(reset - 39800), word)
+
+    def test_a_limit_quoted_anew_at_every_try_goes_to_the_owner_after_three_words(self):
+        b, look, _, matters, row, reset, five, week = self.weekly_stop()
+        told = []
+        for n in range(5):  # refused each time till a quarter of an hour on
+            quoted = reset + n * 900
+            row.update(stall_at=quoted - 600, last_active=quoted - 600,
+                       stall_reset=time.strftime("%Y-%m-%d %H:%M JST", time.gmtime(quoted + 9 * 3600)))
+            told += look(quoted + 90)
+        self.assertEqual(told, [("Beta", {"limit_over": 1})] * 3)
+        self.assertEqual(matters()["limit_over"][1], "owner")
+
+    def test_a_missing_reading_does_not_hide_a_member_that_the_early_word_did_not_move(self):
+        b, look, _, matters, row, reset, five, week = self.weekly_stop()
+        at = reset - 40000
+        week.update(resets_at=reset + 604800)
+        self.assertEqual(look(at), [("Beta", {"limit_over": 1})])
+        week["value_status"] = "previous"
+        self.assertEqual(look(at + 30), [])
+        week["value_status"] = "current"
+        self.assertEqual(look(at + 61), [("Alpha", {"limit_over": 1})])  # its deadline went on
+
+    def test_a_ticket_starts_a_new_week_and_keeps_only_the_quota_readings_used(self):
+        b, look, _, _, row, reset, five, week = self.weekly_stop()
+        at = reset - 4 * 86400
+        row.update(stall_at=at - 600, last_active=at - 600)
+        five.update(observed_at=at-5, resets_at=at+12000)
+        week.update(observed_at=at-5, resets_at=at+7*86400, remaining_percent=100, used_percent=0)
+        self.assertEqual(look(at), [("Beta", {"limit_over": 1})])
+        self.assertEqual(look(at+20), [])
+        log = [h for h in w.read(self.path)["history"] if h.get("code") == "limit_over"]
+        self.assertEqual([h["state"] for h in log], ["detected", "sent"])
+        for h in log:
+            self.assertEqual(h["limit_reset"], reset)
+            self.assertEqual(h["limit_evidence"]["readings"], [
+                {k: v for k, v in bucket.items() if k != "unrelated"} for bucket in (five, week)])
+
+    def test_a_failed_early_return_is_not_repeated_on_the_same_reading(self):
+        for direct in (True, False):
+            with self.subTest(direct=direct):
+                self.setUp()
+                b, look, _, matters, row, reset, five, week = self.weekly_stop(direct)
+                word = [("Beta" if direct else "Alpha", {"limit_over": 1})]
+                at = reset-40000
+                week.update(resets_at=reset+604800, remaining_percent=99, used_percent=1)
+                self.assertEqual(look(at), word)
+                self.d = w.read(self.path)
+                for i in range(205):
+                    w.add_history(self.d, at=at+i, state="other")
+                row.update(stall_at=at+100, last_active=at+100)
+                five.update(observed_at=at+400, resets_at=at+7200)
+                week.update(observed_at=at+400)
+                self.assertEqual(look(at+500), [])
+                self.assertNotIn("limit_over", matters())
+                with patch.object(w.time, "time", return_value=at+600):
+                    self.assertEqual(w.news(b, "demo", self.d["targets"], stops=self.d["limit_stops"],
+                                            notices=self.d["limit_notices"]), set())
+                # A change only to the short window does not release the same weekly stop.
+                five["resets_at"] = reset+7200
+                self.assertEqual(look(at+700), [])
+                week["resets_at"] += 604800
+                self.assertEqual(look(at+800), word)
+                self.assertEqual(look(reset+90), word)
+
+
+    def test_a_pending_early_notice_preserves_the_deciding_reading_until_delivery_is_known(self):
+        b, look, _, _, row, reset, five, week = self.weekly_stop()
+        at = reset - 40000
+        week.update(resets_at=reset + 604800)
+        self.client.send.side_effect = TimeoutError()
+        with self.assertRaisesRegex(w.Stop, "uncertain-delivery"):
+            look(at)
+        self.d = w.read(self.path)
+        self.assertFalse(self.d.get("limit_notices"))
+        ref, = self.d["pending"]
+        week["resets_at"] += 604800
+        self.assertEqual(look(at + 120), [])
+        with patch.object(w.time, "time", return_value=at + 150):
+            w.resolve(NS(ref=ref, verdict="delivered", mid=123), self.d, self.path)
+            w.validate_patrol(self.d)
+            self.assertEqual(self.d["limit_notices"]["Beta"]["windows"], {"seven_day": reset + 604800})
+            with self.assertRaisesRegex(w.Stop, "invalid-limit-notices"):
+                w.validate_patrol(dict(self.d, limit_notices={"Beta": dict(reset=reset, stamp=at, windows={"weekly": "bad"})}))
+
+    def test_an_old_handoff_to_the_owner_cannot_swallow_the_actual_reset(self):
+        b, look, _, matters, _, reset, _, _ = self.weekly_stop()
+        key = "Beta:limit_over:%d" % reset
+        self.d["events"][w.digest([key, reset])] = dict(id="0123456789abcdef", code="limit_over", agent="Beta",
+            key=key, stamp=reset, action="continue", state="owner", route="direct", target="Alpha", since=reset+90)
+        self.d["limit_sent"] = {"Beta": [reset - dt for dt in (15000, 12000, 8200)]}
+        self.assertEqual(look(reset + 180), [("Beta", {"limit_over": 1})])
+        self.assertEqual(matters()["limit_over"][1], "sent")
+        self.d["events"].clear()  # temporarily unobservable after delivery
+        self.assertEqual(look(reset + 210), [])
+        self.assertEqual(look(reset + 8*3600), [])  # same reset even after the six-hour count expired
+
+
     def test_a_limit_stop_the_dashboard_forgets_holds_till_its_reset_and_then_its_member_is_told_to_go_on(self):
         """The dashboard says a member is stalled no more 24 hours on, or once a mail reaches it, though a week's limit holds
         (point 15 of the review plan, vvc 12-25): its matter was over, and it was taken for one at rest. Our record keeps the
@@ -5051,7 +5256,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.d["limit_stops"], {})
         # (the looks above ran on a clock of their own: the record's times are put back to now's before it is checked)
         kept = dict(self.d, events={}, history=[], last_attempt=None, last_scan=None, last_mail=None, last_ok=None, unread=None,
-                    unread_refs=None, limit_sent={}, seen_to={}, limit_stops={"Beta": {"until": week, "at": 4000, "reset": None}},
+                    unread_refs=None, limit_sent={}, limit_notices={}, seen_to={}, limit_stops={"Beta": {"until": week, "at": 4000, "reset": None}},
                     team_limit={"until": week})
         w.validate_patrol(kept)
         w.validate_patrol(dict(kept, team_limit={"until": week, "sticker_until": week - 1}))

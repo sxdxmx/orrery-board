@@ -402,6 +402,405 @@ def test_usage_reads_compressed_dsh_records(env, tmp_path):
     assert strata["total"] == 655
 
 
+def audit_stamp(second):
+    return "2024-01-01T00:00:%02dZ" % second
+
+
+def audit_call(second, name, command=None):
+    args = {"command": command} if command is not None else {"query": "not for display"}
+    return json.dumps({"type": "assistant", "timestamp": audit_stamp(second), "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "name": name, "id": "call-%d" % second, "input": args}]}})
+
+
+@pytest.fixture
+def audit_board(env, tmp_path):
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # keep the interpreter's import cache out of the file snapshot on macOS
+    chief, worker = tmp_path / "chief.jsonl", tmp_path / "worker.jsonl"
+    work, fake = team(env, tmp_path,
+                      live("CoolChief", harness_kind="claude", transcript_path=str(chief)),
+                      live("AceAlpha", harness_kind="dsh", transcript_path=str(worker)),
+                      live("BoldBeta", harness_kind="codex", transcript_path=str(chief)),
+                      live("OutsideOwl", harness_kind="claude", transcript_path=str(chief)))
+    folder = work / ".orrery-board" / "demo"
+    header = folder / "board.json"
+    data = json.loads(header.read_text())
+    data.update(created_at=audit_stamp(10), closed={"at": audit_stamp(50)})
+    header.write_text(json.dumps(data))
+    roster = folder / "members.json"
+    members = json.loads(roster.read_text())
+    members["members"]["AceAlpha"]["desired"] = "left"
+    roster.write_text(json.dumps(members))
+    fake.instance = WATCHED_INSTANCE
+    fake.calls.clear()
+    try:
+        yield SimpleNamespace(folder=folder, header=header, chief=chief, worker=worker, fake=fake)
+    finally:
+        fake.server.shutdown()
+        fake.server.server_close()
+
+
+def test_audit_lists_only_calls_on_the_roster_in_open_periods(env, audit_board):
+    case = audit_board
+    search = audit_call(10, "WebSearch")
+    case.chief.write_text("\n".join([
+        audit_call(9, "WebFetch"), search, search,
+        audit_call(20, "Bash", "ls; curl -s https://example.org && git fetch origin || git clone https://example.org/r"),
+        audit_call(30, "Bash", "git clone hidden"), audit_call(40, "Bash", "pip install numpy"),
+        audit_call(50, "WebFetch"), audit_call(51, "Bash", "wget after"),
+        json.dumps({"timestamp": audit_stamp(45), "message": {"role": "user", "content": [
+            {"type": "tool_result", "content": "curl example.org"}, {"type": "tool_use", "name": "WebFetch"}]}}),
+    ]) + "\n")
+    extra = case.chief.parent / "chief" / "subagents"
+    extra.mkdir(parents=True)
+    (extra / "child.jsonl").write_text(audit_call(15, "mcp__Web_fetch") + "\n")
+    header = json.loads(case.header.read_text())
+    header["closings"] = [{"at": audit_stamp(30), "reopened_at": audit_stamp(40)}]
+    case.header.write_text(json.dumps(header))
+    report = json.loads(board(env, "audit", "demo", "--json").stdout)
+    assert report["board"] == "demo" and report["not_counted"] == ["AceAlpha", "BoldBeta"]
+    assert [a["agent"] for a in report["agents"]] == ["CoolChief", "AceAlpha", "BoldBeta"]
+    chief = report["agents"][0]
+    assert chief["counted"] and chief["counts"] == {"web": 2, "git": 1, "download": 1, "package": 1}
+    assert [(r["file"], r["lines"]) for r in chief["records"]] == [("chief.jsonl", 9), ("child.jsonl", 1)]
+    assert [(e["tool"], e["command"]) for e in chief["events"]] == [
+        ("WebSearch", None), ("mcp__Web_fetch", None), ("Bash", "curl -s https://example.org"),
+        ("Bash", "git clone https://example.org/r"), ("Bash", "pip install numpy")]
+    assert [[datetime.datetime.fromisoformat(stamp).timestamp() - 1704067200 for stamp in gap] for gap in report["closed"]] == [[30, 40]]
+    text = board(env, "audit", "demo").stdout
+    assert text.count("left out, as the board was closed") == 1
+    assert "web 2" in text and "child.jsonl" in text and "not for display" not in text
+    assert len([line for line in text.splitlines() if "Bash" in line]) == 3
+    window = json.loads(board(env, "audit", "demo", "--since", "2024-01-01T09:00:20+09:00",
+                              "--until", audit_stamp(40), "--json").stdout)
+    assert window["agents"][0]["counts"] == {"git": 1, "download": 1} and window["closed"]
+    assert not json.loads(board(env, "audit", "demo", "--until", audit_stamp(30), "--json").stdout)["closed"]
+    for option in ("--since", "--until"):
+        assert board(env, "audit", "demo", option, "later", check=False).returncode
+    for since in (40, 41):  # an empty range would count nothing
+        assert board(env, "audit", "demo", "--since", audit_stamp(since), "--until", audit_stamp(40), check=False).returncode
+    assert board(env, "audit", "missing", check=False).returncode
+
+
+def test_audit_reads_a_whole_claude_record_and_counts_each_call_once(env, audit_board):
+    """As Claude Code writes them: what goes to the model is kept again without a time, a fork's record repeats the message
+    that started it, and the subagents of a workflow have a folder of their own."""
+    case, call = audit_board, audit_call(20, "WebSearch")
+    sent = json.dumps({"type": "api-request-blob", "message": json.loads(call)["message"]})
+    case.chief.write_text(call + "\n" + sent + "\n")
+    flow = case.chief.parent / "chief" / "subagents" / "workflows" / "wf_1"
+    flow.mkdir(parents=True)
+    (flow.parent.parent / "fork.jsonl").write_text(call + "\n")
+    (flow / "agent.jsonl").write_text(audit_call(21, "WebFetch") + "\n")
+    chief = json.loads(board(env, "audit", "demo", "--json").stdout)["agents"][0]
+    assert chief["counted"] and [event["tool"] for event in chief["events"]] == ["WebSearch", "WebFetch"]
+    assert [(r["file"], r["bad_lines"]) for r in chief["records"]] == [("chief.jsonl", 0), ("fork.jsonl", 0), ("agent.jsonl", 0)]
+
+
+def test_audit_marks_calls_outside_a_members_stay_on_the_roster(env, audit_board):
+    case = audit_board
+    case.chief.write_text("\n".join(audit_call(second, "WebSearch") for second in (12, 20, 28, 35, 42)) + "\n")
+    roster = case.folder / "members.json"
+    data = json.loads(roster.read_text())
+    data["members"]["CoolChief"].update(spans=[[audit_stamp(15), audit_stamp(25)]], added_at=audit_stamp(30), desired="left",
+                                        left_at=audit_stamp(40))
+    roster.write_text(json.dumps(data))
+    chief = json.loads(board(env, "audit", "demo", "--json").stdout)["agents"][0]
+    assert chief["counts"] == {"web": 5} and [event["member"] for event in chief["events"]] == [False, True, False, True, False]
+    assert board(env, "audit", "demo").stdout.count("WebSearch (not on the roster then)") == 3
+
+
+def test_audit_tells_when_a_record_begins_only_after_its_member_joined(env, audit_board):
+    """The dashboard points to a member's newest conversation: calls from before a new one are in a record it does not name."""
+    case, begun = audit_board, 1704067200
+    roster = case.folder / "members.json"
+    data = json.loads(roster.read_text())
+    for record in data["members"].values():
+        record["added_at"] = audit_stamp(20)
+    roster.write_text(json.dumps(data))
+    header = json.loads(case.header.read_text())
+    header["closed"]["at"] = "2024-01-01T03:00:00Z"
+    case.header.write_text(json.dumps(header))
+    helper = case.chief.parent / "chief" / "subagents" / "helper.jsonl"  # one of these begins whenever it is called
+    helper.parent.mkdir(parents=True)
+    helper.write_text(json.dumps({"type": "user", "timestamp": "2024-01-01T02:00:00Z"}) + "\n")
+    for second, whole in ((79, True), (81, False)):  # a member joins as it starts, give or take a minute
+        case.chief.write_text(json.dumps({"type": "user", "timestamp": cli_module().iso_time(begun + second)}) + "\n")
+        case.worker.write_text(json.dumps({"type": "turn/start", "time": (begun + second) * 1000}) + "\n")
+        agents = json.loads(board(env, "audit", "demo", "--json").stdout)["agents"][:2]
+        assert [(agent["counted"], agent["counts"]) for agent in agents] == [(whole, {} if whole else None)] * 2
+    assert board(env, "audit", "demo").stdout.count("jsonl: begins only at") == 2
+    later = json.loads(board(env, "audit", "demo", "--since", "2024-01-01T00:01:30Z", "--json").stdout)["agents"][:2]
+    assert all(agent["counted"] for agent in later)
+
+
+@pytest.mark.skipif(ZSTD is None, reason="needs the zstd command")
+def test_audit_reads_compressed_dsh_calls_of_a_departed_member(env, audit_board):
+    case = audit_board
+
+    def call(second, name, args, kind="tool/call"):
+        return json.dumps({"time": 1704067200000 + second * 1000 + 123, "type": kind,
+                           "data": {"callId": "step-1", "name": name, "arguments": json.dumps(args)}})
+
+    case.worker.write_text("\n".join([
+        call(5, "web_search", {}), call(17, "web_search", {"query": "not for display"}),
+        call(18, "bash", {"command": "cd build\nbrew install demo | git clone lib", "description": "wget ignored"}),
+        call(19, "bash", {"command": "curl ignored"}, "tool/result")]) + "\n")
+    packed = case.worker.with_suffix(".jsonl.zstd")
+    subprocess.run([ZSTD, "-q", str(case.worker), "-o", str(packed)], check=True)
+    case.worker.unlink()
+    case.fake.rows["AceAlpha"]["transcript_path"] = str(packed)
+    text = board(env, "audit", "demo", "--json").stdout
+    assert "not for display" not in text and "ignored" not in text
+    worker = json.loads(text)["agents"][1]
+    assert worker["counted"] and worker["records"] == [{"file": packed.name, "lines": 4, "bad_lines": 0}]
+    assert [(e["tool"], e["command"]) for e in worker["events"]] == [
+        ("web_search", None), ("bash", "brew install demo"), ("bash", "git clone lib")]
+    assert datetime.datetime.fromisoformat(worker["events"][0]["time"]).timestamp() == 1704067217.123
+
+
+def test_audit_explains_gaps_instead_of_counting_unreadable_as_zero(env, audit_board):
+    case = audit_board
+    case.chief.write_text(audit_call(15, "Bash", "ls; git fetch origin") + "\n")
+    data = json.loads(board(env, "audit", "demo", "--json").stdout)
+    chief, absent, codex = data["agents"]
+    assert chief["counted"] and chief["counts"] == {} and not chief["events"]
+    assert not absent["counted"] and absent["counts"] is None and "not found" in absent["notes"][0]
+    assert not codex["counted"] and codex["counts"] is None and "not read" in codex["notes"][0]
+    assert codex["records"] == []
+    text = board(env, "audit", "demo").stdout
+    assert text.count("unreadable") == 2 and text.count("0 recorded") == 1
+    case.chief.write_text(audit_call(17, "WebFetch") + "\n{bad\n")
+    del case.fake.rows["BoldBeta"]
+    del case.fake.rows["AceAlpha"]["transcript_path"]
+    data = json.loads(board(env, "audit", "demo", "--json").stdout)
+    chief, absent, missing = data["agents"]
+    assert not chief["counted"] and chief["counts"] == {"web": 1} and chief["records"][0]["bad_lines"] == 1
+    assert "no conversation record" in absent["notes"][0] and "not on the dashboard" in missing["notes"][0]
+    case.fake.agents_broken = True
+    offline = json.loads(board(env, "audit", "demo", "--json").stdout)
+    assert all(a["counts"] is None and "dashboard unavailable" in a["notes"] for a in offline["agents"])
+
+
+def test_audit_refuses_members_before_lookup_and_does_not_write(env, audit_board, tmp_path):
+    case = audit_board
+    case.chief.write_text(audit_call(20, "WebSearch") + "\n")
+    requests = []
+    case.fake.on_get = requests.append
+    for caller in ("CoolChief", "AceAlpha"):  # even after leaving
+        result = board(dict(env, AGENT_NAME=caller), "audit", "demo", "--json", check=False)
+        assert result.returncode and "only the owner" in result.stderr and not result.stdout
+    assert requests == []
+
+    def snapshot():
+        return {f: (f.stat().st_mtime_ns, f.read_bytes()) for f in tmp_path.rglob("*") if f.is_file()}
+
+    before = snapshot()
+    result = board(dict(env, AGENT_NAME="OutsideOwl"), "audit", "demo", "--json")
+    assert json.loads(result.stdout)["agents"][0]["counts"] == {"web": 1}
+    assert snapshot() == before and requests == ["/api/version", "/api/agents"] and not case.fake.calls
+    case.fake.rows["CoolChief"]["mail_instance_id"] = OTHER_INSTANCE
+    assert not json.loads(board(env, "audit", "demo", "--json").stdout)["agents"][0]["records"]
+    del case.fake.rows["CoolChief"]["mail_instance_id"]
+    case.fake.project = "mixed"
+    assert not json.loads(board(env, "audit", "demo", "--json").stdout)["agents"][0]["records"]
+    move = case.folder / ".rebind.json"
+    move.write_text("{}")
+    assert board(env, "audit", "demo", check=False).returncode and move.read_text() == "{}"
+
+
+def test_audit_skips_unrelated_sessions_and_rechecks_the_roster_before_printing(env, audit_board, monkeypatch, capsys):
+    cli = cli_module()
+    for key in ("HOME", "ORRERY_BOARD_HOME", "ORRERY_BOARD_DASHBOARD"):
+        monkeypatch.setenv(key, env[key])
+    monkeypatch.setenv("AGENT_NAME", "OutsideOwl")
+    monkeypatch.setattr(cli, "by_its_turns", lambda _: pytest.fail("activity lookup reads unrelated sessions"))
+    seen = []
+    original = cli.record_path
+
+    def locate(row):
+        seen.append(row["name"])
+        return original(row)
+
+    monkeypatch.setattr(cli, "record_path", locate)
+    audit_board.chief.write_text(audit_call(20, "WebSearch") + "\n")
+    assert cli.audit_report("demo")["agents"][0]["counts"] == {"web": 1}
+    assert seen == ["CoolChief", "AceAlpha"]
+
+    def worked(path):  # on a board at work the roster changes all the time
+        roster = audit_board.folder / "members.json"
+        data = json.loads(roster.read_text())
+        data["members"]["BoldBeta"]["updated_at"] = path
+        roster.write_text(json.dumps(data))
+
+    audit_board.fake.on_get = worked
+    assert cli.audit_report("demo")["agents"][0]["counts"] == {"web": 1}
+
+    def joined(path):
+        if path == "/api/agents":
+            roster = audit_board.folder / "members.json"
+            data = json.loads(roster.read_text())
+            data["members"][newcomer] = {"role": "worker"}
+            roster.write_text(json.dumps(data))
+
+    audit_board.fake.on_get = joined
+    for newcomer, reason in (("LateLark", "changed during the audit"), ("OutsideOwl", "only the owner")):
+        with pytest.raises(SystemExit, match=reason):
+            cli.cmd_audit(SimpleNamespace(name="demo", since=None, until=None, json=True))
+        assert not capsys.readouterr().out
+
+
+def test_audit_redacts_before_truncating_in_text_and_json(env, audit_board):
+    commands = ['curl -H "Authorization: Bearer abc" https://example.org',
+                "wget https://example.org/?token=hidden", "curl https://example.org/?unrelated=hidden",
+                "gh api --key hidden", "curl --password=hidden", "ssh -o Secret:hidden host",
+                "curl --token='hidden value'", "wget https://name:hidden@example.org",
+                r'curl -d "{\"password\":\"hidden\"}"', "curl -H 'Cookie: sid=hidden' x", "curl --oauth2-bearer hidden x",
+                "curl https://example.org/" + "x" * 200, "curl 'two\nlines'"]
+    audit_board.chief.write_text(audit_call(20, "Bash", "; ".join(commands)) + "\n")
+    text = board(env, "audit", "demo").stdout
+    raw = board(env, "audit", "demo", "--json").stdout
+    for output in (text, raw):
+        assert "abc" not in output and "hidden" not in output and "Bearer" not in output and "…" in output
+    heads = [e["command"] for e in json.loads(raw)["agents"][0]["events"]]
+    assert len(heads) == len(commands) and all(0 < len(h) <= 160 and "\n" not in h for h in heads)
+    assert all(h.endswith("…") for h in heads[:-1]) and len(heads[-2]) == 160
+
+
+def test_audit_matches_shell_command_heads_and_web_tools():
+    cli = cli_module()
+    cases = {
+        "git": ["git clone local", "git fetch http://test", "git pull https://test", "git ls-remote git@host:repo",
+                "git remote add o ssh://host/repo", "git submodule add https://test"],
+        "github": ["gh repo view"],
+        "download": ["/usr/bin/CURL -s x", "Wget x"],
+        "package": ["brew install", "brew fetch", "brew upgrade", "brew tap", "pip install", "pip3 download",
+                    "python -m pip install", "python3 -m pip download", "uv pip install", "uv add", "uvx", "pipx",
+                    "npm install", "pnpm i", "yarn add", "npx", "cargo install", "cargo add", "cargo fetch",
+                    "go get", "go install", "lake update", "lake exe cache get", "apt install", "apt-get install",
+                    "conda install", "mamba install"],
+        "remote": ["ssh h", "scp f h:a", "rsync -a host:path .", "rsync . me@host:/tmp", "nc", "telnet"],
+    }
+    for kind, commands in cases.items():
+        assert list(cli.audit_matches("BASH", {"command": " && ".join(commands)})) == [(kind, s) for s in commands]
+    local = """ls; git fetch origin && git pull || git ls-remote origin | git remote add o local
+git submodule update; rsync . ./copies; git status https://example.org; brew list; lake exe other get
+echo 'example; git clone repo' "test && curl x"; printf data # note | wget y
+cat <<'EOF'
+curl not-a-call
+EOF
+echo done"""
+    assert not list(cli.audit_matches("Bash", {"command": local}))
+    for tool in ("WebSearch", "webfetch", "mcp__web_search", "WEB_FETCH", "mcp__fetch_url", "browser_open",
+                 "ChromeTabs", "mcp__playwright__go"):
+        assert list(cli.audit_matches(tool, {})) == [("web", None)]
+    assert not list(cli.audit_matches("Write", {"command": "curl x"}))
+    assert list(cli.audit_matches("Monitor", {"command": "tail -f log | curl -d @- x"})) == [("download", "curl -d @- x")]
+    assert list(cli.audit_matches("Monitor", {"ws": {"url": "wss://test"}})) == [("web", None)]
+
+
+@pytest.mark.parametrize("command,found", [
+    ("timeout -k 5 30 git clone --depth 1 https://test/r", ["git clone --depth 1 https://test/r"]),
+    ("timeout $LIMIT curl x", ["curl x"]),
+    ("for n in 1 2; do curl -O https://test/$n; done", ["curl -O https://test/$n"]),
+    ("if ! wget -q x; then brew install y; else npx z; fi", ["wget -q x", "brew install y", "npx z"]),
+    ("curl x 2>&1 & curl y &> log; wait", ["curl x 2>&1", "curl y &> log"]),
+    ('TAG=$(curl -s "https://test/x y" | head -1)', ['curl -s "https://test/x y"']),
+    ('echo "it is $(curl -s "https://test/x y"); curl no"', ['curl -s "https://test/x y"']),
+    ("diff <(curl x) `wget y`; get() { curl z; }", ["curl x", "wget y", "curl z"]),
+    ("(cd src && git -C r -c a=b fetch https://test/r)", ["git -C r -c a=b fetch https://test/r"]),
+    ("sudo -u me -E apt-get -y install x; sshpass -p hidden ssh host", ["apt-get -y install x", "ssh host"]),
+    ("env -i A=1 bash -lc 'curl \"x;y\" | tee z'; eval 'curl w'", ['curl "x;y"', "curl w"]),
+    ("bash -c \"$(curl -fsSL x)\"; eval \"$(curl y)\"; sh -c 'z=$(curl z)'", ["curl -fsSL x", "curl y", "curl z"]),
+    ('(bash -c "gh $(curl $(cat url))")', ["curl $(cat url)", "gh …"]),
+    ("nohup nice -n 10 python3.12 -I -m pip install x > log 2>&1 &", ["python3.12 -I -m pip install x > log 2>&1"]),
+    ("\"$PY\" -m pip install x; 2>log pip3.12 -q install y", ['"$PY" -m pip install x', "pip3.12 -q install y"]),
+    ("find . | xargs -n 1 -P 4 curl -O", ["curl -O"]),
+    ("orrery-board launch demo AceAlpha --log l -- wget x", ["wget x"]),
+    ("lake -R update; lake exe cache get!", ["lake -R update", "lake exe cache get!"]),
+    ("cat <<'END-OF' > f\ncurl no\nEND-OF\ncurl yes", ["curl yes"]),
+    ("cat <<\\E-1; tr a b <<<x\ncurl no\nE-1\ncurl yes", ["curl yes"]),
+    ("curl -K <(echo x) https://test/y; echo ${x%% #*} ${y:-$(wget z)}", ["curl -K <(echo x) https://test/y", "wget z"]),
+    ("git commit -m \"$(cat <<'EOF'\nIt's \"so; curl no\"\nEOF\n)\" && curl yes", ["curl yes"]),
+    ("echo $((1<<N)) ${x#*;} $'it\\'s; curl no'\ncurl yes", ["curl yes"]),
+    ("command -v curl; which curl; xargs -0 grep -l curl; bash run.sh curl; curl.sh", []),
+    ("git -C clone diff; git -C r fetch origin; npm --prefix install run x; python3 -m http.server; lake exe cache put", []),
+])
+def test_audit_finds_a_command_wherever_the_shell_runs_it(command, found):
+    assert [head for _, head in cli_module().audit_matches("Bash", {"command": command})] == found
+
+
+@pytest.mark.parametrize("kind,listed,left", [
+    ("git", ["git push https://test main", "git -C r push --tags git@host:repo", "git push ssh://host/repo"],
+     ["git push", "git push -u origin main"]),
+    ("package", ["uv run --with x y", "uv run --with=x y", "uv -q run --with-requirements x y",
+                 "uv run -q --no-project --python 3.12 --with x y"],
+     ["uv run x --with y", "uv run --no-project x y --with z", "uv run --with-editable . x", "uv sync"]),
+])
+def test_audit_lists_a_push_to_an_address_and_what_uv_run_gets(kind, listed, left):
+    found = cli_module().audit_matches("Bash", {"command": "; ".join(listed + left)})
+    assert list(found) == [(kind, command) for command in listed]
+
+
+def test_audit_sets_calls_to_this_mac_itself_apart(env, audit_board):
+    cli = cli_module()
+    near = ["curl -sS --max-time 5 -o out.json http://127.0.0.1:8770/api > log", "curl -d @x -XPOST localhost:80/", "nc -z -G 2 ::1 $PORT",
+            "wget http://[::1]:8000/", 'curl "http://LOCALHOST:$PORT?x=http://test"']
+    far = ["curl http://localhost@test/", "curl http://localhost:80@test/", "curl http://localhost.test/", "curl http://127.0.0.1.test/",
+           "curl -x localhost:3128 test", "curl -e http://localhost/ test", "curl -H 'Origin: http://localhost' test",
+           "curl http://localhost/ http://test/", 'curl "$URL"', "curl", "nc test 80", "ssh localhost", "ssh test curl localhost"]
+    for commands, apart in ((near, True), (far, False)):
+        for command in commands:
+            assert [kind == "loopback" for kind, _ in cli.audit_matches("Bash", {"command": command})] == [apart], command
+    audit_board.chief.write_text("\n".join([audit_call(20, "Bash", "curl localhost; curl test"), audit_call(21, "Bash", "curl ::1")]))
+    chief = json.loads(board(env, "audit", "demo", "--json").stdout)["agents"][0]
+    assert chief["counts"] == {"download": 1, "loopback": 2} and len(chief["events"]) == 3
+    text = board(env, "audit", "demo").stdout
+    assert "1 recorded match · download 1\n  2 to this Mac itself" in text and text.count("this Mac   Bash") == 2
+    audit_board.chief.write_text(audit_call(20, "Bash", "curl localhost") + "\n{cut")
+    text = board(env, "audit", "demo").stdout  # nothing else was found, but not everything was read
+    assert "incomplete" in text and "1 to this Mac itself" in text and "0 recorded" not in text
+
+
+def test_audit_finds_the_executable_after_assignments_and_skips_heredoc_prose():
+    cli = cli_module()
+    command = """LOG_LEVEL=quiet TARGET='some path' brew install demo && SETTING="xx; curl no" curl yes
+cat <<'EOF'
+here's a description
+git clone no
+EOF
+FLAG=1 wget yes
+VALUE=/path/to/curl
+"""
+    assert list(cli.audit_matches("bash", {"command": command})) == [
+        ("package", "brew install demo"), ("download", "curl yes"), ("download", "wget yes")]
+
+
+def test_audit_uses_current_claude_history_only_and_stops_at_now(env, audit_board):
+    case = audit_board
+    data = json.loads(case.header.read_text())
+    del data["closed"]
+    case.header.write_text(json.dumps(data))
+    chief = case.fake.rows["CoolChief"]
+    del chief["transcript_path"]
+    chief["history_session_id"] = "current"
+    path = Path(env["HOME"]) / ".claude" / "projects" / "demo" / "current.jsonl"
+    path.parent.mkdir(parents=True)
+    message = json.loads(audit_call(15, "WebSearch"))
+    message["message"]["content"].insert(0, {"type": "tool_use", "name": "Bash", "input": {}})
+    future = dict(json.loads(audit_call(20, "WebFetch")), timestamp="2099-01-01T00:00:00Z")
+    path.write_text(json.dumps(message) + "\n" + json.dumps(future) + "\n")
+    case.worker.mkdir()  # a record that exists but cannot be read as a file
+    chief_item, worker, _ = json.loads(board(env, "audit", "demo", "--json").stdout)["agents"]
+    assert not chief_item["counted"] and chief_item["counts"] == {"web": 1}
+    assert chief_item["records"][0]["file"] == path.name and chief_item["records"][0]["bad_lines"] == 1
+    assert worker["counts"] is None and "could not be read" in worker["notes"][0]
+    chief["history_binding"] = "stale"
+    assert not json.loads(board(env, "audit", "demo", "--json").stdout)["agents"][0]["records"]
+    data["closings"] = [{"at": audit_stamp(30), "reopened_at": "?"}]
+    case.header.write_text(json.dumps(data))
+    assert "when board" in board(env, "audit", "demo", check=False).stderr
+
+
 def test_viewer_shows_the_board_and_who_got_each_post(env, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
@@ -801,6 +1200,101 @@ def test_unanswered_skips_notices_and_counts_task_updates(env, tmp_path):
     assert flags() == {"CoolChief": [], "AceAlpha": ["unanswered"], "BoldBeta": []}
 
 
+REPLY_TEAM = ("CloudyDirac", "AceAlpha", "BoldBeta", "CalmGamma", "DreamDelta", "EvenEuler")
+
+
+@pytest.fixture
+def reply_flags(tmp_path, monkeypatch):
+    """The same member rows status and a watcher see, with a six-person audience and no live dashboard."""
+    cli = cli_module()
+    monkeypatch.setattr(cli, "dashboard_instance", lambda: (True, None))
+    sent = int(time.time()) - 3600
+    start = cli.iso_time(sent - 3600)
+    header = dict(name="demo", coordinator="CoolChief", created_at=start)
+
+    def flags(subject, body="", *, to=6, cc=0, size=6, changes=False, leaves=None):
+        audience = REPLY_TEAM[:size]
+        roster = {name: dict(added_at=start, desired="active") for name in ("CoolChief", *audience)}
+        if changes:
+            roster["Late"] = dict(added_at=cli.iso_time(sent + 600), desired="active")
+            roster["Gone"] = dict(added_at=start, desired="left", left_at=cli.iso_time(sent - 600))
+        if leaves:  # after the post
+            roster[leaves].update(desired="left", left_at=cli.iso_time(sent + 600))
+        recipients = {name: {"kind": "to" if i < to else "cc" if i < to + cc else "bcc"}
+                      for i, name in enumerate(audience)}
+        post = dict(id=904, sender="CoolChief", ts_unix=sent, subject="[demo] " + subject, body=body, recipients=recipients)
+        rows, _, _, read = cli.member_rows("demo", tmp_path, header, {"members": roster}, cli.normal_plan({}),
+                                          live={name: live(name) for name in roster}, record=False, health={},
+                                          mail=lambda: {"posts": [post], "outside": []})
+        assert read
+        return {row["agent"] for row in rows if "unanswered" in codes(row)}
+    return flags
+
+
+@pytest.mark.parametrize("subject,body,to,cc,expected", [
+    ("@all オーナー決定 D2", "", 6, 0, set()),
+    ("@CloudyDirac 次の確認", "", 6, 0, {"CloudyDirac"}),
+    ("F→all: 共有", "", 5, 0, set()),
+    ("途中経過", "", 6, 0, set()),
+    ("予定を共有", "", 2, 4, set()),
+    ("B→CloudyDirac: 次の確認", "", 6, 0, {"CloudyDirac"}),
+    ("B->cLoUdYdIrAc: 次の確認", "@BoldBeta も確認", 2, 4, {"CloudyDirac", "BoldBeta"}),
+    ("@CloudyDiracX", "@CloudyDirac-2 @CloudyDirac_extra", 6, 0, set()),
+    ("@cloudydirac", "", 6, 0, {"CloudyDirac"}),
+    ("共有", "確認は @CloudyDirac、結果は @EvenEuler", 6, 0, {"CloudyDirac", "EvenEuler"}),
+    ("@ALL", "@EvenEuler は写しのみ", 5, 0, set()),
+    ("連絡", "@全員 @AceAlpha", 1, 1, {"AceAlpha"}),
+    ("共有", "@All", 2, 0, set()),
+    ("F->ALL: 連絡", "", 2, 0, set()),
+    ("F→全員: 確認", "@BoldBeta", 2, 1, {"BoldBeta"}),
+    ("B→AceAlpha: 確認", "", 0, 6, {"AceAlpha"}),
+    ("@CloudyDirac,AceAlpha 確認", "@BoldBeta, CalmGamma", 6, 0, {"CloudyDirac", "AceAlpha", "BoldBeta"}),
+    ("B→CloudyDirac,AceAlpha: 確認", "", 6, 0, {"CloudyDirac", "AceAlpha"}),
+    ("B→@CloudyDirac: 確認", "", 6, 0, {"CloudyDirac"}),
+    ("F→@all: 連絡", "", 6, 0, set()),
+    ("@全員3時に集合", "", 2, 0, set()),
+    ("連絡", "a@CloudyDirac.example へ", 6, 0, set()),
+], ids=["all", "named", "arrow-all-with-copy", "plain", "to-and-cc", "arrow-name", "two-names",
+        "longer-names", "case", "body", "bcc", "body-all-ja", "body-all", "ascii-arrow", "arrow-all-ja", "only-cc",
+        "list", "arrow-list", "arrow-at-name", "arrow-at-all",
+        "all-ja-then-a-figure", "mail-address"])
+def test_unanswered_broadcast_only_asks_named_direct_recipients(reply_flags, subject, body, to, cc, expected):
+    assert reply_flags(subject, body, to=to, cc=cc) == expected
+
+
+def test_unanswered_broadcast_uses_the_roster_before_the_post(reply_flags):
+    assert reply_flags("着手しました", size=3, changes=True) == set()
+
+
+def test_a_member_that_leaves_later_does_not_change_who_owes_an_answer(reply_flags):
+    """Reckoned from the roster of now, a notice to three became a request to the two that stayed, a request to three of
+    four was dropped once the fourth left, and one to a single member went to all the others once that one had left."""
+    assert reply_flags("着手しました", size=3) == reply_flags("着手しました", size=3, leaves="BoldBeta") == set()
+    assert reply_flags("確認をお願いします", to=3, size=4, leaves="CalmGamma") == set(REPLY_TEAM[:3])  # it had a copy
+    for subject in ("B→BoldBeta: 確認", "@BoldBeta 確認"):
+        assert reply_flags(subject) == {"BoldBeta"} and reply_flags(subject, leaves="BoldBeta") == set()
+
+
+def test_unanswered_preserves_roles_partial_delivery_and_small_teams(reply_flags):
+    assert reply_flags("F→C: 相談") == set(REPLY_TEAM)
+    for subject in ("F→C, D: 相談", "D→E GDR: 相談", "A→C 相談", "F→CloudyDirac,C: 相談"):
+        assert reply_flags(subject) == set(REPLY_TEAM), subject
+    assert reply_flags("F->C: @CloudyDirac", "@all", to=2, cc=4) == set(REPLY_TEAM)
+    assert reply_flags("確認", to=2) == set(REPLY_TEAM[:2])
+    assert reply_flags("確認", to=5) == set(REPLY_TEAM[:5])  # a copy in bcc does not make it a broadcast
+    assert reply_flags("@CloudyDirac", to=1, cc=1) == set(REPLY_TEAM[:2])
+    assert reply_flags("転記 F→all: @allied", to=2) == set(REPLY_TEAM[:2])
+    for size in (1, 2):
+        assert reply_flags("確認", size=size) == set(REPLY_TEAM[:size])
+
+
+def test_unanswered_still_ignores_reports_and_explicit_notices(reply_flags):
+    for tag in ("[done]", "[paused]"):
+        assert reply_flags("@CloudyDirac " + tag) == set()
+    for text in ("返事は要りません。", "No reply is needed."):
+        assert reply_flags("B→CloudyDirac: 確認", text) == set()
+
+
 def test_flags_members_the_mail_watcher_cannot_reach(env, tmp_path):
     _, fake = team(env, tmp_path)
 
@@ -1189,6 +1683,13 @@ def test_plan_files_reach_git_in_a_project_that_lists_what_it_keeps(env, tmp_pat
     assert {folder + name for name in ("plan.json", "plan-history.jsonl", "plan-versions/v0002.json.gz", "briefs/AceAlpha.md",
                                        ".gitignore")} <= kept
     assert folder + "members.json" not in kept and folder + "board.json" not in kept  # board.json has the folder's full path
+
+
+def test_both_watcher_guides_explain_evidence_and_the_quoted_reset():
+    for lang, phrases in (("", ("新しい枠", "同じ復帰時刻", "早めの通知の回数", "90 秒", "15 分")),
+                          (".en", ("new window", "same quoted reset", "earlier notices", "90 seconds", "15 minutes"))):
+        guide = (ROOT / ("docs/boardwatcher%s.md" % lang)).read_text(encoding="utf-8")
+        assert all(word in guide for word in (*phrases, "3%", "seven_day", "dsh", "value_status", "events", "--history"))
 
 
 def test_report_and_watcher_guides_and_the_optional_antigravity_link(tmp_path):
@@ -1735,6 +2236,20 @@ def test_skill_prints_the_rules_for_agents_without_skills(env):
     assert rules.startswith("# プロジェクト掲示板") and "一番大事な決まり" in rules and "name: orrery-board" not in rules
     both = board(env, "skill", "--coordinator").stdout
     assert both.index("# プロジェクト掲示板") < both.index("# 窓口役の決まり") and "orrery-board skill" in both
+
+
+def test_coordinator_guide_asks_one_owner_question_and_names_broadcast_recipients(env):
+    guide = board(env, "skill", "--coordinator").stdout
+    decision = guide.split("## 決定とオーナーへの連絡", 1)[1].split("## レポート", 1)[0]
+    shelf = re.search(r'fyTitle: "([^"]+)"', (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")).group(1)
+    assert "--to owner" in decision and "[owner]" in decision and "その Board のページの「%s」" % shelf in decision
+    assert "1 通に問いを 1 つ" in decision
+    order = ["件名：", "おすすめと、その理由", "何の話か", "返事の例", "2〜4 個", "期限を作って", "決定（D 番号）"]
+    assert [decision.index(t) for t in order] == sorted(decision.index(t) for t in order)
+    assert "--new --kind decision" in decision and "頼まれていなければ、投稿" in decision
+    flags = guide.split("## 状況と注意の印", 1)[1]
+    assert all(text in flags for text in ("--no-reply", "全員あて", "@名前", "B→名前:", "F→C:", "お知らせ"))
+    assert "1 通に問いを 1 つ" not in board(env, "skill").stdout
 
 
 def test_a_post_sent_to_oneself_is_named_in_the_mail_blocked_flag(env, tmp_path):
@@ -2457,9 +2972,16 @@ def test_both_guides_cover_launch_limits_and_the_quiet_rules_notice():
         assert "orrery-board skill --coordinator" in guide and cli_module().RULES_READ_LINE in guide
 
 
+def dated_rule(folder, name, stamp):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_text(name, encoding="utf-8")
+    os.utime(path, (stamp, stamp))
+
+
 def test_a_coordinator_from_before_a_rules_change_is_asked_to_read_them_again(env, tmp_path, monkeypatch, capsys):
     """The review plan (12-25): a coordinator that has run since before a Board update knows nothing of what came with it
-    till it reads the rules again (one board's wrote its report by hand). Once the rules changed (RULES_CHANGED) while
+    till it reads the rules again (one board's wrote its report by hand). Once the rules changed while
     its board went on, it is flagged until it posts that it read them; a board begun after the change is not."""
     work, fake = team(env, tmp_path)
     for key in ("HOME", "ORRERY_BOARD_HOME", "ORRERY_BOARD_DASHBOARD"):
@@ -2472,11 +2994,13 @@ def test_a_coordinator_from_before_a_rules_change_is_asked_to_read_them_again(en
     record = json.loads((folder / "board.json").read_text())
     begun = time.time() - 7200  # a board that has gone on for two hours
     (folder / "board.json").write_text(json.dumps(dict(record, created_at=cli.iso_time(begun))))
-    monkeypatch.setattr(cli, "RULES_CHANGED", cli.iso_time(time.time() + 3600))  # a change still to come: nothing yet
+    monkeypatch.setattr(cli, "SKILL_DIR", tmp_path / "rules")
+    dated_rule(cli.SKILL_DIR, "SKILL.md", begun - 600)
+    dated_rule(cli.SKILL_DIR, "coordinator.md", time.time() + 3600)  # a change still to come: nothing yet
     assert "rules_changed" not in codes()["CoolChief"]
-    monkeypatch.setattr(cli, "RULES_CHANGED", cli.iso_time(begun - 60))  # before the board began: read as they are
+    dated_rule(cli.SKILL_DIR, "coordinator.md", begun - 60)  # before the board began: read as they are
     assert "rules_changed" not in codes()["CoolChief"]
-    monkeypatch.setattr(cli, "RULES_CHANGED", cli.iso_time(time.time() - 1200))  # while the board went on
+    dated_rule(cli.SKILL_DIR, "coordinator.md", time.time() - 1200)  # while the board went on
     found = codes()
     assert "rules_changed" in found["CoolChief"] and "rules_changed" not in found["AceAlpha"]
     cli.main(["rounds", "demo", "--from", "CoolChief"])
@@ -2490,6 +3014,85 @@ def test_a_coordinator_from_before_a_rules_change_is_asked_to_read_them_again(en
     assert "rules_changed" in codes()["CoolChief"]  # there is work again
     fake.messages = post_rows(2002, "CoolChief", {"AceAlpha": "to"}, "[demo] 読みました", "窓口役の決まりを読みました。", 1)
     assert "rules_changed" not in codes()["CoolChief"]
+
+
+@pytest.mark.parametrize("part", ["coordinator.md", "SKILL.md"])
+def test_rules_changed_returns_only_after_a_newer_coordinator_rule(part, tmp_path, monkeypatch):
+    cli, start = cli_module(), int(time.time()) - 7200
+    monkeypatch.setattr(cli, "SKILL_DIR", tmp_path / "rules")
+    monkeypatch.setattr(cli, "dashboard_instance", lambda: (True, None))
+    header = dict(name="demo", coordinator="CoolChief", created_at=cli.iso_time(start))
+    chief = dict(desired="active", added_at=header["created_at"])
+    post = dict(id=1, sender="CoolChief", ts_unix=start + 600, body=cli.RULES_READ_LINE, recipients={})
+
+    def flags():
+        rows, _, _, read = cli.member_rows("demo", tmp_path, header, {"members": {"CoolChief": chief}}, cli.normal_plan({}),
+                                          live={"CoolChief": live("CoolChief")}, record=False, health={},
+                                          mail=lambda: {"posts": [post], "outside": []})
+        assert read
+        return {f["code"]: f["since"] for f in rows[0]["flags"] if f["code"].startswith("rules_")}
+
+    for name in ("coordinator.md", "SKILL.md"):
+        dated_rule(cli.SKILL_DIR, name, start + 300)
+    assert flags() == {}  # already read both
+    dated_rule(cli.SKILL_DIR, "report.md", start + 2400)
+    assert flags() == {}  # the guide is read separately, even when it is the newest file
+    dated_rule(cli.SKILL_DIR, part, start + 1200)
+    assert flags() == {"rules_changed": cli.shown_time(start + 1200)}
+    chief["rules_due"] = cli.iso_time(start + 1500)  # a later hand-over already asks for the rules
+    assert flags() == {"rules_unread": cli.shown_time(start + 1500)}
+    post.update(id=2, ts_unix=start + 1800)
+    assert flags() == {}
+    dated_rule(cli.SKILL_DIR, part, start + 3000)
+    assert flags() == {"rules_changed": cli.shown_time(start + 3000)}
+    post.update(id=3, ts_unix=start + 3600)
+    assert flags() == {}
+
+
+def test_rules_changed_needs_both_files_and_a_change_during_the_board(tmp_path, monkeypatch):
+    cli, start = cli_module(), int(time.time()) - 7200
+    monkeypatch.setattr(cli, "SKILL_DIR", tmp_path / "missing")
+    header = {"created_at": cli.iso_time(start)}
+    assert cli.rules_changed_on(header) is None
+    dated_rule(cli.SKILL_DIR, "SKILL.md", start + 60)
+    assert cli.rules_changed_on(header) is None
+    (cli.SKILL_DIR / "coordinator.md").mkdir()  # a directory has a timestamp but is not a readable rule
+    assert cli.rules_changed_on(header) is None
+    (cli.SKILL_DIR / "coordinator.md").rmdir()
+    dated_rule(cli.SKILL_DIR, "coordinator.md", start + 10800)
+    assert cli.rules_changed_on(header) is None  # the newer one is in the future
+    dated_rule(cli.SKILL_DIR, "coordinator.md", start - 60)
+    assert cli.rules_changed_on(header) == start + 60
+    dated_rule(cli.SKILL_DIR, "SKILL.md", start)
+    assert cli.rules_changed_on(header) is None  # begun at the change, not before
+    (cli.SKILL_DIR / "SKILL.md").write_bytes(b"\xff")
+    os.utime(cli.SKILL_DIR / "SKILL.md", (start + 120, start + 120))
+    assert cli.rules_changed_on(header) is None  # metadata alone cannot tell whether skill can read the text
+    with pytest.raises(SystemExit, match="cannot read"):
+        cli.cmd_skill(SimpleNamespace(coordinator=True))
+    (cli.SKILL_DIR / "SKILL.md").unlink()
+    dated_rule(cli.SKILL_DIR, "coordinator.md", start + 600)
+    assert cli.rules_changed_on(header) is None
+
+
+def test_autostart_keeps_both_rule_mtimes_for_the_watcher(tmp_path, monkeypatch):
+    """Use the actual autostart copier with a test checkout, a private HOME and no launchd."""
+    cli, checkout = cli_module(), tmp_path / "checkout"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(cli, "__file__", str(checkout / "bin" / "orrery-board"))
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="darwin", executable=sys.executable))
+    monkeypatch.setattr(cli, "subprocess", SimpleNamespace(run=Mock(return_value=SimpleNamespace(returncode=0))))
+    monkeypatch.setattr(cli, "port_in_use", lambda port: False)
+    source = checkout / "skills" / "orrery-board"
+    for part, stamp in (("coordinator.md", 1600000000), ("SKILL.md", 1600010000)):
+        dated_rule(source, part, stamp)
+    cli.set_autostart(SimpleNamespace(no_autostart=False, port=8123, extra=None, tailnet_host=None, tailnet_user=None))
+    copied = cli.autostart_copy() / "skills" / "orrery-board"
+    for part in ("coordinator.md", "SKILL.md"):
+        assert (copied / part).stat().st_mtime == (source / part).stat().st_mtime
+    for rules in (source, copied):
+        monkeypatch.setattr(cli, "SKILL_DIR", rules)
+        assert cli.rules_changed_on({"created_at": cli.iso_time(1599990000)}) == 1600010000
 
 
 def test_a_new_coordinator_is_flagged_until_it_says_it_read_the_rules(env, tmp_path):
@@ -2752,6 +3355,154 @@ def test_pause_and_restart_go_by_stillness_only_for_who_marked_itself_paused(env
     assert "unread     BoldBeta: the dashboard cannot read its state (still for 10 min), so it is not stopped" in result.stdout
     again = board(env, "restart", "demo", "BoldBeta", "--from", "CoolChief", "--standalone-ok", check=False)
     assert again.returncode != 0 and "so it is not restarted" in again.stderr and fake.posted("/api/exit") == ["AceAlpha"]
+
+
+def test_archive_is_explicitly_owner_only_and_only_changes_the_registry(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    env["AGENT_NAME"] = "owner"  # even that is not explicit confirmation
+    root, path = work / ".orrery-board" / "demo", Path(env["ORRERY_BOARD_HOME"]) / "boards.json"
+    files = lambda: {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+    before, registry = files(), json.loads(path.read_text())
+    calls = []
+    fake.on_get = calls.append
+    owner = ("--from", "owner")
+    for command in ("archive", "unarchive"):
+        for who in ((), ("--from", "CoolChief"), ("--from", "AceAlpha")):
+            result = board(env, command, "demo", *who, check=False)
+            assert result.returncode and "--from" in result.stderr
+        result = board(env, command, "unknown", *owner, check=False)
+        assert result.returncode and "no board named" in result.stderr
+    result = board(env, "archive", "demo", *owner, check=False)
+    assert result.returncode and "--open" in result.stderr and json.loads(path.read_text()) == registry
+    message = board(env, "archive", "demo", *owner, "--open").stdout
+    assert all(word in message.lower() for word in ("members", "watcher", "stickers", "unarchive"))
+    stamp = json.loads(path.read_text())["demo"]["archived"]
+    assert stamp["by"] == "owner" and datetime.datetime.fromisoformat(stamp["at"]).tzinfo
+    # The second command must not reset the date, even when both commands finish in the same second.
+    old = json.loads(path.read_text())
+    old["demo"]["archived"]["at"] = "2026-01-02T03:04:05+09:00"
+    path.write_text(json.dumps(old))
+    board(env, "archive", "demo", *owner, "--open")
+    assert json.loads(path.read_text()) == old
+    assert "[archived]" in board(env, "list").stdout
+    row, = json.loads(board(env, "list", "--json").stdout)["boards"]
+    assert row == dict(name="demo", dir=str(work.resolve()), closed=None,
+                       archived=dict(by="owner", at="2026-01-02T03:04:05+09:00"))
+    assert board(env, "unarchive", "demo", "--from", "CoolChief", check=False).returncode
+    assert json.loads(path.read_text()) == old
+    board(env, "unarchive", "demo", *owner)
+    assert json.loads(path.read_text()) == registry and "[archived]" not in board(env, "list").stdout
+    assert files() == before and not calls
+
+
+def test_archive_rereads_the_registry_under_lock_and_init_preserves_other_keys(env, tmp_path, monkeypatch):
+    work, _ = team(env, tmp_path)
+    cli = cli_module()
+    monkeypatch.setenv("ORRERY_BOARD_HOME", env["ORRERY_BOARD_HOME"])
+    path, lock = cli.registry_path(), cli.registry_locked
+    stale = json.loads(path.read_text())
+    board(env, "close", "demo", "--why", "done", "--from", "owner")
+
+    @contextlib.contextmanager
+    def init_first():
+        # Deterministically put a second init between the command starting and acquiring its lock.
+        board(env, "init", "other", "--dir", str(work), "--goal", "another", "--no-annotate")
+        with lock():
+            latest = json.loads(path.read_text())
+            latest["demo"]["future"] = {"keep": True}
+            latest["other"]["extra"] = 11
+            cli.write_json(path, latest)
+            yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "registry_locked", init_first)
+        cli.main(["archive", "demo", "--from", "owner"])
+    after = json.loads(path.read_text())
+    assert after["demo"]["future"] == {"keep": True} and after["demo"]["archived"]["by"] == "owner"
+    assert after["other"] == {"dir": str(work.resolve()), "extra": 11}
+    assert not cli.register(stale, "demo", work.resolve(), "failed")
+    assert json.loads(path.read_text()) == after
+    board(env, "unarchive", "demo", "--from", "owner")
+    del after["demo"]["archived"]
+    assert json.loads(path.read_text()) == after
+
+
+def test_archive_of_a_closing_expires_on_reopen_but_explicit_open_archive_stays(env, tmp_path):
+    team(env, tmp_path)
+    chief, owner = ("--from", "CoolChief"), ("--from", "owner")
+    path = Path(env["ORRERY_BOARD_HOME"]) / "boards.json"
+    row = lambda: json.loads(board(env, "list", "--json").stdout)["boards"][0]
+    board(env, "close", "demo", "--why", "done", *chief)
+    board(env, "archive", "demo", *owner)
+    closed = row()
+    assert closed["archived"]["by"] == "owner" and closed["closed"]["why"] == "done"
+    assert "[archived]" in board(env, "list").stdout and "[closed" in board(env, "list").stdout
+    saved = path.read_bytes()
+    board(env, "reopen", "demo", *chief)
+    assert "archived" not in json.loads(path.read_text())["demo"] and row()["archived"] is None
+    # Reopening in a sandbox that cannot write to this machine's registry has the same effect.
+    path.write_bytes(saved)
+    assert row()["archived"] is None
+    board(env, "close", "demo", "--why", "again", *chief)
+    assert row()["archived"] is None
+    header = tmp_path / "work" / ".orrery-board" / "demo" / "board.json"
+    again = json.loads(header.read_text())
+    again["closed"]["at"] = closed["closed"]["at"]  # both closings in one second: only their number tells them apart
+    header.write_text(json.dumps(again))
+    assert row()["archived"] is None
+    board(env, "reopen", "demo", *chief)
+    board(env, "archive", "demo", *owner, "--open")
+    active = row()["archived"]
+    board(env, "close", "demo", "--why", "again", *chief)
+    board(env, "reopen", "demo", *chief)
+    assert active and row()["archived"] == active
+    board(env, "unarchive", "demo", *owner)
+    assert row()["archived"] is None
+
+
+def test_archive_mark_covers_neither_a_later_closing_nor_a_new_board_of_that_name(env, tmp_path):
+    work, _ = team(env, tmp_path)
+    owner = ("--from", "owner")
+    folder, path = work / ".orrery-board" / "demo", Path(env["ORRERY_BOARD_HOME"]) / "boards.json"
+    header = folder / "board.json"
+    row = lambda: json.loads(board(env, "list", "--json").stdout)["boards"][0]
+    active = header.read_bytes()
+    header.unlink()  # unreadable when it is put away, so nobody knows that it is open
+    board(env, "archive", "demo", *owner)
+    registry = json.loads(path.read_text())
+    registry["demo"]["archived"]["at"] = "2026-01-02T03:04:05+09:00"
+    path.write_text(json.dumps(registry))
+    header.write_bytes(active)
+    assert row()["archived"] is None
+    board(env, "close", "demo", "--why", "done", "--from", "CoolChief")
+    assert row()["closed"]["why"] == "done" and row()["archived"] is None  # it did not go back by itself
+    # Closed already when it was put away unread: it stays away.
+    closed = header.read_bytes()
+    header.write_text("{")
+    board(env, "unarchive", "demo", *owner)
+    board(env, "archive", "demo", *owner)
+    header.write_bytes(closed)
+    assert row()["archived"]
+    lock = path.parent / ".lock"
+    lock.chmod(0o444)  # its coordinator may write only in the work folder
+    try:
+        said = board(env, "reopen", "demo", "--from", "CoolChief").stderr
+    finally:
+        lock.chmod(0o644)
+    assert "orrery-board unarchive demo --from owner" in said and row()["archived"] is None
+    # Put away again with --open while it cannot be read: it stays away even when it turns out open.
+    header.unlink()
+    board(env, "archive", "demo", "--open", *owner)
+    header.write_bytes(active)
+    assert row()["archived"]
+    mark = json.loads(path.read_text())
+    board(env, "archive", "demo", *owner)  # away already: nothing to confirm, and nothing changes
+    assert json.loads(path.read_text()) == mark
+    # Its folder is gone, and init makes another board under the name: that one is on the page.
+    shutil.rmtree(folder)
+    assert row()["archived"]
+    board(env, "init", "demo", "--dir", str(work), "--goal", "another project", "--no-annotate")
+    assert row()["archived"] is None and json.loads(path.read_text())["demo"] == {"dir": str(work.resolve())}
 
 
 def test_list_gives_each_board_as_json_for_a_program(env, tmp_path):
@@ -3104,6 +3855,116 @@ def test_old_quota_cannot_end_or_extend_a_stop():
         assert b.limit_until(item, data, now=1500) == (9000 if fresh else None)
         quota, = b.board_quotas({"members": {"Ace": {"desired": "active"}}}, {"Ace": item}, data)
         assert quota["unknown"] == ([] if fresh else ["weekly"])
+
+
+def test_early_return_needs_a_new_window_for_the_limit_that_stopped_the_member():
+    b = cli_module()
+    row = dict(program="claude-code", model="Opus 5.5", act_state="stalled", stall_reason_code="usage_limit",
+               stall_reset="2026-12-27 14:00 JST")
+    reset = b.limit_reset(row)
+    row["stall_at"] = reset - 12 * 3600 - 420  # 01:53, too far from the reset for a five-hour stop
+    data = limits(row["stall_at"] + 3000, five=98, week=4)
+    five, week, _ = data["providers"][0]["buckets"]
+    five["resets_at"] = reset + 3600  # even a different, later short window cannot release a weekly stop
+    for old in (reset, reset - 600, None, reset + 27):
+        week["resets_at"] = old
+        assert not b.limit_gone(row, data)
+    # A week begun anew, four days early. The short window ends sooner.
+    row["stall_at"] = reset - 4 * 86400
+    five["resets_at"] = row["stall_at"] + 18000
+    week.update(resets_at=row["stall_at"] + 7 * 86400, remaining_percent=99, used_percent=1)
+    assert b.limit_gone(row, data)
+    five.update(remaining_percent=2, used_percent=98)
+    assert not b.limit_gone(row, data)
+
+
+def test_a_ticket_empties_the_quoted_week_and_leaves_its_reset():
+    """As the dashboard read it on 12-23 at 13:50 (review 26). The team had stopped at 13:22 till 12-27 14:00. After the ticket
+    the week had 100 % left, and its reset was still 12-27 14:00, till that day came."""
+    b = cli_module()
+    row = dict(program="claude-code", model="Opus 5.5", act_state="stalled", stall_reason_code="usage_limit", stall_reset="2026-12-27 14:00 JST")
+    reset = b.limit_reset(row)
+    row["stall_at"] = first = reset - 4 * 86400 - 2280
+    data = limits(first + 1680, resets_at=reset)
+    week = data["providers"][0]["buckets"][1]
+    for left, gone in ((100, True), (94, True), (10, False), (4, False)):
+        week.update(remaining_percent=left, used_percent=100 - left)
+        assert b.limit_gone(row, data) is gone, left
+    for ends, gone in ((None, True), (reset - 86400, False)):  # no window runs, nothing used since; or another limit's window
+        week.update(remaining_percent=100, used_percent=0, resets_at=ends)
+        assert b.limit_gone(row, data) is gone, ends
+    # The same week, used up again on the 27th: the word of the 23rd had been right, and a second ticket is one as well.
+    row["stall_at"] = reset - 43620
+    data = limits(reset - 40000, resets_at=reset)
+    for at, gone in ((first + 1980, True), (row["stall_at"] - 60, False), (None, False)):
+        row["limit_notice"] = dict(provider="claude", reset=reset, stamp=first, at=at, windows={"seven_day": reset})
+        assert b.limit_gone(row, data) is gone, at
+
+
+def test_a_short_limit_goes_by_its_length_and_a_reset_read_a_second_late_is_the_same_window():
+    b = cli_module()
+    item = dict(program="codex", act_state="stalled", stall_reason_code="usage_limit", stall_reset="Dec 27th, 2026 7:46 AM")
+    reset = b.limit_reset(item)
+    item["stall_at"] = reset - 3 * 86400
+    short = dict(id="codex-300m", window_seconds=18000, used_percent=10, value_status="current", resets_at=item["stall_at"] + 18000)
+    week = dict(id="codex-10080m", window_seconds=604800, used_percent=1, value_status="current", resets_at=reset + 4 * 86400)
+    data = dict(providers=[dict(provider="codex", observed_at=item["stall_at"] + 7200, buckets=[short, week])])
+    assert b.limit_gone(item, data)
+    week.update(used_percent=96, resets_at=reset + 61)
+    assert not b.limit_gone(item, data)
+
+
+def test_a_stop_just_after_the_minute_it_quotes_goes_by_what_is_left(monkeypatch):
+    b = cli_module()
+    row = dict(program="claude-code", model="Opus", act_state="stalled", stall_reason_code="usage_limit", stall_reset="2026-12-27 07:46 JST")
+    reset = b.limit_reset(row)
+    row["stall_at"] = reset + 20  # the limit was reset at 07:46:35
+    data = {}
+    monkeypatch.setattr(b, "read_quotas", lambda: data)
+    monkeypatch.setattr(b.time, "time", lambda: reset + 700)
+    for given, over in ((limits(reset + 600, week=2, resets_at=reset + 35), None), (limits(reset + 600, resets_at=reset + 604835), reset + 20)):
+        data.clear()
+        data.update(given)
+        b.QUOTAS_KEPT.update(at=None)
+        b.limits_back({"Ace": row}, {"members": {"Ace": {"desired": "active"}}})
+        assert b.limit_over(row) == over
+
+
+def test_the_quoted_reset_keeps_its_grace_even_with_room_in_the_new_window(monkeypatch):
+    b = cli_module()
+    row = dict(program="claude-code", model="Opus", act_state="stalled", stall_reason_code="usage_limit",
+               stall_reset="2026-12-27 14:00 JST")
+    reset = b.limit_reset(row)
+    row["stall_at"] = reset - 600
+    data = limits(reset, resets_at=reset + 3600)
+    members = {"members": {"Ace": {"desired": "active"}}}
+    monkeypatch.setattr(b, "read_quotas", lambda: data)
+    monkeypatch.setattr(b.time, "time", lambda: reset + 12)
+    b.limits_back({"Ace": row}, members)
+    assert b.limit_over(row) is None
+    assert b.limit_over(row, reset + b.LIMIT_SETTLE) == reset
+
+
+def test_codex_needs_an_advanced_reset_but_an_undated_dsh_stop_can_use_fresh_room():
+    b = cli_module()
+    item = dict(program="codex", act_state="stalled", stall_reason_code="usage_limit", stall_reset="Dec 27th, 2026 7:46 AM")
+    reset = b.limit_reset(item)
+    assert reset == time.mktime((2026, 12, 27, 7, 46, 0, 0, 0, -1))
+    item["stall_at"] = reset - 3000
+    bucket = dict(id="weekly", resets_at=reset, used_percent=96, value_status="current")
+    short = dict(bucket, id="5h", resets_at=reset + 3600)
+    row = dict(provider="codex", observed_at=reset - 2000, buckets=[bucket, short])
+    data = dict(providers=[row])
+    assert not b.limit_gone(item, data)
+    bucket["resets_at"] = reset + 604800
+    assert b.limit_gone(item, data)
+    short["resets_at"] = reset
+    assert not b.limit_gone(item, data)
+    item.update(program="dsh", provider="opencode-go", stall_reset=None)
+    row.update(provider="opencode-go")
+    assert b.limit_gone(item, data)
+    row["observed_at"] = item["stall_at"] + 60
+    assert not b.limit_gone(item, data)
 
 
 def test_a_member_whose_limit_was_reset_by_hand_is_woken(env, tmp_path):
@@ -5505,6 +6366,730 @@ def watcher_state(env, mode, mark=True, **extra):
             {"version": 2, "scope": "instance", "instance": WATCHED_INSTANCE, "mode": mode, "changed": time.time()}))
     return path
 
+def changes_reader(env):
+    """The local viewer, including the read time returned on both a 200 and a 304."""
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    url = server.stdout.readline().split()[-1].rstrip("/")
+
+    def read(mark=None, detail=False, tag=None):
+        query = {"name": "demo", "since": json.dumps(mark)} if detail else {"since": json.dumps({"demo": mark})}
+        request = urllib.request.Request(url + "/api/changes?" + urllib.parse.urlencode(query),
+                                         headers={"If-None-Match": tag} if tag else {})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as reply:
+                return json.load(reply)["demo"], float(reply.headers["X-Board-Read-At"]), reply.headers["ETag"]
+        except urllib.error.HTTPError as error:
+            if error.code != 304:
+                raise
+            return None, float(error.headers["X-Board-Read-At"]), error.headers["ETag"]
+    return server, read
+
+
+def test_since_check_uses_the_visible_position_counts_once_and_never_asks_mail(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+
+    def task(key, *args):
+        board(env, "plan", "demo", "task", key, *args, *chief)
+
+    task("was", "--title", "already done", "--status", "done", "--needs", "owner")
+    task("work", "--title", "work")
+    board(env, "decide", "demo", "--quote", "older", *chief)
+    server, read = changes_reader(env)
+    try:
+        requests = []
+        fake.on_get = requests.append
+        first, at, tag = read()
+        assert first["state"] == "first" and first["counts"] == {} and first["position"]
+        assert read()[0] == first and read(tag=tag)[0] is None and read(tag=tag)[1] >= at
+        assert not requests
+        # These records arrive between reading the page and clicking. Even the same second and an
+        # earlier end time count. A retry of the same run, and amending D1, are not new events.
+        before = dict(first["position"], at=at)
+        stamp = datetime.datetime.fromtimestamp(int(at), datetime.timezone.utc).isoformat()
+        one = dict(agent="AceAlpha", at=stamp, ended=stamp, run="one", tail="ALL_DONE exit=0")
+        two = dict(one, run="two", exit=1)
+        unknown = dict(one, run="three", tail="no final result")
+        (folder / "runs.jsonl").write_text("".join(json.dumps(row) + "\n" for row in [one, two, two, unknown]))
+        task("work", "--status", "done")
+        task("work", "--note", "still done")
+        task("was", "--status", "working")
+        task("other", "--title", "new", "--needs", "owner")
+        task("other", "--note", "more")
+        task("closed", "--title", "finished", "--status", "done", "--needs", "owner")
+        board(env, "decide", "demo", "--amend", "D1", "--note", "correction", *chief)
+        board(env, "decide", "demo", "--quote", "new", *chief)
+        requests.clear()
+        delta, instant, tag = read(before)
+        assert delta["issues"] == {} and delta["counts"] == dict(done=2, owner=2, failed=1, success=1, unknown=1, decisions=1)
+        assert read(before)[0] == delta and read(before, tag=tag)[0] is None
+        detail = read(before, detail=True)[0]
+        assert {item["id"] for item in detail["sources"]["owner"]} == {"was", "other"}
+        assert [item["id"] for item in detail["sources"]["decisions"]] == ["D2"]
+        assert detail["sources"]["failed"][0]["run"] == "two"
+        after = dict(delta["position"], at=instant)
+        assert not any(read(after)[0]["counts"].values()) and not requests
+        with (folder / "runs.jsonl").open("a") as handle:
+            handle.write(json.dumps(two) + "\n")
+        assert read(after)[0]["counts"]["failed"] == 0
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_since_check_reaches_beyond_the_last_twenty_decisions_and_sixty_runs(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    server, fetch = viewer(env)
+    try:
+        api = "/api/changes?name=demo"
+        mark = dict(fetch(api)[1]["demo"]["position"], at=1)
+        date = "2026-12-12T05:00:00Z"
+        decisions = folder / "decisions.jsonl"
+        original = [dict(at=date, id="D%d" % i, quote="choice %d" % i) for i in range(1, 24)]
+        decisions.write_text("".join(json.dumps(row) + "\n" for row in original))
+        (folder / "runs.jsonl").write_text("".join(
+            json.dumps(dict(at=date, agent="AceAlpha", run="job%d" % i, exit=0)) + "\n" for i in range(62)))
+        reply = fetch(api + "&" + urllib.parse.urlencode({"since": json.dumps(mark)}))[1]["demo"]
+        assert reply["counts"]["success"] == 62 and reply["counts"]["decisions"] == 23
+        retrieve = lambda source: fetch(api + "&source=" + reply["sources"][source][-1]["ref"])
+        assert retrieve("success")[1]["run"] == "job0" and retrieve("decisions")[1]["quote"] == "choice 1"
+        original[0]["quote"] = "not the same decision"
+        decisions.write_text("".join(json.dumps(row) + "\n" for row in original))
+        assert retrieve("decisions")[0] == 404
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+@pytest.mark.parametrize("kind", ["decisions", "runs"])
+def test_since_check_distinguishes_still_absent_journals_from_lost_ones(env, tmp_path, kind):
+    work, _ = team(env, tmp_path)
+    path = work / ".orrery-board" / "demo" / (kind + ".jsonl")
+    server, read = changes_reader(env)
+    try:
+        first, at, _ = read()
+        assert first["state"] == "first" and first["issues"] == {"runs": "absent", "decisions": "absent"}
+        checked = dict(first["position"], at=at)
+        quiet = read(checked)[0]
+        path.write_text("")  # even an empty file is distinct from a journal never created
+        present, at, _ = read(checked)
+        path.unlink()
+        lost = read(dict(present["position"], at=at), detail=True)[0]
+        assert lost["issues"].get(kind) == "missing" and lost["position"] is None
+        unavailable = {"decisions"} if kind == "decisions" else {"failed", "success", "unknown"}
+        assert unavailable.isdisjoint(lost["counts"])
+        assert quiet["issues"] == {} and quiet["position"] == first["position"]
+        assert quiet["counts"] == dict(owner=0, done=0, failed=0, unknown=0, success=0, decisions=0)
+        assert present["issues"] == {} and lost["issues"] == {kind: "missing"}
+        if shutil.which("node"):
+            unchanged, missing = since_script("ja-JP", """
+            const render = data => {
+              const row = {b:{name:"demo"}, data};
+              return [boardCard(row.b, true, row), checkSources(row)];
+            };
+            console.log(JSON.stringify([render(%s), render(%s)]));
+            """ % (json.dumps(quiet), json.dumps(lost)))
+            for html in unchanged:
+                assert "変化なし" in html and "check-caution" not in html and "記録ファイルなし" not in html
+            for html in missing:
+                assert "記録が欠けています" in html and "記録ファイルなし" not in html
+            assert "分かりません" in missing[0] and "bc-change more" not in missing[0]
+            assert "check-caution" in missing[1]  # a warning on the board itself, muted on its card
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_since_check_reports_partial_history_instead_of_zero(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    decisions, runs = folder / "decisions.jsonl", folder / "runs.jsonl"
+    server, read = changes_reader(env)
+    try:
+        first, at, _ = read()
+        assert first["issues"] == {"runs": "absent", "decisions": "absent"}
+        before = dict(first["position"], at=at)
+        original = dict(id="D1", at="2026-12-01T12:00:00Z", quote="A")
+        decisions.write_text(json.dumps(original) + "\n")
+        runs.write_text(json.dumps(dict(agent="A", at=original["at"], exit=0)) + "\n")
+        complete, at, _ = read(before)
+        mark = dict(complete["position"], at=at)
+        decisions.write_text(json.dumps(dict(original, quote="replacement")) + "\n")
+        runs.unlink()
+        partial = read(mark)[0]
+        assert partial["issues"] == {"runs": "missing", "decisions": "gap"}
+        assert partial["counts"] == {"owner": 0, "done": 0} and partial["position"] is None
+        runs.write_text("not JSON\n")
+        decisions.write_text(json.dumps(dict(original, id="D3")) + "\n")
+        history = folder / "plan-history.jsonl"
+        history.write_text(history.read_text() + "{")
+        broken = read(mark)[0]
+        assert broken["counts"] == {} and set(broken["issues"]) == {"plan", "runs", "decisions"}
+        history.unlink()
+        assert read(mark)[0]["issues"]["plan"] == "missing"
+        (folder / "plan.json").write_text('{"tasks":[]}')
+        assert read(mark)[0]["issues"]["plan"] == "legacy"
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_since_check_starts_again_after_rebinding_and_omits_closed_boards(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    path = work / ".orrery-board" / "demo" / "board.json"
+    server, read = changes_reader(env)
+    try:
+        first, at, _ = read()
+        mark = dict(first["position"], at=at)
+        fake.instance = WATCHED_INSTANCE
+        board(env, "rebind", "demo", "--from", "CoolChief")
+        moved, at, _ = read(mark)
+        assert moved["state"] == "moved" and moved["counts"] == {}
+        assert moved["position"]["scope"] != mark["scope"]
+        assert read(dict(moved["position"], at=at))[0]["state"] == "ready"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), closed={"at": "2026-12-27T18:30:00Z"})))
+        assert read(mark)[0] == {"state": "closed"}
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_since_check_counts_finished_reports_only_on_the_board(env, tmp_path):
+    import hashlib
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo" / "reports" / "2026-12-27"
+    server, read = changes_reader(env)
+    try:
+        first, at, _ = read(detail=True)
+        mark = dict(first["position"], at=at)
+        home, checked, tag = read()
+        folder.mkdir(parents=True)
+        (folder / "report.md").write_text("# My report\n")
+        assert read(mark, detail=True)[0]["counts"]["reports"] == 0
+        (folder / "index.html").write_text("page")
+        made = dict(title="My report", at="2026-12-27T17:00:00+09:00", sha256=hashlib.sha256(b"page").hexdigest())
+        (folder / "made.json").write_text(json.dumps(made))
+        os.utime(folder / "made.json", (checked + 2, checked + 2))  # written after a home check, begun before it
+        assert read()[0] == home and read(tag=tag)[0] is None
+        assert read(dict(home["position"], at=checked), detail=True)[0]["counts"]["reports"] == 1
+        assert "report" not in json.dumps(read(mark)[0])
+        finished, at, _ = read(mark, detail=True)
+        assert finished["counts"]["reports"] == 1 and finished["sources"]["reports"][0]["id"] == folder.name
+        assert read(dict(finished["position"], at=at), detail=True)[0]["counts"]["reports"] == 0
+        (folder / "index.html").write_text("incomplete")
+        assert read(mark, detail=True)[0]["issues"]["reports"] == "unreadable"
+        (folder / "index.html").write_text("page")
+        (folder / "made.json").write_text("{")
+        bad = read(mark, detail=True)[0]
+        assert "reports" not in bad["counts"] and "reports" in bad["issues"]
+        # Preserved reports_at keeps a report published between two home checks visible when the board opens.
+        (folder / "made.json").write_text(json.dumps(made))
+        os.utime(folder / "made.json", (checked + 2, checked + 2))
+        home_again = dict(home["position"], at=checked + 10, reports_at=checked)
+        assert read(home_again, detail=True)[0]["counts"]["reports"] == 1
+        assert read(dict(home_again, reports_at="bad"), detail=True)[0]["issues"]["reports"] == "unreadable"
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_archive_skips_live_lookups_and_changes_the_list_tag_in_both_directions(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief", act_state="work"))
+    fake.topic_api = True
+    fake.messages = post_rows(25, "CoolChief", {"AceAlpha": "to"}, "[demo] [owner] A note", "kept", 1)
+    requests = []
+    fake.on_get = requests.append
+    owner = ("--from", "owner")
+    board(env, "archive", "demo", "--open", *owner)
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = server.stdout.readline().split()[-1].rstrip("/")
+
+        def read(path="/api/boards", tag=None):
+            request = urllib.request.Request(url + path, headers={"If-None-Match": tag} if tag else {})
+            with urllib.request.urlopen(request, timeout=20) as reply:
+                return json.load(reply), reply.headers["ETag"]
+
+        data, tag = read()
+        item, = data["boards"]
+        assert item["archived"]["by"] == "owner" and item["goal"] == "ship it"
+        assert not {"home", "live", "owner_calls", "finished"}.intersection(item)
+        for path in ("/api/boards?menu=1", "/api/boards?archive=1"):
+            assert read(path)[0]["boards"] == [item]
+        for path in ("/api/changes?name=demo", "/api/changes?since=" + urllib.parse.quote('{"demo":null}')):
+            assert read(path)[0]["demo"] == {"state": "archived"}
+        assert not requests and fake.topic_calls == fake.edge_calls == 0
+        # Opening a board explicitly still gives its contents. A warm topic avoids a background read.
+        assert read("/api/board?name=demo&part=now")[0]["archived"] == item["archived"]
+        assert read("/api/board?name=demo&part=record")[0]["plan"]["goal"] == "ship it"
+        assert read("/api/posts?name=demo")[0]["posts"][0]["body"] == "kept"
+        board(env, "unarchive", "demo", *owner)
+        visible, after = read(tag=tag)
+        active, = visible["boards"]
+        assert after != tag and not active.get("archived") and "home" in active
+        assert read("/api/boards?archive=1")[0]["boards"] == []
+        assert not read("/api/board?name=demo&part=now")[0].get("archived")
+        board(env, "archive", "demo", "--open", *owner)
+        requests.clear()
+        again, final = read(tag=after)
+        assert final != after and again["boards"][0]["archived"] and not requests
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_archive_in_a_mixed_list_skips_the_board_before_mail_activity_or_home(env, tmp_path, monkeypatch):
+    work, _ = team(env, tmp_path)
+    board(env, "init", "other", "--dir", str(work), "--goal", "new", "--no-annotate")
+    board(env, "archive", "demo", "--from", "owner", "--open")
+    cli = cli_module()
+    monkeypatch.setenv("ORRERY_BOARD_HOME", env["ORRERY_BOARD_HOME"])
+    instance, bound, activity = Mock(return_value=(True, None)), Mock(), Mock()
+    monkeypatch.setattr(cli, "dashboard_instance", instance)
+    monkeypatch.setattr(cli, "bound_instance", bound)
+    monkeypatch.setattr(cli, "board_activity", activity)
+    live_rows, home, mail = Mock(return_value={}), Mock(return_value={}), Mock()
+    visible = cli.board_list(live_rows, mail, home=home)
+    assert [(r["name"], bool(r.get("archived"))) for r in visible] == [("demo", True), ("other", False)]
+    for operation, board_index in ((bound, 1), (activity, 2), (home, 1)):
+        assert operation.call_count == 1 and operation.call_args[0][board_index]["name"] == "other"
+    assert cli.board_list(live_rows, mail, home=home, archive_only=True) == [visible[0]]
+    assert live_rows.call_count == instance.call_count == 1 and not mail.called
+
+
+def test_archive_keeps_an_unreadable_board_and_its_error_out_of_the_live_list(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    path = work / ".orrery-board" / "demo" / "board.json"
+    original = path.read_bytes()
+    path.unlink()
+    server, fetch = viewer(env)
+    try:
+        error, = fetch("/api/boards")[1]["boards"]
+        assert "missing" in error["error"] and not error.get("archived")
+        board(env, "archive", "demo", "--from", "owner")
+        saved, = fetch("/api/boards")[1]["boards"]
+        assert saved["archived"]["by"] == "owner" and saved["error"] == error["error"] and not path.exists()
+        assert fetch("/api/boards?archive=1")[1]["boards"] == [saved]
+        assert fetch("/api/changes?name=demo")[1]["demo"] == {"state": "archived"}
+        assert "[archived]" in board(env, "list").stdout
+        path.write_bytes(original)  # now known to be open, and the owner never specified --open
+        assert not fetch("/api/boards?menu=1")[1]["boards"][0].get("archived")
+        path.write_text("{")
+        assert "not valid JSON" in fetch("/api/boards?archive=1")[1]["boards"][0]["error"]
+        assert fetch("/api/changes?name=demo")[1]["demo"] == {"state": "archived"}
+        board(env, "unarchive", "demo", "--from", "owner")
+        assert not fetch("/api/boards")[1]["boards"][0].get("archived")
+        assert not fake.topic_calls
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_archive_skips_queued_headings_and_unarchive_reads_on_the_next_refresh(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief", act_state="work"))
+    fake.topic_api = True
+    started, release, first_end, next_end = (threading.Event() for _ in range(4))
+    topics, answer = [], fake.topic
+
+    def read(topic, *args):
+        topics.append(topic)
+        if topic == "board-a":
+            started.set()
+            release.wait(20)
+        if topic == "board-z":
+            first_end.set()
+        if topic == "board-zz":
+            next_end.set()
+        return answer(topic, *args)
+
+    def add(name):
+        board(env, "init", name, "--dir", str(work), "--goal", name, "--coordinator", "CoolChief", "--no-annotate")
+
+    # The single reader processes names in order. Sentinels mark the end of each queue without sleeps.
+    fake.topic = read
+    add("a")
+    add("z")
+    server, fetch = viewer(env)
+    try:
+        assert fetch("/api/boards")[0] == 200 and started.wait(10)
+        board(env, "archive", "demo", "--from", "owner", "--open")
+        release.set()
+        assert first_end.wait(10) and topics == ["board-a", "board-z"]
+        board(env, "unarchive", "demo", "--from", "owner")
+        add("zz")
+        assert fetch("/api/boards")[0] == 200 and next_end.wait(10)
+        assert topics == ["board-a", "board-z", "board-demo", "board-zz"]
+    finally:
+        release.set()
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_archive_reopening_restores_the_live_summary_and_checks(env, tmp_path):
+    team(env, tmp_path)
+    server, fetch = viewer(env)
+    try:
+        for stay in (False, True):
+            if stay:
+                board(env, "archive", "demo", "--open", "--from", "owner")
+            board(env, "close", "demo", "--why", "ready", "--from", "CoolChief")
+            if not stay:
+                board(env, "archive", "demo", "--from", "owner")
+            archived, = fetch("/api/boards")[1]["boards"]
+            assert archived["archived"]["at"] and archived["closed"]["why"] == "ready"
+            board(env, "reopen", "demo", "--from", "CoolChief")
+            row, = fetch("/api/boards")[1]["boards"]
+            assert bool(row.get("archived")) == stay and ("home" in row) != stay
+            assert fetch("/api/changes?name=demo")[1]["demo"]["state"] == ("archived" if stay else "first")
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_reads_only_headers_once_behind_the_list_and_rechecks_a_move(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief", act_state="work"))
+    folder = work / ".orrery-board" / "demo"
+    fake.topic_api, fake.instance, fake.topic_page = True, WATCHED_INSTANCE, 1
+    fake.messages = (post_rows(101, "CoolChief", {"AceAlpha": "to"}, "[demo] [OWNER] First", "body", 5)
+                     + post_rows(102, "CoolChief", {"AceAlpha": "to"}, "[demo] Another [owner]", "body", 2))
+    reached, proceed = threading.Event(), threading.Event()
+
+    def delay(path):
+        if path == "/api/mail/topic":
+            reached.set()
+            proceed.wait(5)
+
+    fake.on_get = delay
+    server, fetch = viewer(env)
+    try:
+        assert "home" not in fetch("/api/boards?menu=1")[1]["boards"][0] and not reached.is_set()
+        home = lambda: fetch("/api/boards")[1]["boards"][0]["home"]
+
+        def read():
+            for _ in range(50):  # a completed read on this test's fake dashboard
+                data = home()
+                if data["posts"] is not None:
+                    return data
+                time.sleep(.02)
+            pytest.fail("home did not receive its headings")
+
+        assert home()["posts"] is None and reached.wait(2)
+        assert home()["posts"] is None  # another page, while the first fetch is still waiting
+        proceed.set()
+        ready = read()
+        assert ready["generation"] is None and ready["posts"] == [
+            {"id": 101, "subject": "[demo] [OWNER] First", "ts_unix": fake.messages[0]["ts_unix"]}]
+        assert home() == ready and fake.topic_calls == 2 and not fake.edge_calls
+        assert not (folder / "posts.json").exists()
+        assert not json.loads((folder / "board.json").read_text()).get("mail_instance_id")
+        for instance in (OTHER_INSTANCE, WATCHED_INSTANCE):  # even on returning to the first Mail
+            fake.instance = instance
+            fake.messages = post_rows(1, "CoolChief", {"AceAlpha": "to"}, "[demo] [owner] New", "body", 1)
+            board(env, "rebind", "demo", "--from", "CoolChief")
+            assert home()["posts"] is None
+            moved = read()
+            assert moved["generation"] == json.loads((folder / "board.json").read_text())["rebound"]["id"]
+            assert moved["generation"] != ready["generation"] and [p["id"] for p in moved["posts"]] == [1]
+            ready = moved
+        assert fake.topic_calls == 4 and not fake.edge_calls
+    finally:
+        proceed.set()
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_uses_kept_mail_and_unchanged_list_has_the_same_tag(env, tmp_path):
+    work, fake = watched_team(env, tmp_path)
+    fake.rows["AceAlpha"]["act_state"] = "work"
+    fake.messages = post_rows(40, "CoolChief", {"BoldBeta": "to"}, "[demo] [owner] Hello", "actual post", 3)
+    server = subprocess.Popen([PYTHON, str(CLI), "serve", "--port", "0"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = server.stdout.readline().split()[-1].rstrip("/")
+        with urllib.request.urlopen(url + "/api/posts?name=demo", timeout=10) as reply:
+            assert json.load(reply)["posts"][0]["body"] == "actual post"
+        counts = (fake.topic_calls, fake.edge_calls)
+        with urllib.request.urlopen(url + "/api/boards", timeout=10) as reply:
+            tag = reply.headers["ETag"]
+            h = json.load(reply)["boards"][0]["home"]
+            assert h["posts"] == [dict(id=40, ts_unix=fake.messages[0]["ts_unix"], subject="[demo] [owner] Hello")]
+        with pytest.raises(urllib.error.HTTPError) as unchanged:
+            urllib.request.urlopen(urllib.request.Request(url + "/api/boards", headers={"If-None-Match": tag}), timeout=10)
+        assert unchanged.value.code == 304 and (fake.topic_calls, fake.edge_calls) == counts
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_keeps_a_failed_read_unknown_and_does_not_retry_each_refresh(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief", act_state="work"))
+    fake.topic_api = fake.topic_soft_fail = True
+    asked = []
+    fake.on_get = lambda path: asked.append(path)
+    server, fetch = viewer(env)
+    try:
+        for _ in range(5):
+            assert fetch("/api/boards")[1]["boards"][0]["home"]["posts"] is None
+            time.sleep(.03)
+        assert asked.count("/api/mail/topic") == 1 and not fake.edge_calls
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_keeps_incremental_cursor_across_transient_error_and_seeds_from_kept_mail(env, tmp_path):
+    work, fake = team(env, tmp_path, live("CoolChief", act_state="work"))
+    fake.topic_api, fake.instance, fake.topic_page = True, WATCHED_INSTANCE, 2
+    fake.messages = sum((post_rows(n, "CoolChief", {"AceAlpha": "to"},
+                                   "[demo] %sPost %d" % ("[owner] " if n in (1, 6) else "", n), "body", 10 - n)
+                         for n in range(1, 7)), [])
+    asked, failed_once = [], threading.Event()
+
+    def observe(path):
+        asked.append(path)
+        if path == "/api/mail/topic" and fake.topic_soft_fail:
+            failed_once.set()
+
+    fake.on_get = observe
+    # A second, not less: under a full suite a poll can come later than a fifth of a second after the read, find
+    # the headings expired and start one more read (12-27: 6 reads where 5 were counted).
+    short_env = dict(env, ORRERY_BOARD_HEADINGS_SECONDS="1")
+
+    def wait_posts(fetch):
+        for _ in range(50):
+            data = fetch("/api/boards")[1]["boards"][0]["home"]["posts"]
+            if data is not None:
+                return data
+            time.sleep(.02)
+        pytest.fail("home did not receive its headings")
+
+    # 1) After a transient /api/mail/topic failure, the next refresh continues incrementally (1 page, not all 3).
+    server, fetch = viewer(short_env)
+    try:
+        assert fetch("/api/boards")[1]["boards"][0]["home"]["posts"] is None
+        assert [p["id"] for p in wait_posts(fetch)] == [6, 1]
+        assert asked.count("/api/mail/topic") == 3
+        time.sleep(1.05)
+        fake.topic_soft_fail = True
+        assert fetch("/api/boards")[1]["boards"][0]["home"]["posts"] is None
+        assert failed_once.wait(2)
+        time.sleep(.05)
+        assert asked.count("/api/mail/topic") == 4 and fetch("/api/boards")[1]["boards"][0]["home"]["posts"] is None
+        fake.topic_soft_fail = False
+        time.sleep(1.05)
+        assert fetch("/api/boards")[1]["boards"][0]["home"]["posts"] is None
+        assert [p["id"] for p in wait_posts(fetch)] == [6, 1]
+        assert asked.count("/api/mail/topic") == 5  # 1 incremental page, not a full 3-page rescan
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+    # 2) After a warm board's kept posts age past HEADINGS_SECONDS, the cold reader continues from that high-water mark.
+    asked.clear()
+    server, fetch = viewer(short_env)
+    try:
+        assert fetch("/api/posts?name=demo")[0] == 200 and asked.count("/api/mail/topic") == 3
+        assert [p["id"] for p in fetch("/api/boards")[1]["boards"][0]["home"]["posts"]] == [6, 1]
+        assert asked.count("/api/mail/topic") == 3
+        time.sleep(1.05)
+        assert fetch("/api/boards")[1]["boards"][0]["home"]["posts"] is None
+        assert [p["id"] for p in wait_posts(fetch)] == [6, 1]
+        assert asked.count("/api/mail/topic") == 4  # 1 incremental page seeded from kept[key], not a full 3-page rescan
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_incremental_read_stops_at_the_last_heading(env, tmp_path, monkeypatch):
+    work, fake = team(env, tmp_path)
+    fake.messages = sum((post_rows(n, "CoolChief", {"AceAlpha": "to"}, "[demo] [owner] News", "body", n)
+                         for n in range(1, 7)), [])
+    fake.topic_page = 2
+    cli = cli_module()
+    asked = []
+
+    def topic(path):
+        asked.append(path)
+        before = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query).get("before_id")
+        return fake.topic("board-demo", 200, int(before[0]) if before else None)
+
+    monkeypatch.setattr(cli, "dashboard", topic)
+    found = cli.topic_posts({"topic": "board-demo"}, subjects_since=5)
+    assert len(asked) == 1 and list(found) == [6] and set(found[6]) == {"id", "subject", "ts_unix"}
+
+
+def test_home_lists_only_open_calls_and_keeps_the_start_of_the_wait(env, tmp_path):
+    work, fake = team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    chief = ("--from", "CoolChief")
+    board(env, "plan", "demo", "task", "ask", "--title", "Which day?", "--needs", "owner", *chief)
+    history = folder / "plan-history.jsonl"
+    lines = history.read_text().splitlines()
+    lines[-1] = json.dumps(dict(json.loads(lines[-1]), at="2026-12-01T00:00:00+00:00"))
+    history.write_text("\n".join(lines) + "\n")
+    board(env, "plan", "demo", "task", "ask", "--note", "reminder", *chief)
+    server, fetch = viewer(env)
+    try:
+        listed = lambda: fetch("/api/boards")[1]["boards"][0]
+        first = listed()
+        assert first["owner_calls"] == 1 and first["home"]["tasks"] == [
+            {"id": "ask", "title": "Which day?", "since": datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc).timestamp()}]
+        assert first["home"]["watch"] == {"state": "none", "matters": []}
+        assert fetch("/api/board?name=demo")[0] == 200 and listed()["home"]["tasks"] == first["home"]["tasks"]
+        plan = json.loads((folder / "plan.json").read_text())
+        for change in (dict(needs="AceAlpha"), dict(status="done"), dict(status="dropped")):
+            (folder / "plan.json").write_text(json.dumps(dict(plan, tasks=[dict(plan["tasks"][0], **change)])))
+            item = listed()
+            assert item["owner_calls"] == 0 and item["home"]["tasks"] == []
+        (folder / "plan.json").write_text(json.dumps(plan))
+        record = folder / "board.json"
+        record.write_text(json.dumps(dict(json.loads(record.read_text()), closed={"at": "2026-12-20T00:00:00Z"})))
+        assert listed()["closed"] and "home" not in listed()
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_shows_sticker_matters_until_resolved_and_says_when_a_look_is_missing(env, tmp_path):
+    work, fake = watched_team(env, tmp_path)
+    folder = work / ".orrery-board" / "demo"
+    events = dict([watcher_event("blocked", "blocked", "owner", since=100, action="free text"),
+                   watcher_event("second", "not_running", "owner", agent="BoldBeta", since=101),
+                   watcher_event("third", "quiet", "detected", route="owner", since=102)])
+    path = watcher_state(env, "active", events=events)
+    server, fetch = viewer(env)
+    try:
+        home = lambda: fetch("/api/boards")[1]["boards"][0]["home"]
+        w = home()["watch"]
+        assert w["state"] == "ok" and w["last"] > 0
+        assert w["matters"] == [
+            dict(code="blocked", agent="AceAlpha", since=100, limit=False, words="窓口役で片付いていません：AceAlpha 作業が止まっている"),
+            dict(code="not_running", agent="BoldBeta", since=101, limit=False, words="BoldBeta が止まっています")]
+        assert fetch("/api/board?name=demo")[0] == 200 and home()["watch"] == w
+        watcher_state(env, "active", events=events, team_limit={"until": time.time() + 7200})
+        held = home()["watch"]
+        assert held["state"] == "limit" and held["matters"] == w["matters"][1:]
+        (folder / "rounds.json").write_text('{"stopped":true}')
+        assert home()["watch"] == {"state": "rest", "matters": []}
+        (folder / "rounds.json").unlink()
+        watcher_state(env, "active", last_ok=None)
+        assert home()["watch"]["state"] == "unknown"
+        watcher_state(env, "active", failures=1)
+        assert home()["watch"]["state"] == "attention"
+        watcher_state(env, "active", last_ok=100)
+        assert home()["watch"] == dict(state="stopped", last=100, matters=[])
+        watcher_state(env, "active")
+        fake.version_down = True
+        stale = home()
+        assert not stale["dashboard"] and stale["watch"]["state"] == "unknown"
+        fake.version_down = False
+        path.write_text("{")
+        assert home()["watch"] == dict(state="invalid", matters=[])
+        watcher_state(env, "active", events=events, instance=OTHER_INSTANCE)
+        assert home()["watch"] == dict(state="invalid", matters=[])
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+@pytest.mark.parametrize("reset", ["2090-02-01 14:00 JST", None])
+def test_home_waits_for_a_known_or_unknown_quota_reset(env, tmp_path, reset):
+    work, fake = watched_team(env, tmp_path)
+    watcher_state(env, "active")
+    fake.rows["AceAlpha"].update(act_state="stalled", stall_reason_code="usage_limit", stall_reset=reset,
+                                 stall_at=time.time() - 5)
+    server, fetch = viewer(env)
+    try:
+        watch = fetch("/api/boards")[1]["boards"][0]["home"]["watch"]
+        expected = datetime.datetime(2090, 2, 1, 5, tzinfo=datetime.timezone.utc).timestamp() if reset else None
+        assert watch["state"] == "limit" and watch["reset"] == expected
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_will_not_call_a_watcher_healthy_on_stale_dashboard_rows(env, tmp_path):
+    work, fake = watched_team(env, tmp_path)
+    fake.rows["AceAlpha"]["stale"] = True
+    watcher_state(env, "active")
+    server, fetch = viewer(env)
+    try:
+        data = fetch("/api/boards")[1]["boards"][0]["home"]
+        assert not data["dashboard"] and data["watch"]["state"] == "unknown"
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_shows_a_limit_prompt_and_a_remembered_stop_but_not_stale_times(env, tmp_path):
+    work, fake = watched_team(env, tmp_path)
+    now = int(time.time())
+    fake.rows["AceAlpha"]["act_state"] = "ask"
+    event = watcher_event("question", "on_prompt", "owner", limit=True, until=now + 7200)
+    stop = {"BoldBeta": dict(at=now - 600, until=now + 3600)}
+    watcher_state(env, "active", events=dict([event]), limit_stops=stop)
+    server, fetch = viewer(env)
+    try:
+        watch = lambda: fetch("/api/boards")[1]["boards"][0]["home"]["watch"]
+        first = watch()
+        assert first["state"] == "limit" and first["reset"] == now + 7200
+        assert "利用枠の選択" in first["matters"][0]["words"]
+        watcher_state(env, "active", limit_stops=stop)
+        assert watch()["reset"] == now + 3600
+        watcher_state(env, "active", limit_stops=stop, last_ok=now - 7200)
+        assert watch() == dict(state="stopped", last=now - 7200, matters=[])
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_home_shadow_watcher_and_team_limit_grace_are_not_reported_ok(env, tmp_path):
+    work, fake = watched_team(env, tmp_path)
+    now = int(time.time())
+    events = dict([watcher_event("down", "not_running", "owner", agent="BoldBeta", since=now - 120)])
+    watcher_state(env, "shadow", events=events)
+    server, fetch = viewer(env)
+    try:
+        watch = lambda: fetch("/api/boards")[1]["boards"][0]["home"]["watch"]
+        # Shadow mode is rehearsal only: never reported as healthy active ("ok") and never leaks old owner events.
+        assert watch() == {"state": "shadow", "matters": []}
+        # During team_limit's post-reset grace window, patrol_for_home suppresses follow-on matters, so state stays limit.
+        events = dict([watcher_event("stuck", "blocked", "owner", agent="AceAlpha", since=now - 1800),
+                       watcher_event("ask", "on_prompt", "owner", agent="BoldBeta", since=now - 1800,
+                                     limit=True, until=now - 60)])
+        fake.rows["BoldBeta"]["act_state"] = "ask"
+        watcher_state(env, "active", events=events, team_limit={"until": now - 60},
+                      limit_stops={"AceAlpha": dict(at=now - 3600, until=now - 60)})
+        grace = watch()
+        assert grace["state"] == "limit" and grace["matters"] == [] and "reset" not in grace
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+
+def test_manual_status_respects_the_active_watchers_failed_early_return(env, tmp_path):
+    work, fake = watched_team(env, tmp_path)
+    at = time.time()
+    quote = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at + 86400))
+    row = fake.rows["AceAlpha"]
+    row.update(act_state="stalled", stall_reason_code="usage_limit", stall_at=at-900, stall_reset=quote,
+               program="claude-code", model="Opus")
+    reset = cli_module().limit_reset(row)
+    fake.quotas = limits(at-30, resets_at=reset+604800)
+    assert codes(status_rows(env)["AceAlpha"]) == ["limit_over"]
+    last = dict(provider="claude", reset=reset, stamp=at-1200, windows={"seven_day": reset+604800})
+    watcher_state(env, "active", limit_notices={"AceAlpha": last})
+    assert codes(status_rows(env)["AceAlpha"]) == ["stalled"]
+    review = json.loads(board(env, "rounds", "demo", "--from", "CoolChief", "--review", "--json").stdout)
+    assert not any(x["code"] == "limit_over" for x in review["items"])
+    fake.quotas["providers"][0]["buckets"][1]["resets_at"] += 604800
+    assert codes(status_rows(env)["AceAlpha"]) == ["limit_over"]
+
+
 def test_without_the_watcher_or_in_shadow_the_rounds_are_as_before(env, tmp_path):
     work, _fake = watched_team(env, tmp_path)
     rounds_file = work / ".orrery-board" / "demo" / "rounds.json"
@@ -6887,6 +8472,680 @@ def test_limits_read_with_no_value_or_an_earlier_one_are_unknown(tmp_path):
         {"id": "spark", "remaining_percent": 6, "value_status": "current"}]}]}
     quotas = cli.board_quotas(members, live, data)
     assert quotas and quotas[0]["partial"] is True and quotas[0]["unknown"] == ["5h", "weekly"]  # it draws on codex
+
+
+def since_script(language, run):
+    """Exercise the real click handler and comparison rendering against a fixed clock and browser-local storage."""
+    if not shutil.which("node"):
+        pytest.skip("node runs the page's own functions here")
+    page = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
+    script = "const navigator = {language: %s};\n" % json.dumps(language)
+    script += page[page.index("const T = {"):page.index("// Only the owner can clear")]
+    script += re.search(r"const esc = .*", page)[0] + "\n"
+    script += page[page.index("const store = {"):page.index("let current =")]
+    script += page[page.index("const tagged ="):page.index("// A name in the address")]
+    script += page[page.index("// ── since the last explicit check"):page.index("// What was searched")]
+    for name in ("ago", "stamp", "hashParts"):
+        script += re.search(r"function %s\(.*?\n\}" % name, page, re.S)[0] + "\n"
+    script += """
+    const drawn = {}, memory = new Map(), toastLog = [], toast = msg => toastLog.push(msg);
+    const location = {hash:""}, requests = [], paths = [], flashes = [], flash = el => flashes.push(el.id);
+    const read = 1800000000, button = {closest: () => button, isConnected:true};
+    const icon = () => "", face = () => "", setTimeout = () => 1, clearTimeout = () => {};
+    const hasExit = row => row.exit != null, exitWords = n => "exit " + n;
+    const makeBox = id => ({id, hidden:true, isConnected:true, scrollIntoView() {}, replaceChildren(){this.innerHTML="";},
+      querySelector(q) { return q === ".check-action" ? button : null; }});
+    const boxes = {index:makeBox("index"), boardChanges:makeBox("boardChanges")}, $ = id => boxes[id];
+    boxes.index.hidden = false;
+    Object.defineProperty(boxes.index, "innerHTML", {
+      get(){return this.html;}, set(value){
+        this.html = value;
+        if (boxes.checkAll) boxes.checkAll.isConnected = false;
+        boxes.checkAll = value.includes('id="checkAll"') ? {isConnected:true} : null;
+      }
+    });
+    const localStorage = {getItem:k => memory.get(k) ?? null, setItem:(k,v) => memory.set(k,v)};
+    Date.now = () => (read + 28800) * 1000;
+    let revision = 1, current = null, lastBoard = null;
+    const reads = [], replies = new Map();
+    let offline = false;
+    const fetch = async (path, opts) => {
+      const q = new URL(path, "http://example.invalid").searchParams, name = q.get("name");
+      reads.push(path);
+      if (offline) throw Error("offline");
+      if (q.has("source")) {
+        paths.push([name,q.get("source"),q.get("generation")]);
+        return {ok:true, headers:{get:() => null}, json:async () => ({quote:"the original decision"})};
+      }
+      const marks = JSON.parse(q.get("since")), result = {};
+      for (const [key, previous] of Object.entries(name ? {[name]:marks} : marks)) {
+        const position = {scope:key, plan:revision};
+        if (name) position.reports = ["2026-12-26"];
+        result[key] = replies.get(key) || {position, state:previous ? "ready" : "first", issues:{},
+          counts:previous ? {done:revision - previous.plan,owner:0,failed:0,success:0,unknown:0,decisions:0} : {}, sources:{}};
+      }
+      requests.push(marks);
+      const tag = JSON.stringify(result);
+      return {ok:true,status:opts.headers["If-None-Match"] === tag ? 304 : 200,
+        headers:{get:k => k === "ETag" ? tag : String(read + revision - 1)}, json:async () => result};
+    };
+    const click = async box => {
+      if (box === boxes.index) $("checkAll").onclick();
+      else box.onclick({target:button});
+      await new Promise(r => setImmediate(r));
+    };
+    (async () => {
+    """ + run + "\n})().catch(e => {console.error(e); process.exitCode = 1;});"
+    return json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+@pytest.mark.parametrize("language", ["ja-JP", "en-US"])
+def test_home_card_totals_and_title_include_every_journal_outcome_and_link_to_board_changes(language):
+    result = since_script(language, """
+    const list = [{name:"demo"}], mark = {scope:"demo", plan:1, at:read, reports:["private"]};
+    store.set(checkKey("demo"), JSON.stringify(mark));
+    const counts = {success:1, failed:2, unknown:3, owner:4, done:5, decisions:6};
+    // Even a response with report data must keep it off the home page, including its tooltip.
+    const data = {state:"ready", position:{scope:"demo",plan:2}, counts:{...counts,reports:700},
+      issues:{reports:"missing"}, sources:{reports:[{id:"2026-12-01", title:"private report", at:"2026-12-01"}]}};
+    replies.set("demo",data);
+    await refreshChanges(list,false);
+    const html = $("index").innerHTML;
+    location.hash = html.match(/href="(#[^"]+)"/)[1];
+    current = hashParts()[0];
+    replies.set("demo",{...data,issues:{}});
+    await refreshChanges(list,true);
+    await refreshChanges(list,true);
+    console.log(JSON.stringify({html, when:checkTime(read), breakdown:checkCounts(counts), flashes, current,
+      detail:$("boardChanges").innerHTML, requests, mark:checkRow(list[0]).mark}));
+    """)
+    ja, html = language.startswith("ja"), result["html"]
+    label = "前回から 21 件" if ja else "21 changes since last check"
+    assert html.count(label) == 1 and 'href="#demo/changes"' in html and "bc-change more" in html
+    title = re.search(r'class="bc-change more" title="([^"]+)"', html)[1]
+    assert result["when"] in title and result["breakdown"] in title
+    words = (["計算 6", "成功 1", "失敗 2", "成否不明 3", "判断待ち 4", "済み 5", "決定 6"] if ja else
+             ["Runs 6", "Succeeded 1", "Failed 2", "Outcome unknown 3", "New decisions needed 4", "Done 5", "Decisions 6"])
+    assert all(s in title for s in words)
+    assert all(s not in html for s in ("レポート", "Reports", "700", "private", "homeChanges", "check-details", "ix-inbox"))
+    assert "reports" not in result["requests"][0]["demo"] and result["mark"]["reports"] == ["private"]
+    assert result["current"] == "demo" and result["flashes"] == ["boardChanges"]
+    assert "check-details" in result["detail"] and "private report" in result["detail"]
+    assert ("ここまで確認した" if ja else "Mark as checked") in result["detail"]
+
+
+@pytest.mark.parametrize("language", ["ja-JP", "en-US"])
+def test_home_card_distinguishes_first_quiet_and_unavailable_even_with_partial_counts(language):
+    result = since_script(language, """
+    const zeros = {failed:0,success:0,unknown:0,owner:0,done:0,decisions:0}, b = {name:"demo"};
+    function show(state, counts, issues = {}) {
+      const mark = state === "first" ? null : {at:read};
+      return boardCard(b, true, {data:{state, counts, issues}, mark});
+    }
+    const quiet = show("ready", {...zeros, reports:4}), first = show("first", {}, {runs:"absent", decisions:"absent"});
+    const problems = [show("ready", {...zeros, done:3}, {runs:"missing"}), show("ready", zeros, {plan:"gap"}),
+      show("moved",{}), show("lost",{}), show("ready", zeros, {decisions:"unreadable"}), show("unavailable",{}),
+      show("ready", {...zeros, success:null})];
+    console.log(JSON.stringify({quiet,first,problems,when:checkTime(read)}));
+    """)
+    ja = language.startswith("ja")
+    assert ("まだ確認していません" if ja else "Not checked yet") in result["first"]
+    assert ("前回から変化なし" if ja else "No changes since last check") in result["quiet"]
+    assert result["when"] in result["quiet"]
+    for html in [result["first"], result["quiet"], *result["problems"]]:
+        assert 'href="#demo"' in html and 'class="bc-change"' in html
+        assert all(t not in html for t in ("0 件", "0 changes", "bc-change more", "check-caution", "Reports", "レポート"))
+    reasons = (["記録が欠けています", "記録が入れ替わり", "Mail 移転", "前回の確認記録を読めません", "記録が不完全", "差分を取得", "差分を取得"]
+               if ja else ["Missing history", "History replaced", "Mail or board changed", "Could not read the last check",
+                           "Incomplete or unreadable", "Changes unavailable", "Changes unavailable"])
+    assert len(result["problems"]) == len(reasons)
+    for html, why in zip(result["problems"], reasons):
+        assert ("分かりません" if ja else "Changes since last check unknown") in html
+        title = re.search(r'class="bc-change" title="([^"]+)"', html)[1]
+        assert why in title and result["when"] in title
+
+
+def test_home_card_one_button_checks_only_visible_open_boards_in_batches_and_respects_other_tabs():
+    result = since_script("ja-JP", """
+    const active = Array.from({length:13}, (_,i) => ({name:"b"+i}));
+    const other = [{name:"past",closed:{at:"2026-12-01"}},{name:"damaged",error:"bad file"},{name:"away",archived:{by:"owner"}}];
+    const list = active.concat(other);
+    await refreshChanges(other,false);
+    const noOpen = [$("index").innerHTML, reads.length];
+    await refreshChanges(list,false);
+    const first = $("index").innerHTML, initialReads = requests.slice();
+    // Same HTML, different positions. The button must use the latest displayed snapshot.
+    revision++;
+    await refreshChanges(list,false);
+    const identical = first === $("index").innerHTML;
+    const newer = {scope:"b0",plan:2,at:read+999};
+    store.set(checkKey("b0"), JSON.stringify(newer));
+    await click($("index"));
+    const marks = list.map(b => checkRow(b).mark);
+    const quiet = $("index").innerHTML;
+    renderIndex(list);
+    console.log(JSON.stringify({noOpen,first,initialReads,identical,marks,quiet,redrawn:$("index").innerHTML,
+      toast:toastLog.pop(),newer,reads}));
+    """)
+    no_open, reads = result["noOpen"]
+    assert "checkAll" not in no_open and "bc-change" not in no_open and reads == 0
+    assert "past" in no_open and "bad file" in no_open and "away" not in no_open
+    html = result["first"]
+    assert html.count("まだ確認していません") == 13 and html.count("ここまで確認した") == 1 and "homeChanges" not in html
+    assert re.search(r'<section class="ix-sec open"><h2>[^<]+<span class="tag">13</span>.*?id="checkAll".*?</h2>', html)
+    assert [len(r) for r in result["initialReads"]] == [12, 1]
+    assert [key for batch in result["initialReads"] for key in batch] == ["b%d" % i for i in range(13)]
+    assert result["identical"] and result["marks"][0] == result["newer"] and "別の画面" in result["toast"]
+    assert all(m["plan"] == 2 and m["at"] == 1800000001 for m in result["marks"][1:13])
+    assert result["marks"][13:] == [None] * 3
+    assert result["quiet"] == result["redrawn"] and result["quiet"].count("前回から変化なし") == 13
+    assert len(result["reads"]) == 6 and all(p.startswith("/api/changes?") for p in result["reads"])
+
+
+def test_home_card_redraw_immediately_after_the_press_keeps_the_check_and_updates_the_new_cards():
+    result = since_script("ja-JP", """
+    const b = {name:"only"}, list = [b];
+    await refreshChanges(list,false);
+    const old = $("checkAll");
+    old.onclick();
+    const saved = checkRow(b).mark;
+    b.goal = "updated";
+    renderIndex(list);  // replace the button before the queued comparison runs
+    const stayedDisabled = $("checkAll").disabled;
+    await new Promise(resolve => setImmediate(resolve));
+    const quiet = $("index").innerHTML;
+    renderIndex(list,false);
+    const offlineCard = $("index").innerHTML, disabled = $("checkAll").disabled;
+    replies.set(b.name, {state:"archived"});  // archived while a comparison is in flight
+    await refreshChanges(list,false);
+    const archived = $("index").innerHTML;
+    renderIndex(list,false);  // expiring an old list must not bring the archived card back
+    console.log(JSON.stringify({saved, stayedDisabled, quiet, offlineCard, disabled, when:checkTime(read), archived, expired:$("index").innerHTML,
+      kept:checkRow(b).mark, replaced:!old.isConnected}));
+    """)
+    assert result["replaced"] and result["stayedDisabled"] and result["saved"] == result["kept"] and result["kept"]["plan"] == 1
+    assert "前回から変化なし" in result["quiet"] and "updated" in result["quiet"]
+    assert result["disabled"] and result["when"] in result["offlineCard"] and "分かりません" in result["offlineCard"]
+    assert "差分を取得できません" in result["offlineCard"] and "変化なし" not in result["offlineCard"]
+    for html in (result["archived"], result["expired"]):
+        assert 'href="#only"' not in html and "checkAll" not in html and "bc-change" not in html
+
+
+def test_archive_check_saves_the_displayed_boards_immediately_even_offline():
+    result = since_script("ja-JP", """
+    const home = $("index"), detail = $("boardChanges"), mark = name => checkRow({name}).mark;
+    const all = [{name:"other"}, {name:"hidden"}, {name:"changed"}];
+    for (const b of all) store.set(checkKey(b.name), JSON.stringify({scope:b.name, plan:1, at:read}));
+    const before = mark("hidden");
+    all[1].archived = {by:"owner"};
+    await refreshChanges(all, false);
+    const quiet = home.innerHTML;
+    revision++;
+    await refreshChanges(all, false);
+    const delta = home.innerHTML;
+    const queries = requests.slice();
+    all[2].archived = {by:"owner"};  // "changed" was on screen when the owner read this panel
+    revision++;
+    offline = true;
+    reads.length = 0;
+    $("checkAll").onclick();
+    const states = [mark("hidden"),mark("changed"),mark("other")];
+    const immediate = [reads.length, toastLog.at(-1)];
+    await new Promise(resolve => setImmediate(resolve));
+    const after = [mark("hidden"),mark("changed"),mark("other")];
+    offline = false;
+    await refreshChanges([all[1]], true);
+    const skipped = detail.hidden && !detail.onclick && !detail.innerHTML;
+    await refreshChanges([all[0]], true);
+    await refreshChanges([{...all[0], archived:{by:"owner"}}], true);
+    const cleared = detail.hidden && !detail.onclick && !detail.innerHTML;
+    console.log(JSON.stringify({before, quiet, delta, queries, states, immediate, after, reads, skipped, cleared}));
+    """)
+    assert result["quiet"].count("前回から変化なし") == 2 and result["delta"].count("前回から 1 件") == 2
+    assert "hidden" not in result["delta"] and all("hidden" not in r for r in result["queries"])
+    assert result["immediate"] == [0, "確認しました"] and result["states"] == result["after"]
+    assert result["states"][0] == result["before"] and result["before"]["plan"] == 1
+    assert [(s["plan"], s["at"]) for s in result["states"][1:]] == [(2, 1800000001)] * 2
+    assert result["skipped"] and result["cleared"] and all(p.startswith("/api/changes?") for p in result["reads"])
+
+
+def test_a_check_is_saved_before_an_immediate_redraw_or_navigation():
+    result = since_script("ja-JP", """
+    const list = [{name:"a"}], taps = [];
+    for (const [id, left] of [["index", false], ["index", true], ["boardChanges", false], ["boardChanges", true]]) {
+      const box = $(id), detail = id === "boardChanges";
+      Object.assign(box, {hidden:detail, isConnected:true});
+      button.isConnected = true;
+      await refreshChanges(list, detail);
+      const shown = revision, count = reads.length;
+      revision++;
+      const action = detail ? button : $("checkAll");
+      if (detail) box.onclick({target:action}); else action.onclick();
+      const immediate = [checkRow(list[0]).mark?.plan, reads.length - count, toastLog.pop()];
+      action.isConnected = false;
+      if (left) Object.assign(box, {hidden:true, isConnected:detail});
+      else await refreshChanges(list, detail);  // a newer position is drawn, never checked by itself
+      await new Promise(resolve => setImmediate(resolve));
+      taps.push([shown, immediate, checkRow(list[0]).mark?.plan]);
+    }
+    console.log(JSON.stringify({taps, reads}));
+    """)
+    assert result["taps"] == [[n, [n, 0, "確認しました"], n] for n in range(1, 5)]
+    assert all(p.startswith("/api/changes?") for p in result["reads"])
+
+
+def test_since_button_saves_only_the_screen_snapshot_and_never_progresses_on_refresh():
+    data = since_script("ja-JP", """
+    const list = [{name:"a"}, {name:"b"}, {name:"old", closed:{}}, {name:"broken",error:"unknown"}];
+    const home = $("index"), detail = $("boardChanges"), mark = name => checkRow({name}).mark;
+    await refreshChanges(list,false); await refreshChanges(list,false);
+    const first = home.innerHTML, empty = memory.size;
+    revision++;
+    await click(home);
+    const checked = [mark("a"),mark("b"),mark("old"),mark("broken")], changed = home.innerHTML;
+    await refreshChanges(list,false); await refreshChanges(list,false);
+    const repeat = home.innerHTML === changed && JSON.stringify(mark("a")) === JSON.stringify(checked[0]);
+    await refreshChanges([{name:"a"}],true);
+    await click(detail);
+    await refreshChanges(list,false);
+    console.log(JSON.stringify({empty, first, checked, changed, repeat, single:mark("a"), other:mark("b"),
+      last:home.innerHTML, request:requests[requests.length-1], keys:[...memory.keys()]}));
+    """)
+    assert data["empty"] == 0 and data["first"].count("まだ確認していません") == 2 and "済み" not in data["first"]
+    assert data["checked"][2:] == [None, None] and data["repeat"]
+    assert all(x["at"] == 1800000000 and x["plan"] == 1 for x in data["checked"][:2])
+    assert data["changed"].count("前回から 1 件") == data["changed"].count("済み 1") == 2 and "8 時間前" in data["changed"]
+    assert data["single"]["plan"] == 2 and data["other"] == data["checked"][1]
+    assert data["last"].count("前回から変化なし") == 1 and '#b/changes' in data["last"] and '#a/changes' not in data["last"]
+    assert "reports" not in data["request"]["a"] and "レポート" not in data["last"]
+    assert data["keys"] == ["orrery-board.checked.a", "orrery-board.checked.b"]
+
+
+def test_since_panel_shows_failures_first_and_jumps_to_the_originals():
+    data = since_script("en-US", """
+    const at = "2026-12-27T12:00:00Z", fail = {agent:"AceAlpha",what:"<slow>",at,exit:1};
+    const call = {id:"a",title:"day",at}, choice = {id:"D2",title:"yes",at}, report = {id:"2026-12-27",at};
+    const sources = {failed:[fail],success:[{agent:"B",at}],owner:[call],decisions:[choice],reports:[report]};
+    const data = {sources,state:"ready",issues:{},counts:{failed:1,unknown:0,success:1,owner:1,decisions:1,reports:1}};
+    const html = checkPanel({b:{name:"a"},mark:{at:read},data,next:{}});
+    globalThis.document = {getElementById:id => (paths.push(id),true),querySelectorAll:q => [{
+      closest:() => ({}),scrollIntoView:() => paths.push(q)}]};
+    globalThis.goToTask = id => paths.push(id);
+    globalThis.openReport = id => paths.push(id);
+    globalThis.showTab = x => paths.push(x);
+    current = "a"; lastBoard = {board:{name:"a"}, decisions:[choice], runs_history:[fail]};
+    for (const k of ["failed","owner","decisions","reports"]) showChangeSource(k,sources[k][0]);
+    console.log(JSON.stringify({html,paths}));
+    """)
+    assert data["html"].index("Failed 1") < data["html"].index("Succeeded 1")
+    assert "8 h ago" in data["html"] and "&lt;slow&gt;" in data["html"] and "Reports 1" in data["html"]
+    assert data["paths"] == ["runs", "#runs details .run-row", "task-a", "a", "plan", "#plan .decision", "2026-12-27"]
+
+
+def test_since_panel_opens_an_older_record_on_demand():
+    result = since_script("en-US", """
+    current = "demo";
+    globalThis.document = {createElement:() => ({scrollIntoView(){}})};
+    const row = {ref:"decisions.1.xy"}, target = {isConnected:true, querySelector:()=>null,
+        append:el => paths.push(el.textContent)};
+    await showEarlierRecord(target, row, "after-move");
+    console.log(JSON.stringify(paths));
+    """)
+    assert result == [["demo", "decisions.1.xy", "after-move"], "the original decision"]
+
+
+def test_since_panel_refuses_stale_tabs_and_failed_writes_and_distinguishes_unknown_counts():
+    data = since_script("ja-JP", """
+    const old = checkRow({name:"a"}); old.next = {at:read};
+    store.set(checkKey("a"),"newer");
+    const conflict = saveChecks([old]);
+    localStorage.setItem = () => { throw Error("unavailable"); };
+    const failed = saveChecks([{...checkRow({name:"b"}),next:{at:read}}]);
+    const issue = boardCard({name:"unknown"},true,{data:{state:"ready",counts:{},issues:{runs:"missing"}}});
+    const moved = checkPanel({b:{name:"a"},data:{state:"moved",counts:{}},next:{}});
+    console.log(JSON.stringify({conflict,failed,kept:store.get(checkKey("a")),issue,moved}));
+    """)
+    assert data["kept"] == "newer" and "別の画面" in data["conflict"] and "保存できません" in data["failed"]
+    assert "欠けています" in data["issue"] and "変化なし" not in data["issue"] and "計算 0" not in data["issue"]
+    assert "移転" in data["moved"] and "変化なし" not in data["moved"]
+
+
+def test_since_home_check_preserves_report_baseline_without_sending_it():
+    data = since_script("ja-JP", """
+    const list = [{name:"a"}, {name:"b"}];
+    const home = $("index"), detail = $("boardChanges"), mark = name => checkRow({name}).mark;
+    await refreshChanges(list, false);
+    await click(home);  // first home check: a & b both record at=1800000000
+    revision++;
+    await refreshChanges([{name:"a"}], true);
+    await click(detail);  // board check on a records reports=["2026-12-26"]
+    revision++;
+    await refreshChanges(list, false);
+    await click(home);  // second home check must keep a's reports and b's earlier reports_at without sending them
+    await refreshChanges(list, false);
+    console.log(JSON.stringify({a:mark("a"), b:mark("b"), lastReq:requests[requests.length - 1]}));
+    """)
+    assert data["a"]["reports"] == ["2026-12-26"] and "reports_at" not in data["a"]
+    assert data["b"]["reports_at"] == 1800000000 and data["b"]["at"] == 1800000002
+    assert "reports" not in data["lastReq"]["a"] and "reports_at" not in data["lastReq"]["a"]
+    assert "reports" not in data["lastReq"]["b"] and "reports_at" not in data["lastReq"]["b"]
+
+
+def test_since_panel_jumps_to_unnamed_runs_without_pid_and_render_index_keeps_home_changes():
+    data = since_script("en-US", """
+    const at = "2026-12-27T12:00:00Z";
+    const apiRun = {agent:"AceAlpha", run:null, what:"sim", began:"2026-12-27T11:55:00Z", pid:null, at, exit:1, ref:"runs.1.x"};
+    const histRun = {agent:"AceAlpha", what:"sim", began:"2026-12-27T11:55:00Z", ended:at, exit:1};
+    globalThis.document = {querySelectorAll:q => [{closest:() => ({open:false}), scrollIntoView:() => paths.push(q)}]};
+    globalThis.showTab = x => paths.push(x);
+    current = "gamma"; lastBoard = {board:{name:"gamma"}, decisions:[], runs_history:[histRun]};
+    showChangeSource("failed", apiRun, {}, null);
+    console.log(JSON.stringify({paths}));
+    """)
+    assert data["paths"] == ["runs", "#runs details .run-row"]
+
+    # Keep a working button and the displayed position when the cards redraw before the next fetch.
+    result = since_script("en-US", """
+    const b = {name:"beta", created_at:null, home:{generation:null}}, home = $("index");
+    await refreshChanges([b], false);
+    const first = $("checkAll");
+    b.goal = "updated";
+    renderIndex([b]);
+    const visible = !first.isConnected && !$("checkAll").disabled && home.innerHTML.includes("Not checked yet");
+    revision++;
+    await click(home);
+    const mark = checkRow(b).mark;
+    const delta = home.innerHTML;
+    renderIndex([{...b, home:{generation:"moved"}}]);
+    console.log(JSON.stringify({visible, mark, delta, disabled:$("checkAll").disabled, moved:home.innerHTML}));
+    """)
+    assert result["visible"] and result["mark"]["plan"] == 1
+    assert "updated" in result["delta"] and "1 change since last check" in result["delta"]
+    assert result["disabled"] and "#beta/changes" not in result["moved"]
+
+
+def home_page_script(language, run):
+    """Run the viewer's summary, cards and the board's own For you shelf with a small DOM stand-in."""
+    if not shutil.which("node"):
+        pytest.skip("node runs the page's own functions here")
+    page = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
+    script = "const navigator = {language: %s};\n" % json.dumps(language)
+    script += page[page.index("const T = {"):page.index("// Only the owner can clear")]
+    script += re.search(r"const esc = .*", page)[0] + "\n"
+    script += page[page.index("function subjectParts("):page.index("function markForYouSeen(")]
+    for name in ("forOwner", "seenKey", "stamp", "ago", "hashParts", "markForYouSeen", "paintForYou", "followHomeLink", "renderBoardMenu"):
+        script += re.search(r"function %s\(.*?\n\}" % name, page, re.S)[0] + "\n"
+    script += page[page.index("// ── since the last explicit check"):page.index("// What was searched")]
+    script += """
+    const store = new Map(), drawn = {}, screen = {}, icon = () => "", face = () => "";
+    const nodes = {index:screen, boardMenu:screen, search:{value:""}, forYouShelf:{}, forYouCount:{}, forYou:{}};
+    const $ = id => nodes[id], isFresh = () => true, kindOf = () => "overview", when = () => "now";
+    const setTimeout = () => 1, clearTimeout = () => {}, location = {hash: ""};
+    let current = null, lastBoard = null, followed = "";
+    const reports = [{at:"2026-12-01", title:"In-board report"}], posts = [];
+    const calls = [], goToTask = id => calls.push("task " + id), goToMember = s => calls.push(s);
+    const CSS = {escape: s => s}, goToPost = n => { calls.push(n); return true; }, toast = () => calls.push("unavailable");
+    const board = (name, state = "ok") => ({name, home: {tasks:[], posts:[], dashboard:true, watch:{state, matters:[]}}});
+    const now = Date.now() / 1000, post = (id, ts_unix) => ({id, ts_unix, subject:"[demo] [owner] question " + id});
+    """ + run
+    return json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def test_archive_navigation_and_back_use_the_real_hash_listener_and_hide_the_board_check():
+    if not shutil.which("node"):
+        pytest.skip("node runs the page's own functions here")
+    page = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
+    script = """
+    const navigator = {language:"ja-JP"}, location = {hash:""}, events = {}, elements = {}, calls = [];
+    Date.prototype.toTimeString = () => "19:00:00 GMT+0900";  // compare two home pages without a minute boundary
+    const skip = () => {}, classList = {add:skip, remove:skip, toggle:skip};
+    const window = {addEventListener:(k, f) => events[k] = f, scrollTo:skip};
+    const document = {documentElement:{classList}, getElementById:id => elements[id] ??= {
+      id, hidden:true, classList, isConnected:true, replaceChildren(){this.innerHTML = "";},
+      querySelector:() => ({})}};
+    const tabScroll = {}, forYouOpened = new Set(), face = skip, showReport = skip, renderUsage = skip,
+      closeKarte = skip, closeUsage = skip, renderStrip = skip, renderMembers = skip, renderPlan = skip,
+      renderRuns = skip, renderReports = skip, renderPosts = skip, paintForYou = skip, renderForYou = skip,
+      renderKarte = skip, refreshQuotas = skip, followHomeLink = skip, setTimeout = skip;
+    let followed, forYouAll, forYouSince;
+    const saved = {name:"archive", goal:"archive is a valid name", archived:{at:"2026-12-27", by:"owner"}}, broken = [];
+    const fetch = async path => {
+      calls.push(path);
+      if (path.includes("name=broken")) return {ok:false, json:async () => ({error:"damaged"}), headers:{get:skip}};
+      const data = path.startsWith("/api/boards") ? {boards:[{...saved}, ...broken]} :
+        path.includes("part=now") ? {board:{name:saved.name}, archived:saved.archived} :
+        path.includes("part=record") ? {plan:{goal:saved.goal}} :
+        path.startsWith("/api/changes") ? {archive:{state:"first",counts:{},position:{scope:"x"}}} : {posts:[]};
+      return {ok:true, json:async () => data, headers:{get:k => k === "X-Board-Read-At" ? "123" : null}};
+    };
+    """
+    script += page[page.index("const T = {"):page.index("// Only the owner can clear")]
+    script += page[page.index("const $ = "):page.index('// "How long ago" changes')]
+    for name in ("showBoardName", "seenKey", "stamp", "ago"):
+        script += re.search(r"function %s\(.*?\n\}" % name, page, re.S)[0] + "\n"
+    script += page[page.index("// ── loading ──"):page.index('$("t-project").textContent')]
+    script += page[page.index('window.addEventListener("hashchange"'):page.index('document.addEventListener("visibilitychange"')]
+    script += """
+    (async () => {
+      const settle = () => new Promise(resolve => setImmediate(resolve));
+      const visit = async hash => { location.hash = hash; await events.hashchange(); await settle(); };
+      await loadBoards(); await refresh();
+      const home = $("index").innerHTML;
+      await visit("#@archive");
+      const list = $("index").innerHTML;
+      await visit("#archive");
+      const note = $("archiveNote").innerHTML;
+      const detail = [current, drawnBoard, $("index").hidden, !$("archiveNote").hidden, $("boardChanges").hidden];
+      await visit("#@archive");
+      const back = !current && !$("index").hidden && $("index").innerHTML === list;
+      await visit("");
+      const top = !current && !$("index").hidden && $("index").innerHTML === home;
+      const requests = calls.slice();
+      location.hash = "#archive";
+      $("archiveNote").hidden = true;
+      await loadBoards();  // a bookmark should show the command even before posts arrive
+      const direct = current === "archive" && !$("archiveNote").hidden;
+      delete saved.archived;
+      await refresh(); await settle();
+      const restored = $("archiveNote").hidden && !$("boardChanges").hidden;
+      saved.archived = {at:"2026-12-27", by:"owner"};
+      await refresh(); await settle();
+      const again = !$("archiveNote").hidden && $("boardChanges").hidden && !$("boardChanges").innerHTML;
+      broken.push({name:"broken", error:"damaged"});
+      await visit("#broken");  // not the board before it under this address
+      const why = [current, $("loadText").textContent, $("archiveNote").hidden];
+      console.log(JSON.stringify({home,list,note,detail,back,top,requests,direct,restored,again,why}));
+    })().catch(e => {console.error(e); process.exitCode = 1;});
+    """
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    result = json.loads(out.stdout)
+    assert 'href="#@archive"' in result["home"] and 'href="#archive"' in result["list"]
+    assert "アーカイブ済み" in result["note"] and "orrery-board unarchive archive --from owner" in result["note"]
+    assert result["detail"] == ["archive", "archive", True, True, True] and result["back"] and result["top"]
+    assert "/api/boards?archive=1" in result["requests"] and not any("/api/changes" in p for p in result["requests"])
+    assert result["direct"] and result["restored"] and result["again"]
+    assert result["why"] == ["broken", "Could not load broken: damaged", True]
+
+
+@pytest.mark.parametrize("language", ["ja-JP", "en-US"])
+def test_archive_page_keeps_hidden_boards_out_of_all_home_counts_links_and_the_menu(language):
+    result = home_page_script(language, """
+    let boards = [board("archive"), board("stored","attention"), board("complete"), board("gone")];
+    const [visible, saved, closed, broken] = boards;
+    for (const b of boards.slice(1)) b.archived = {at:"2026-12-27T12:00:00Z",by:"owner"};
+    saved.goal = "goal <not markup>" + "longgoal".repeat(50);
+    saved.owner_calls = 3;
+    saved.home.tasks.push({id:"gone",title:"Urgent"});
+    saved.home.watch.matters.push({agent:"AceAlpha",code:"quiet",since:now,words:"Review me"});
+    saved.home.posts = [post(100,now)];
+    closed.closed = {why:"Finished & done",at:"2026-12-21T01:00:00Z"};
+    broken.error = "<missing> " + "unbroken".repeat(50);
+    renderIndex(boards);
+    const home = screen.innerHTML;
+    renderBoardMenu();
+    const menu = screen.innerHTML;
+    renderArchive(boards);
+    const archive = screen.innerHTML;
+    renderIndex(boards.slice(1));
+    const none = screen.innerHTML;
+    renderArchive([]);
+    const empty = screen.innerHTML;
+    boards = [visible];  // nothing put away: the page is as it was before there was an archive
+    renderIndex(boards);
+    const plain = [screen.innerHTML];
+    renderBoardMenu();
+    plain.push(screen.innerHTML);
+    console.log(JSON.stringify({home, menu, archive, none, empty, plain}));
+    """)
+    home, menu, archive = (result[k] for k in ("home", "menu", "archive"))
+    ja = language.startswith("ja")
+    label = "アーカイブ 3 枚" if ja else "Archive · 3 boards"
+    assert home.count(label) == menu.count(label) == archive.count(label) == 1
+    assert home.index('href="#archive"') < home.index('href="#@archive"')
+    assert menu.index('data-board="archive"') < menu.index('data-home="archive"')
+    assert home.count('class="bcard') == 1 and "1 open · 0 closed" in home
+    assert ("正常 1" if ja else "OK 1") in home and "ix-watch" in home
+    assert all(s not in home for s in ("あなたへ", "For you", "1 枚を確認", "1 checked at", "ix-inbox"))
+    for s in ("stored", "complete", "gone", "Urgent", "Review me", "question 100", "ix-issues", "bc-call", "unbroken"):
+        assert s not in home and s not in menu
+    assert all(s in archive for s in ('href="#stored"', 'href="#complete"', 'href="#"', "goal &lt;not markup&gt;",
+                                      "2026-12-21", "Finished &amp; done", "2026-12-27", "&lt;missing&gt;",
+                                      "orrery-board unarchive gone --from owner"))
+    assert all(s not in archive for s in ('href="#gone"', 'href="#archive"', "homeChanges", "checkAll", "bc-change", "bc-watch", "ix-for", "ix-watch"))
+    assert home.count('id="checkAll"') == 1 and home.count('class="bc-change') == 1
+    assert label in result["none"] and all(s not in result["none"] for s in ("homeChanges", "checkAll", "bcard"))
+    assert ("アーカイブした掲示板はありません" if ja else "No archived boards") in result["empty"]
+    assert all('data-home="archive"' not in p and "#@archive" not in p for p in result["plain"])
+
+
+def test_home_page_omits_owner_items_and_keeps_the_board_shelf_badge_and_seen_key():
+    result = home_page_script("ja-JP", """
+    const a = board("alpha"), b = board("beta"), shut = board("old");
+    shut.closed = {at: "2026-12-01"};
+    shut.home.tasks.push({id:"gone", title:"closed item", since:1});
+    a.home.tasks.push({id:"call", title:"choose <one>", since:now - 7200});
+    a.owner_calls = 1;
+    b.finished = true;
+    b.home.watch.matters.push({agent:"AceAlpha", code:"blocked", since:now - 9000, words:"AceAlpha 作業が止まっている"});
+    a.home.posts = [post(80, now), post(81, now - 100)];
+    b.home.posts = [post(1, now - 20)];
+    b.home.generation = "new";
+    store.set("seen.alpha", "80"); store.set("seen.beta", "500");
+    renderIndex([a,b,shut]);
+    const html = screen.innerHTML, before = [...store];
+    current = "beta"; lastBoard = {board:{name:current, rebound:{id:"new", to:"elsewhere"}}};
+    posts.push(post(1, now - 20), post(2, now));
+    renderForYou(); paintForYou();
+    const shelf = $("forYouShelf").innerHTML, badge = $("forYouCount").textContent;
+    location.hash = "#beta/post/1/previous";
+    followHomeLink({generation:"new"});
+    const old = [...store];
+    location.hash = "#beta/post/1/new";
+    followHomeLink({generation:"new"});
+    followHomeLink({generation:"new"});
+    const left = [$("forYouCount").textContent, $("forYouShelf").innerHTML];
+    location.hash = "#beta/member/AceAlpha";
+    followHomeLink({});
+    location.hash = "#alpha/task/call"; current = "alpha";
+    followHomeLink({});
+    console.log(JSON.stringify({html, before, old, after:[...store], calls, shelf, badge, left}));
+    """)
+    html = result["html"]
+    assert all(t not in html for t in ("あなたへ", "ix-inbox", "ix-link", "AceAlpha", "choose", "closed item",
+                                       "In-board report", "question ", "/task/", "/post/", "/member/"))
+    assert "bc-call" in html and "bc-done" in html and html.count('class="bcard') == 3
+    shelf = result["shelf"]
+    assert "For you" in shelf and shelf.index("In-board report") < shelf.index("question 2") < shelf.index("question 1")
+    assert result["badge"] == 3 and result["left"][0] == 2
+    assert 'class="fy-row new" data-post="2"' in result["left"][1] and 'class="fy-row" data-post="1"' in result["left"][1]
+    assert result["old"] == result["before"] == [["seen.alpha", "80"], ["seen.beta", "500"]]
+    assert result["after"] == result["before"] + [["seen.beta.new", "1"]]
+    assert result["calls"] == ["unavailable", 1, '.agent[data-agent="AceAlpha"]', "task call"]
+
+
+@pytest.mark.parametrize("language", ["ja-JP", "en-US"])
+def test_home_page_says_what_it_could_not_check_and_drops_a_stale_all_clear(language):
+    output = home_page_script(language, """
+    const a = board("a"), b = board("b", "none"), c = board("c", "stopped"), d = board("d", "limit");
+    const e = board("e", "rest"), f = board("f", "invalid");
+    renderIndex([]);
+    const first = screen.innerHTML;
+    renderIndex([a,b]);
+    const empty = screen.innerHTML;
+    c.home.watch.last = now - 86400;
+    d.home.watch.reset = null;
+    b.home.posts = null;
+    a.home.dashboard = false; a.home.watch.state = "unknown";
+    renderIndex([a,b,c,d,e,f,{name:"g",error:"missing"}]);
+    const partial = screen.innerHTML;
+    d.home.watch.reset = now + 86400;
+    d.home.watch.matters.push({agent:"AceAlpha",code:"quiet",since:now,words:"AceAlpha 作業中のまま動きがない"});
+    renderIndex([d]);
+    const reset = screen.innerHTML;
+    renderIndex([board("a")], false);
+    console.log(JSON.stringify({first, empty, partial, reset, offline:screen.innerHTML}));
+    """)
+    ja = language.startswith("ja")
+    clear, ok = ("あなたへの用件はありません", "正常 1") if ja else ("Nothing for you", "OK 1")
+    for html in output.values():
+        assert all(t not in html for t in (clear, "あなたへ", "For you", "枚を確認", "checked at", "ix-inbox"))
+    assert "ix-watch" not in output["first"] and "ix-issues" not in output["first"]
+    assert ok in output["empty"] and "ix-issues" not in output["empty"]
+    assert "ix-issues" in output["partial"] and ok not in output["partial"]
+    terms = (["見回りなし", "投稿未取得（b）", "ダッシュボード未確認（a）", "最後 ", "休眠", "記録を読めません", "戻る時刻は不明", "掲示板を読めません（g）"]
+             if ja else ["No watcher", "Posts not yet fetched (b)", "Dashboard unavailable (a)", "last look ", "At rest",
+                         "record unreadable", "reset time unknown", "Board unreadable (g)"])
+    assert all(term in output["partial"] for term in terms)
+    assert ("に戻る見込み" if ja else "resets at") in output["reset"]
+    assert all(t not in output["reset"] for t in ("作業中のまま動きがない", "no activity while working", "AceAlpha"))
+    assert "bc-watch" in output["reset"] and ("利用枠の戻り待ち" if ja else "Waiting for quota") in output["reset"]
+    assert clear not in output["offline"] and ok not in output["offline"] and ("最新の状態は不明" if ja else "Current status unknown") in output["offline"]
+
+
+@pytest.mark.parametrize("language", ["ja-JP", "en-US"])
+def test_home_page_does_not_give_all_clear_for_stopped_or_attention_watchers_and_marks_shadow(language):
+    output = home_page_script(language, """
+    const stopped = board("beta", "stopped");
+    stopped.home.watch.last = now - 7200;
+    renderIndex([stopped]);
+    const onlyStopped = screen.innerHTML;
+    renderIndex([board("vvc", "attention")]);
+    const onlyAttn = screen.innerHTML;
+    renderIndex([board("alpha", "ok"), stopped]);
+    const mixed = screen.innerHTML;
+    renderIndex([board("rehearsal", "shadow")]);
+    const shadow = screen.innerHTML;
+    console.log(JSON.stringify({onlyStopped, onlyAttn, mixed, shadow}));
+    """)
+    ja = language.startswith("ja")
+    clear, ok = ("あなたへの用件はありません", "正常 1") if ja else ("Nothing for you", "OK 1")
+    assert clear not in output["onlyStopped"] and "ix-issues" in output["onlyStopped"]
+    assert ("停止中 1" if ja else "Stopped 1") in output["onlyStopped"] and "bc-watch warn" in output["onlyStopped"]
+    assert clear not in output["onlyAttn"] and "ix-issues" in output["onlyAttn"] and "vvc" in output["onlyAttn"]
+    assert ("見回りの確認が必要 1" if ja else "Check watcher 1") in output["onlyAttn"]
+    assert clear not in output["mixed"] and ok in output["mixed"] and "ix-issues" in output["mixed"]
+    assert all("枚を確認" not in s and "checked at" not in s and "ix-inbox" not in s for s in output.values())
+    assert ok not in output["shadow"] and ("見回り試し中" if ja else "Shadow watcher") in output["shadow"]
+
+
+def test_home_page_go_to_member_opens_retired_fold():
+    if not shutil.which("node"):
+        pytest.skip("node runs the page's own functions here")
+    page = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
+    fn = re.search(r"function goToMember\(.*?\n\}", page, re.S)[0]
+    script = fn + """
+    const fold = { open: false, parentElement: { closest: () => null } };
+    let openAtScroll = false, flashed = false, tabbed = null;
+    const tile = { closest: s => s === "details" ? fold : null, scrollIntoView: () => { openAtScroll = fold.open; } };
+    const document = { querySelector: () => tile };
+    function showTab(t) { tabbed = t; }
+    function flash() { flashed = true; }
+    goToMember('.agent[data-agent="RetiredBot"]');
+    console.log(JSON.stringify({tabbed, open: fold.open, openAtScroll, flashed}));
+    """
+    out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out == {"tabbed": "members", "open": True, "openAtScroll": True, "flashed": True}
 
 
 def test_seen_key_changes_on_the_first_explicit_rebind():

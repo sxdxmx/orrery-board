@@ -975,6 +975,13 @@ def validate_patrol(d):
             and (team is None or isinstance(team, dict) and when(team.get("until"))
                  and ("sticker_until" not in team or when(team["sticker_until"])
                       and abs(team["sticker_until"] - team["until"]) < RESET_JITTER)), "invalid-limit-stops")
+    notices = d.get("limit_notices", {})
+    require(isinstance(notices, dict) and all(
+        matches(AGENT, who) and isinstance(last, dict) and when(last.get("reset")) and valid_time(last.get("stamp"), now)
+        and (last.get("at") is None or valid_time(last["at"], now))
+        and (last.get("provider") is None or nonempty(last.get("provider"))) and isinstance(last.get("windows"), dict)
+        and all(nonempty(name) and when(at) for name, at in last["windows"].items())
+        for who, last in notices.items()), "invalid-limit-notices")
     read_by, limit_sent, seen = d.get("read_by", []), d.get("limit_sent", {}), d.get("seen_to", {})
     require(isinstance(read_by, list) and all(matches(AGENT, who) for who in read_by) and isinstance(limit_sent, dict)
             and all(matches(AGENT, who) and isinstance(times, list) and all(valid_time(at, now) for at in times)
@@ -1128,7 +1135,7 @@ def unobserved(previous, rows, roster, quotas, providers=(), handled=(), unreada
 
 
 def scan(b, name, s=None, active=False, previous=(), mark_mode=None, quota_providers=None, *, seen=False, later=None, limits=None,
-         stops=None):
+         stops=None, notices=None):
     """The marks found and who can be told now. ``later`` (a set) takes those whose turn is all that is in the way,
     ``limits`` (another) those that a usage limit stopped which is reset soon. ``stops``: our record of the members a
     usage limit stopped (limit_stops), brought up to date."""
@@ -1139,8 +1146,7 @@ def scan(b, name, s=None, active=False, previous=(), mark_mode=None, quota_provi
     targets = s["targets"] if s else None
     first_live = checked_live(b, board, members, pin["instance"], targets)
     raw_live = {k: dict(v) if isinstance(v, dict) else v for k, v in first_live.items()} if stops else first_live
-    live = (stops_held(b, stops, {k: dict(v) if isinstance(v, dict) else v for k, v in raw_live.items()},
-                       members["members"], plan_acted(b, folder)) if stops else first_live)
+    live = stops_held(b, stops, first_live, members["members"], plan_acted(b, folder) if stops else None, notices)
     health = delivery_health(b)
     if active:
         b.note_runs(folder)
@@ -1155,10 +1161,10 @@ def scan(b, name, s=None, active=False, previous=(), mark_mode=None, quota_provi
     acted = {row["agent"]: row.get("acted_at") or 0 for row in rows}
     held = set(stops or {})
     latest = b.limits_back(stops_held(b, stops, checked_live(b, board, members, pin["instance"], targets),
-                                    members["members"], acted), members)
+                                    members["members"], acted, notices), members)
     resumed = held.difference(stops or {})
     if resumed:  # the first look did not have this round's posts yet: re-evaluate rows & live without stale stalls
-        live = stops_held(b, dict(stops or {}), raw_live, members["members"], acted)
+        live = stops_held(b, dict(stops or {}), raw_live, members["members"], acted, notices)
         items, rows, live, read_ok, quota = b.scan_rounds(
             name, pin["coordinator"], folder, board, members, plan, rounds,
             live=live, record=False, health=health, complete=True, seen=seen)
@@ -1214,6 +1220,12 @@ def scan(b, name, s=None, active=False, previous=(), mark_mode=None, quota_provi
         # A run that is over stays so, though its mark rests while its member is at work: it may be seeing to it.
         if old["code"] in ("run_ended", "run_exited") and same_run(b, old, roster):
             retained.add(old["key"])
+        # Told early to go on, it has not moved since: a look without a reading of its limits does not end that. Its
+        # deadline goes on, to the coordinator and the owner.
+        elif (old["code"] == "limit_over" and old.get("limit_evidence") and old.get("limit_reset") is not None
+                and roster.get(who, {}).get("desired") == "active" and time.time() < old["limit_reset"] and (live.get(who) or {}).get("stall_at") == old["stamp"]
+                and b.limit_reset(live[who]) == old["limit_reset"]):
+            retained.add(old["key"])
         # Whether this member rests cannot be told now, and the task is as it was.
         elif (old["code"] in ("not_begun", "idle_work") and roster.get(who, {}).get("desired") == "active"
                 and None in [(live.get(who) or {}).get(k) for k in ("running", "act_state", "last_active")]):
@@ -1261,8 +1273,14 @@ def scan(b, name, s=None, active=False, previous=(), mark_mode=None, quota_provi
                   and ((x["kind"] == "wake" and (not x.get("arrow") or code in ("run_ended", "run_exited"))) or in_turn))
         route = "owner" if x["kind"] == "owner" else "direct" if direct else "coordinator"
         stamp = event_stamp(x, roster)
+        if code == "limit_over" and b.limit_over(latest.get(agent)) != stamp:
+            continue  # even a notice to the coordinator needs the member's stop to agree on both looks
         found[digest([x["key"], stamp])] = seen_now = dict(agent=agent, code=code, route=route, key=x["key"],
                                                            stamp=stamp, action=x["action"])
+        if code == "limit_over":
+            row = live[agent]
+            seen_now.update(limit_reset=b.limit_reset(row), limit_provider=b.quota_of(row),
+                            limit_evidence=row.get("limit_evidence"))
         if code == "unanswered":
             seen_now["ids"] = list(x.get("ids") or ())
         if code in ("stalled", "on_prompt"):  # whether a usage limit stopped it, as the board tells, and when it goes on
@@ -1304,17 +1322,17 @@ def plan_acted(b, folder):
     return acted
 
 
-def stops_held(b, stops, live, roster, acted=None):
+def stops_held(b, stops, live, roster, acted=None, notices=None):
     """The dashboard's rows, with its word on a usage limit put back where it has let it go: it says a member is stalled no
     more 24 hours on, or once a mail reaches it (ORRERY's STALLED_MAX_AGE), though the limit holds (a week's, vvc 12-25).
     The Board then tells the rest as for any it still sees stopped: its matter, its reset, one that comes early
     (limits_back), the word to go on, each under the key it has. ``stops``: our record of them (stops_noted), from which
     goes whoever has worked since, was started anew (switched to another model, say), draws on another provider now, or
     is no longer active."""
-    if not stops:
+    if not stops and not notices:
         return live
     rows, now = dict(live), time.time()
-    for who in list(stops):
+    for who in list(stops or {}):
         row, stop = rows.get(who) or {}, stops[who]
         state, last, made = row.get("act_state"), row.get("last_active"), row.get("created")
         # A short turn can fall between looks. Without a bound transcript, accept an action by the member
@@ -1346,6 +1364,12 @@ def stops_held(b, stops, live, roster, acted=None):
             rows[who] = dict(row, held_until=stop["until"])
             if now >= stop["until"] + TEAM_GRACE and b.limit_until(row, now=now) is None:
                 rows[who]["limit_back"] = True
+    # The new turn can clear the saved stop before it stalls again. Keep the evidence
+    # behind the last delivered notice separately, including across a watcher restart.
+    for who, last in (notices or {}).items():
+        row = rows.get(who) or {}
+        if last["windows"] and row.get("act_state") == "stalled":
+            rows[who] = dict(row, limit_notice=last)
     return rows
 
 
@@ -1396,13 +1420,20 @@ def record(d, event, phase, now):
     # member was last told its usage limit was over (the last LIMIT_WORDS times), and when a reader last saw a member's
     # unanswered posts to their end.
     who, agent = event.get("target"), event.get("agent")
+    detail = {}
+    if event.get("code") == "limit_over" and phase in ("detected", "sent"):
+        detail = {k: event[k] for k in ("limit_reset", "limit_provider", "limit_evidence") if event.get(k) is not None}
     add_history(d, id=event["id"], state=phase, at=now, agent=agent, code=event.get("code"),
-                target=who, ref=event.get("ref"), mid=event.get("mid"))
+                target=who, ref=event.get("ref"), mid=event.get("mid"), **detail)
     if phase == "acknowledged" and who:
         d["read_by"] = sorted(set(d.get("read_by") or ()) | {who})
     if phase == "sent" and event.get("code") == "limit_over" and agent:
         told = d.setdefault("limit_sent", {})
         told[agent] = ([at for at in told.get(agent, []) if now - at < 6 * 3600] + [now])[-LIMIT_WORDS:]
+        if event.get("limit_reset") is not None:
+            d.setdefault("limit_notices", {})[agent] = dict(
+                provider=event.get("limit_provider"), reset=event["limit_reset"], stamp=event["stamp"], at=now,
+                windows=(event.get("limit_evidence") or {}).get("windows", {}))
     if phase == "resolved" and event.get("code") == "unanswered" and event.get("state") == "acknowledged" and agent:
         seen = d.setdefault("seen_to", {})
         seen[agent] = max(seen.get(agent, 0), now)
@@ -1449,6 +1480,19 @@ def limit_told(d, agent, now):
                               and now - h["at"] < 6 * 3600 for h in d["history"]))
 
 
+def reset_due(d, e):
+    """The quoted reset gets one notice even if early attempts filled the six-hour budget.
+    Old patrols retain send times but no window, so a send after the reset still counts.
+    Not past LIMIT_WORDS quoted resets in six hours: a limit quoted anew at every try is the owner's to see to."""
+    reset, agent = e.get("limit_reset"), e["agent"]
+    if reset is None or e.get("stamp") != reset:
+        return False
+    sent = [h for h in d["history"] if h.get("code") == "limit_over" and h.get("agent") == agent and h.get("state") == "sent"]
+    return (not any(at >= reset for at in [*d.get("limit_sent", {}).get(agent, ()), *(h["at"] for h in sent)])
+            and sum(h.get("limit_reset") is not None and h["at"] >= h["limit_reset"] and reset - h["at"] < 6 * 3600
+                    for h in sent) < LIMIT_WORDS)
+
+
 def test_notices(d, s, members):
     """A matter for each recipient that has yet to take a notice up (untested): there is nothing in it to do, and taking it
     shows that a notice gets there, and its receipt back, before anything depends on that. Not taken, it goes the way of
@@ -1492,6 +1536,11 @@ def advance(d, found, ready, cfg, now, retained=(), later=(), limits=(), quiet=(
     # ends). Taking a busy one for an absent one left the event with the owner, and the coordinator never heard of it.
     reachable, soon = co in ready or co in later, co in limits
     for key, obs in sorted(found.items()):
+        if key not in events and obs.get("limit_reset") is not None:
+            last = d.get("limit_notices", {}).get(obs["agent"])
+            if (last and last["stamp"] == obs["stamp"] and last["reset"] == obs["limit_reset"]
+                    and last.get("provider") == obs.get("limit_provider")):
+                continue  # a missing reading cannot create a second delivery of the same reset
         if obs.get("ids") and key in events and key not in pinned and events[key]["state"] != "detected":
             told, state = events[key].get("ids") or obs["ids"], events[key]["state"]
             if not set(told) & set(obs["ids"]):
@@ -1504,6 +1553,14 @@ def advance(d, found, ready, cfg, now, retained=(), later=(), limits=(), quiet=(
             events[key] = dict(obs, id=secrets.token_hex(8))
             record(d, events[key], "detected", now)
         e = events[key]
+        if e["code"] == "limit_over" and key in pinned:
+            continue  # a manual delivery confirmation must retain the reading that prompted this send
+        if (e["state"] == "owner" and e["code"] == "limit_over" and not e.get("mid")
+                and e.get("target") == co and reset_due(d, obs)):
+            # An older watcher may have handed this very reset to the owner solely because
+            # it had sent three early notices. No recipient was actually told of the reset.
+            e.pop("target")
+            record(d, e, "detected", now)
         if e["route"] == "coordinator" and obs["route"] == "direct":
             obs = dict(obs, route="coordinator")
         e.update(obs)
@@ -1527,7 +1584,7 @@ def advance(d, found, ready, cfg, now, retained=(), later=(), limits=(), quiet=(
                 if e["code"] != "stalled" or e["agent"] not in limits:
                     record(d, e, "owner", now)
                 continue
-            if e["code"] == "limit_over" and limit_told(d, e["agent"], now) >= LIMIT_WORDS:
+            if e["code"] == "limit_over" and limit_told(d, e["agent"], now) >= LIMIT_WORDS and not reset_due(d, e):
                 record(d, e, "owner", now)  # told time and again, it stops at once: what stops it is not what was read
                 e["target"] = co  # nor does the coordinator get it, once it can be reached: it would only be told a fourth time
                 continue
@@ -1732,10 +1789,10 @@ def dispatch(m, s, d, path, target, keys, rested=True):
     return dict(ref=ref, target=target, message_id=mid, counts=batch["counts"])
 
 
-def eligible(b, target, s, compare, *, turn=False, stops=None):
+def eligible(b, target, s, compare, *, turn=False, stops=None, notices=None):
     current = snapshot(b, s["board"], s)
     rows = checked_live(b, current[2], current[3], s["instance"], s["targets"])
-    live = b.limits_back(stops_held(b, dict(stops or {}), rows, current[3]["members"]), current[3])
+    live = b.limits_back(stops_held(b, dict(stops or {}), rows, current[3]["members"], notices=notices), current[3])
     health = delivery_health(b)
     current = snapshot(b, s["board"], s)
     require_mark(b, current[1], s, "active")
@@ -1834,7 +1891,7 @@ def look(b, s, d, path, apply, active, then, at, sent, why=None):
         m = connect(s, [s["coordinator"]])
     found, ready, compare, retained = scan(b, s["board"], s, active, previous, d["mode"],
                                            d.setdefault("quota_providers", {}), seen=apply, later=later, limits=limits,
-                                           stops=d.setdefault("limit_stops", {}))
+                                           stops=d.setdefault("limit_stops", {}), notices=d.get("limit_notices"))
     team_limit(d, found, compare[1], then)
     if not apply:
         return emit(at=at, result="dry-run", flags=list(found.values()))
@@ -1858,11 +1915,11 @@ def look(b, s, d, path, apply, active, then, at, sent, why=None):
         for target, keys in sorted(groups.items()):
             m.recipient(s, target)
             try:
-                if not eligible(b, target, s, compare, turn=target in later, stops=d.get("limit_stops")):
+                if not eligible(b, target, s, compare, turn=target in later, stops=d.get("limit_stops"), notices=d.get("limit_notices")):
                     # A normal change of activity holds just this recipient. One that has just begun to work gets its
                     # own summary all the same.
                     keys = [k for k in keys if d["events"][k]["code"] == "compacted" and d["events"][k]["agent"] == target]
-                    if not keys or not eligible(b, target, s, compare, turn=True, stops=d.get("limit_stops")):
+                    if not keys or not eligible(b, target, s, compare, turn=True, stops=d.get("limit_stops"), notices=d.get("limit_notices")):
                         continue
             except BoardChanged:
                 if not sent:
@@ -2234,6 +2291,56 @@ RESET_JITTER = 300  # keep the sticker's identity for estimates within five minu
 UNSEEN_APART = 600  # and its reader's state could not be told for this long, by two looks at least
 
 
+def team_wait(until, now):
+    # Till a while after the reset: the look that sees it comes a minute or two later, and tells them to go on.
+    # Where the limits cannot be read, that is TEAM_GRACE after the reset (stops_held), so five minutes more.
+    return until is not None and now < until + TEAM_GRACE + 300
+
+
+def sticker_owner(e, team):
+    """During a team stop, show only what still needs a person independently of that stop."""
+    return e["state"] == "owner" and (not team or e["code"] in TROUBLE and not at_limit(e)
+                                      and not (e["code"] == "stalled" and e.get("limit")))
+
+
+def owner_words(e):
+    """The same short words on a sticker and on the page of boards. No log line or post."""
+    if at_limit(e):
+        return AT_LIMIT % e["agent"]
+    if e["code"] == "stalled" and e.get("limit"):
+        return limit_words([e])
+    if e["code"] in TROUBLE:
+        return TROUBLE[e["code"]] % e["agent"]
+    return "窓口役で片付いていません：%s%s" % (e["agent"] + " " if e["agent"] else "", LEFT.get(e["code"], e["code"]))
+
+
+def patrol_for_home(state, now):
+    """Only the owner events, agents and times the viewer needs. Keep the rest of patrol.json local."""
+    def stamp(t):
+        if type(t) not in (int, float) or not 0 < t < 1e10:
+            raise ValueError("invalid patrol time")
+        return t
+
+    team = stamp(state["team_limit"]["until"]) if state.get("team_limit") is not None else None
+    waiting_team = team_wait(team, now)
+    stops = {who: (stamp(stop["at"]), stamp(stop["until"])) for who, stop in state.get("limit_stops", {}).items()}
+    matters, prompts = [], {}
+    for event in state["events"].values():
+        if event["state"] != "owner":
+            continue
+        e = {key: event[key] for key in ("state", "code", "agent", "since")}
+        e.update(limit=bool(event.get("limit")), action="")  # never use the free text of a notice
+        if not sticker_owner(e, waiting_team):
+            continue
+        if e["limit"] and event.get("until") is not None:
+            e["until"] = stamp(event["until"])
+        if at_limit(e):
+            prompts[e["agent"]] = e.get("until")
+        matters.append(dict(agent=e["agent"], code=e["code"], since=stamp(e["since"]),
+                            limit=e["limit"], words=owner_words(e)))
+    return dict(matters=matters, team=team, team_waiting=waiting_team, stops=stops, prompts=prompts)
+
+
 def troubles(summary, state):
     """What needs a person now, as {key: words}: a key for each matter, so that one matter is told once."""
     if summary.get("invalid") or not state:
@@ -2251,9 +2358,7 @@ def troubles(summary, state):
         found["failures"] = "見回りが続けて失敗しています（%s）" % (summary.get("error") or "理由は不明")
     team = state.get("team_limit") if isinstance(state.get("team_limit"), dict) else {}
     until = team.get("until") if type(team.get("until")) in (int, float) else None
-    # Till a while after the reset: the look that sees it comes a minute or two later, and tells them to go on. Where the
-    # limits cannot be read, that is TEAM_GRACE after the reset (stops_held), so five minutes more.
-    team = until is not None and time.time() < until + TEAM_GRACE + 300
+    team = team_wait(until, time.time())
     if summary.get("unread") and not team:  # its reader is stopped as well: it could not take them up
         found["unread:%d" % state["unread"]["first"]] = "%s が見張りの知らせを %d 通続けて受け取っていません" % (state["unread"]["by"], summary["unread"])
     if not summary.get("resting"):
@@ -2273,7 +2378,7 @@ def troubles(summary, state):
                     and (type(unseen) is not int or unseen >= 2 and (type(began) not in (int, float) or last - began >= UNSEEN_APART)):
                 found["unsent:" + e["id"]] = "%s に試しの知らせを 30 分以上送れていません（休んでいるか分かりません）：画面を見てください" % e["agent"]
     if not summary.get("resting"):
-        owners = [e for e in state["events"].values() if e["state"] == "owner"]
+        owners = [e for e in state["events"].values() if sticker_owner(e, team)]
         # First who a usage limit stopped, in one line with when they go on: often the whole team at once, which holds up
         # all the rest (the sticker led with the least of seven matters, vvc 12-25). Then what only a person can do, then
         # what the coordinator left; the longest waiting first.
@@ -2287,12 +2392,9 @@ def troubles(summary, state):
             minute = round(state["team_limit"].get("sticker_until", until)) // 60
             first = {"limits:team:%d" % minute: "チームの全員が利用枠の上限で止まっています（%s に戻る見込み）。戻るまで、"
                      "これに続く件は付箋にしません" % clock_words(until)}
-            owners = [e for e in owners if e["code"] in TROUBLE and not at_limit(e)]
         for e in sorted((e for e in owners if e["id"] not in ids),
                         key=lambda e: (not at_limit(e), e["code"] not in TROUBLE, e["since"], not e["agent"], e["agent"])):
-            words = AT_LIMIT % e["agent"] if at_limit(e) else TROUBLE[e["code"]] % e["agent"] if e["code"] in TROUBLE else "窓口役で片付いていません：%s%s" % (
-                e["agent"] + " " if e["agent"] else "", LEFT.get(e["code"], e["code"]))
-            (first if at_limit(e) else found)["event:" + e["id"]] = words
+            (first if at_limit(e) else found)["event:" + e["id"]] = owner_words(e)
         found = {**first, **found}
     return found
 
@@ -2840,7 +2942,7 @@ def runs_over(b, members, known=()):
     return over
 
 
-def news(b, name, targets, untested=(), stops=None):
+def news(b, name, targets, untested=(), stops=None, notices=None):
     """What a look would tell at once, as {(its key, its stamp)}: the runs that are over, once whoever is to hear of it
     rests, a usage limit that is over for one it stopped, a standstill of the whole team, and the test notice of one still
     to be tested (``untested``) that rests now (one at work all the time, a dsh member, waited hours for the next look
@@ -2850,13 +2952,16 @@ def news(b, name, targets, untested=(), stops=None):
     if board.get("closed") or b.read_rounds(folder).get("stopped"):
         return None
     rows = stops_held(b, dict(stops or {}), b.rows_of_mail(board, b.live_states()) or {}, members["members"],
-                      plan_acted(b, folder) if stops else None)
+                      plan_acted(b, folder) if stops else None, notices)
     live, now, found = b.limits_back(rows, members), time.time(), set()
     for who, record in members["members"].items():
         hears = who if who in targets else board["coordinator"]
         over = b.limit_over(live.get(who), now) if record.get("desired") == "active" else None
         if over is not None and (hears == who or b.resting_since(live.get(hears)) is not None):
-            found.add(("%s:limit_over:%d" % (who, over), over))
+            last = (notices or {}).get(who)
+            if not (last and last["stamp"] == over and last["reset"] == b.limit_reset(live[who])
+                    and last.get("provider") == b.quota_of(live[who])):
+                found.add(("%s:limit_over:%d" % (who, over), over))
         if record.get("desired") == "active" and b.resting_since(live.get(hears)) is not None:
             runs = dict(b.member_runs(record))
             for flag in b.run_flags(record, now, b.resting_since(live.get(who))):
@@ -2959,7 +3064,8 @@ def stay(b, args):
                 asked, d = time.monotonic(), state()
                 try:
                     untested = d.get("untested", ()) if d.get("mode") == "active" else ()  # shadow sends no test notice
-                    known = None if over_for_now(d) else news(b, args.board, d["targets"], untested, d.get("limit_stops"))
+                    known = None if over_for_now(d) else news(b, args.board, d["targets"], untested, d.get("limit_stops"),
+                                                             d.get("limit_notices"))
                 except (Exception, SystemExit):
                     continue  # the dashboard away, say
                 if known is None:

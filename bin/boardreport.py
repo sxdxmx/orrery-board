@@ -628,7 +628,7 @@ def skeleton(record, kind=KINDS[0]):
           "::: tasks show=\"themes done doing waiting todo\"\n- <作業の ID> | <ふつうの言葉で、何をしたか・しているか>\n:::\n\n"
           "::: next\n- <いつ> | <何が終わるか、何が分かるか>\n:::\n" + ("\n::: pace\n:::\n" if len(record.paced) >= 6 and record.whole[1] - record.whole[0] >= 86400 else ""),
         "decision": "# <決めてほしいことを、1 文の問いで>\n\n> <おすすめと、その理由を、1〜2 文で>\n\n" + words
-        + "::: ask until=\"<いつまでに>\" if-not=\"<返事がないときは、どう進めるか>\"\n<何の話か。なぜ、いま決めるのか。2〜4 文>\n:::\n\n"
+        + "::: ask\n<何の話か。なぜ、いま決めるのか。2〜4 文。期限（until=\"…\"）と、決めないとどうなるか（if-not=\"…\"）は、本当にあるときだけ、上の行に足す>\n:::\n\n"
           "::: reply\n:::\n\n"
           "::: options best=<A、B、C のどれか>\n- <案の名前> | <良い点> | <気になる点> | <費用と時間>\n- <案の名前> | <良い点> | <気になる点> | <費用と時間>\n:::\n\n"
           "## おすすめの理由\n\n<数字で比べる。どの点を重く見たか。3〜5 文>\n\n"

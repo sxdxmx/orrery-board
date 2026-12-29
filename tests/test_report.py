@@ -1021,6 +1021,26 @@ def test_a_report_may_cover_one_theme_of_the_plan(env, written):  # noqa: F811
     assert "there is no theme 'nosuch' in the plan. Themes: waves (The waves)" in board(env, "report", "demo", "--new", "--theme", "nosuch", *CHIEF, check=False).stderr
 
 
+def test_a_decisions_draft_asks_for_no_deadline(env, tmp_path):  # noqa: F811
+    """The draft had a place for one to be filled in, and is not drawn while such a place is left: it pressed for a deadline."""
+    work, _ = team(env, tmp_path)
+    board(env, "report", "demo", "--new", "--kind", "decision", *CHIEF)
+    [draft] = (work / ".orrery-board" / "demo" / "reports").glob("*/report.md")
+    text = draft.read_text(encoding="utf-8")
+    assert "\n::: ask\n<何の話か。" in text and 'until="<' not in text and 'if-not="<' not in text
+
+
+def test_decision_guide_keeps_the_deadline_optional_in_ask(env):  # noqa: F811
+    guide = board(env, "report", "--guide", "decision").stdout.split("## 相談の部品", 1)[1]
+    assert all(word in guide for word in ("何の話か", "`ask`", "`if-not`", "`until`", "もとになった投稿"))
+    assert "期限を作って書くことはしません" in guide
+    assert "期限を作って書くことはしません" not in board(env, "report", "--guide", "progress").stdout
+    text = ("# 次も続けますか\n> 続けます。\n::: ask\n試験の話です。\n:::\n"
+            "::: options best=A\n- 続ける | 速い | 粗い\n- 戻す | 細かい | 遅い\n:::\n")
+    shown = drawing(text, "decision")
+    assert "試験の話です。" in shown.page.text and "until" not in shown.card and "返事がないときは" not in shown.page.text
+
+
 def test_the_guide_of_one_kind_shows_only_what_that_kind_uses(env):  # noqa: F811
     whole = board(env, "report", "--guide").stdout
     for kind in REPORT.KINDS:

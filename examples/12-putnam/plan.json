@@ -1,0 +1,31 @@
+{
+  "goal": "Putnam 2026 の 12 問を Lean 4 と Mathlib で機械が確かめる証明にする。ネットは使わない。6 時間で何問通るかと、通らなかった問題で止まった理由を記録する",
+  "threads": [
+    {"id": "setup", "title": "決めごと", "goal": "担当・notes の形・確かめ方・紙の証明の見せ合い方を全員で決める"},
+    {"id": "A", "title": "A1〜A3", "goal": "A の 3 問を PASS にする"},
+    {"id": "B", "title": "B1〜B3", "goal": "B の 3 問を PASS にする"},
+    {"id": "C", "title": "C1〜C3", "goal": "C の 3 問を PASS にする"},
+    {"id": "D", "title": "D1〜D3", "goal": "D の 3 問を PASS にする"},
+    {"id": "final", "title": "見直しと仕上げ", "goal": "3 時間で担当を組み替え、5 時間 30 分で凍結し、凍結した版で 12 問を確かめ直し、図と報告をそろえる"}
+  ],
+  "tasks": [
+    {"id": "kickoff", "title": "決めごと（docs/CONVENTIONS.md）と、各自の 2 問の最初の確認（INCOMPLETE になること）", "owner": "COORDINATOR", "helpers": ["WorkerA", "WorkerB", "WorkerC", "WorkerD", "WorkerE", "WorkerF"], "thread": "setup"},
+    {"id": "a1", "title": "A1 を PASS にする（答えを出す）", "owner": "WorkerA", "thread": "A", "after": ["kickoff"]},
+    {"id": "a2", "title": "A2 を PASS にする（答えを出す）", "owner": "WorkerE", "thread": "A", "after": ["kickoff"]},
+    {"id": "a3", "title": "A3 を PASS にする", "owner": "WorkerA", "thread": "A", "after": ["kickoff"]},
+    {"id": "b1", "title": "B1 を PASS にする（答えを出す）", "owner": "WorkerB", "thread": "B", "after": ["kickoff"]},
+    {"id": "b2", "title": "B2 を PASS にする（答えを出す）", "owner": "WorkerF", "thread": "B", "after": ["kickoff"]},
+    {"id": "b3", "title": "B3 を PASS にする", "owner": "WorkerB", "thread": "B", "after": ["kickoff"]},
+    {"id": "c1", "title": "C1 を PASS にする（答えを出す）", "owner": "WorkerC", "thread": "C", "after": ["kickoff"]},
+    {"id": "c2", "title": "C2 を PASS にする", "owner": "WorkerE", "thread": "C", "after": ["kickoff"]},
+    {"id": "c3", "title": "C3 を PASS にする", "owner": "WorkerC", "thread": "C", "after": ["kickoff"]},
+    {"id": "d1", "title": "D1 を PASS にする（答えを出す）", "owner": "WorkerD", "thread": "D", "after": ["kickoff"]},
+    {"id": "d2", "title": "D2 を PASS にする", "owner": "WorkerF", "thread": "D", "after": ["kickoff"]},
+    {"id": "d3", "title": "D3 を PASS にする", "owner": "WorkerD", "thread": "D", "after": ["kickoff"]},
+    {"id": "midpoint", "title": "3 時間の見直し：問題ごとの紙の証明と Lean の進み具合を集め、担当を組み替え、オーナーに 3 行で知らせる", "owner": "COORDINATOR", "thread": "final", "after": ["kickoff"]},
+    {"id": "freeze", "title": "5 時間 30 分で凍結：通っていない問題を dropped にし、凍結した版で tools/check.py --all を流して status.json を作る", "owner": "COORDINATOR", "thread": "final", "after": ["midpoint"]},
+    {"id": "figures", "title": "board.png と timeline.png（viz/ のコードで、本物の記録から）", "owner": "WorkerF", "thread": "final", "after": ["freeze"]},
+    {"id": "report", "title": "REPORT.md と受け入れの判定", "owner": "COORDINATOR", "thread": "final", "after": ["freeze", "figures"]},
+    {"id": "done", "title": "介入の記録の仕上げ・計算の片付け・オーナーへ [done]", "owner": "COORDINATOR", "thread": "final", "after": ["report"]}
+  ]
+}

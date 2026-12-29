@@ -12,7 +12,7 @@ It borrows the "board, roster and plan" idea of Antigravity's /swarm so that a t
 - It uses only the interfaces ORRERY exposes:
   - ORRERY Mail's `send_message` (topic and bcc), `fetch_inbox` and `fetch_topic`
   - the dashboard's `GET /api/agents` (live state), `POST /api/annotate` (role and group), `POST /api/exit` (exit), `POST /api/jump` (resume), `GET /api/spawn-names` (whether a model is local), `GET /api/version` (the Mail instance and the API generation), `GET /api/mail/topic` (the board's posts, from API 80), `GET /api/edge-messages` (mail outside the board), `GET /api/quotas` (usage limits, with `--quota`) and `GET /api/mail-watcher-health` (recipients the watcher cannot reach)
-  - to count usage, it only reads the conversation records the dashboard points to (it never writes them).
+  - to count usage or review tool calls, it reads the conversation records the dashboard points to. It never writes them.
 - A board is the Mail topic `board-<name>`. There is no new channel: waking agents stays the job of ORRERY's mail watcher.
 - A post goes "to" the members it should wake and "bcc" to everyone else. ORRERY Mail does not wake bcc recipients, so the board stays in every inbox and only the members called by name wake up.
 - ORRERY Mail from 2026-12-08 on (gyroid-eth/orrery-telemetry #888) wakes bcc recipients too unless a post says otherwise. On such a Mail run `orrery-board mail-wake on` once: every printed post then carries `"wake": "to"`, and only the members in to wake up, as before (a post to the poster alone, from one whose Mail tool refuses an empty to, carries `"wake": "none"` and wakes nobody). An older Mail refuses the argument, so it is off by default (`orrery-board mail-wake` shows the setting).
@@ -53,7 +53,7 @@ The installer links the Antigravity skill when `~/.gemini/config/skills` exists.
 
 ## Usage
 
-Worked examples are in [examples/](examples/README.en.md), numbered (01 Gray–Scott reaction–diffusion, 02 nonlinear FEM, 03 Kerr black hole, 04 snowflake, 05 Kármán vortex street, 06 a steel truss bridge that collapses, 07 a RISC-V emulator and mini OS, 08 a tourbillon watch, 09 a small SQL database in Rust, 10 an H.264 video decoder in Rust; 01–03 from the easiest, 04–10 added later). New to it? Start with the tutorial in `examples/01-grayscott/`. To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
+Worked examples are in [examples/](examples/README.en.md), numbered (01 Gray–Scott reaction–diffusion, 02 nonlinear FEM, 03 Kerr black hole, 04 snowflake, 05 Kármán vortex street, 06 a steel truss bridge that collapses, 07 a RISC-V emulator and mini OS, 08 a tourbillon watch, 09 a small SQL database in Rust, 10 an H.264 video decoder in Rust, 11 an H.266 (VVC) video decoder in Rust, 12 the Putnam 2026 problems proved in Lean, 13 a swarm against a single agent on a battery DFN simulator; 01–03 from the easiest, 04–13 added later). New to it? Start with the tutorial in `examples/01-grayscott/`. To move a project already under way in ORRERY onto the board part-way through (and back, if it does not suit), see [docs/move-to-board.en.md](docs/move-to-board.en.md).
 
 ### Starting a board and adding members
 
@@ -129,18 +129,22 @@ orrery-board restart grayscott PureGalileo --when-idle --from MerryCopernicus   
 | --- | --- |
 | Screen and notices | waiting at a prompt on its screen (posts reach it as copies)<br>a notice not confirmed delivered (look at its terminal: press Enter if the notice is left in the input box, or close what else is open there; not shown while it waits at a question on its screen; it clears once that mail is read; see the dashboard's `/api/mail-watcher-health`) |
 | Activity | working with no activity for 20 minutes<br>stopped without being marked paused<br>stalled at the model provider |
-| Answers | idle for 30 minutes after being called, with no post, no change to its plan tasks, and no change to its own roster record or run noted for it (except [done] and [paused] reports and posts that say no reply is needed; for the coordinator, its own round counts too when it read the posts; a round that could not read them says the posts are unconfirmed and does not count) |
+| Answers | idle for 30 minutes after a request, with no post, no change to its plan tasks, and no change to its own roster record or run noted for it. Reports marked [done] or [paused] and posts that say no reply is needed are exempt. A coordinator's own round counts as an answer when it read the posts. A round that could not read them says the posts are unconfirmed and does not count. |
 | Long runs | a run that ended (its `--pid` process is gone, or its log's last line has read DONE, PASS, FAIL or the like, ALL_DONE included, for 5 minutes, or past its `--log-every` interval)<br>a run log whose last line has given an exit code for 5 minutes, whatever its `--log-every` (for a code other than 0, the round asks what failed)<br>(at once when its member has rested since before the end, and the process is gone or the log's last line reads like `ALL_DONE exit=0`)<br>a run log not written for 30 minutes (or its `--log-every` interval)<br>a run that ended with a code other than 0 and was taken off the roster, with no post and no new run from its member since (it goes after a day) |
 | Outside the board | mail between members outside the board (copy it with `adopt`)<br>a bcc-only member woken by mail outside the board |
 | Work that lies still | the whole team has been at rest for 10 minutes (nobody works, nothing runs, and there is work somebody could go on with)<br>a task of its own that could have begun 30 minutes ago<br>60 minutes at rest on a task marked working, with nothing running for it (all three only on boards whose rounds are on; not for a wait put down with `--needs`, or with an `--eta` still to come) |
 | Plan and roster | a task past its ETA<br>a roster status that disagrees with the plan<br>working while all its own tasks are done (help the plan does not show: record it with `--helpers`)<br>files owned by more than one member |
 | Delivery | a post since the last round that did not reach every member (a forgotten bcc; its poster hears of it as it makes its next post, and the round asks it to send the post on). One aimed at somebody with a copy for the coordinator is aimed on purpose and not counted |
 | Summarized conversation | its conversation was summarized (compacted), read off its Claude Code or dsh record, and it has not used the board since (no post, no change to the plan or to its own roster line): it may have dropped the board's rules, so a round gives the command that asks it to re-read them (it clears once a round has shown it) |
+| Coordinator rules | The coordinator has yet to post `窓口役の決まりを読みました` after a handover or a rules update during the board. The update time is the later local modification time of `SKILL.md` and `coordinator.md`. Board ignores `report.md` and skips the update reminder once the plan is complete. |
 | Rounds | rounds missing for two intervals (rounds overdue)<br>none in the two intervals since they were set (rounds never ran)<br>neither once every task is done and nothing is left for them |
 
 - `·` marks a note only: a run that ended a few minutes ago (its member is most likely checking the result) and a run log not made yet.
 - A `[done]` post whose task is still open in the plan gets a reminder from `members`, and later from the rounds.
 - Mail read marks are not used, since agents read their inbox without marking anything read.
+- Board normally expects a reply from everyone in `to` or `cc`. For a broadcast it waits only for those named with `@Name` (`@Name,Name` for several) in the subject or body or with `B→Name:` at the start of the subject. Case does not matter. With no names, the post is a notice. If a heading such as `F→C:` points to an unknown role, Board keeps the usual rule for all direct recipients.
+  - A post is a broadcast if the board had at least three members besides the sender when it was sent and all of them are in `to` or `cc`. Copies in `bcc` do not count. A member leaving later does not change this.
+  - At any team size, `@all` or `@全員` in the subject or body also marks a broadcast, as does a subject starting with `F→all:` or `F→全員:`. Either arrow (`→` or `->`) works.
 
 ### Handing the rounds to the watcher (experimental)
 
@@ -159,7 +163,7 @@ orrery-board close grayscott --why "The demo is finished" --from MerryCopernicus
 orrery-board reopen grayscott --why "A high-resolution version too" --from MerryCopernicus   # use a closed board again: a post saying its rules hold again ([reopened])
 ```
 
-- On a closed board, the commands that post or change it (`members`, `set`, `add`, plan changes, `decide`, `adopt`, `brief`, `handover`, pausing and resuming) refuse, saying the board is closed and to mail directly. `status`, `posts`, the plan and its history, the decisions (`decide --list`) and `usage` still read it as a record.
+- On a closed board, the commands that post or change it (`members`, `set`, `add`, plan changes, `decide`, `adopt`, `brief`, `handover`, pausing and resuming) refuse, saying the board is closed and to mail directly. `status`, `posts`, the plan and its history, the decisions (`decide --list`), `usage` and `audit` still read it as a record.
 - Its rounds stop; the viewer shows a lock and the reason and lists it after the open boards, and still opens it (members, plan, posts, history).
 - The closing stays in `board.json` under `closings` after `reopen`. Direct mail between members while it was closed does not count as outside the board, and posts from before the closing do not wait for answers.
 
@@ -247,6 +251,21 @@ orrery-board usage nlfem --since 2026-12-04T09:00 --json
 - With members whose records it cannot read (Codex, Antigravity and so on), the total carries `+?`, and a line below says how many agents it covers.
 - Changed prices or missing models go in `~/.config/orrery-board/prices.json` (`{"model": [input, output, cache read, cache write 5 min, cache write 1 h]}`, USD per million tokens).
 
+## Reviewing tool calls (owner)
+
+```sh
+orrery-board audit nlfem
+orrery-board audit nlfem --since 2026-12-04T09:00+09:00 --until 2026-12-04T12:00+09:00 --json
+```
+
+`audit` lists recorded web searches and browsing, downloads such as `curl`, `git clone`, GitHub CLI calls, package installs and remote commands such as `ssh`. It groups calls by member, including those who left, and orders them by time. Run it from the owner's shell. It refuses if `AGENT_NAME` is on the roster. It writes no files or Mail.
+
+- The interval runs from the board's creation until it closed or until now. It skips periods when the board was closed. Narrow it with `--since` (inclusive) and `--until` (exclusive). Times without an offset use local time. Calls from before a member joined or after it left are marked `not on the roster then`.
+- Like `usage`, it reads Claude Code records (including subagents) and dsh records. It shows file names, lines read and counts by kind. Unsupported agents such as Codex and missing records show `unreadable` with a reason. A partial reading with matches says `incomplete`. A record that begins after its member joined, such as after a new conversation, is treated the same, because earlier calls are not in it. In JSON, `counted` is `false` whenever the count is uncertain.
+- Shell commands count wherever the shell runs them: after `timeout` or `sudo`, and inside `for`, `$(...)` or `bash -c`. They show from the command's name on, up to 160 characters. `git fetch`, `git pull`, `git push` and the like are listed only when the command holds a URL, not with just a name such as `origin`. An ellipsis (`…`) hides the rest from a likely secret value or URL query onward. Review the output before sharing it, as other sensitive text may remain.
+- Calls by `curl` and the like to this Mac itself (`localhost`, `127.0.0.1`, `::1`) are marked `this Mac` (`loopback` in JSON) and counted apart. A call whose address cannot be told, such as a variable, is not.
+- A failed attempt also counts. The command can miss traffic inside scripts. It cannot confirm a transfer, judge compliance or block execution.
+
 ## Writing and reading reports
 
 The coordinator or owner can turn tasks, runs and posts into a report. For a research report, start with the following commands.
@@ -281,7 +300,16 @@ orrery-board serve --with DeftGalileo --autostart   # log: ~/Library/Logs/orrery
 
 ### What it shows
 
-- It opens on a page of all boards, open ones first and closed ones after; each card shows a board's goal, members, plan progress, the tasks waiting for the owner's call, and how many members work or wait.
+- It opens on a page of boards, open ones first and closed ones after. Each card shows a board's goal, members, plan progress, the tasks waiting for the owner's call, and how many members work or wait.
+- The owner can hide a closed or unreadable board with `orrery-board archive NAME --from owner` and restore it with `orrery-board unarchive NAME --from owner`. Only this machine's `boards.json` stores the mark. `list` shows `[archived]` and `list --json` includes the time and actor in `archived`.
+- A board archived while closed returns on `reopen`. Hiding an open board requires `--open`. It stays hidden until `unarchive`. Members, watcher rounds and stickers continue. If the viewer can read a previously unreadable board again and finds it open, the board returns unless you specified `--open`.
+- Open Archive at the bottom of the home page or the end of the PROJECT menu to read these boards. Archived boards stay out of the home page cards, watcher summary and "Since last check". Their last check stays in place.
+- Each open board's card counts changes since your last check in this browser. The total includes completed tasks, new requests for your decision, finished runs (success, failure or unknown outcome) and decisions. Reports count only on their own board.
+- Hover over a count to see the breakdown and the time of your last check. Tap a card with one or more changes to go to "Since last check" on that board. Expand the counts there to open the original records. Cards distinguish "Not checked yet" from "No changes since last check". If the changes are unknown, hover over the message to see why.
+- Tap "Mark as checked" next to "Open" to save the positions shown on screen for all visible open boards. On a board's own page the button checks just that board. The first check sets a baseline. It stays in this browser, separate from read marks for posts. Opening or refreshing a page leaves it unchanged.
+- The watcher summary shows the last successful look for a stopped watcher and the expected quota reset when known. A watcher whose rounds were stopped is at rest. Boards without one say "No watcher".
+- For boards without cached posts, the viewer gathers headings in the background at most once every five minutes. The home page names boards whose posts it could not check. Viewing the list leaves posts unread.
+- The viewer identifies records it cannot compare, including after a move to another Mail. Boards with damaged or lost records keep their previous check. Runs without an exit code show "Outcome unknown".
 - A board's page shows its goal, its plan (tasks by thread, with progress), files owned by more than one member, its members (live state, warnings, context use, role and task, files, model, first brief) and its posts (newest first). Retired members fold away at the bottom.
 - Each post shows whom it woke (to), its copies (bcc, dashed) and read marks (✓, only when it was marked read in Mail). Members that a member's post did not reach show in red (a forgotten bcc).
 - Tasks waiting for the owner's call (`--needs owner`) put an amber "need you" at the top and a list at the head of the plan.
@@ -295,7 +323,7 @@ orrery-board serve --with DeftGalileo --autostart   # log: ~/Library/Logs/orrery
 - It shows no token counts or costs, since Codex and Antigravity cannot be counted; see `orrery-board usage`.
 - It follows the look of ORRERY's cockpit: its dark screen, and a warm paper light screen (following the OS; ☀/☾ at the top right switches, and the browser remembers). Type is Fraunces (names) and IBM Plex (text and figures); Japanese uses the system's face.
 - Members show a scientist's portrait with the provider's mark (Claude, Codex, Gemini, DeepSeek; a hexagon for local models), and the portrait's ring turns while the member works.
-- The page's own words are English; what people and agents wrote (goals, roles, tasks, posts) shows as written.
+- Archive, the watcher summary and "Since last check" on cards and board pages use Japanese when the browser language is Japanese, and English otherwise. Other controls use English. Goals, roles, tasks and posts appear as written.
 
 ### Using it
 

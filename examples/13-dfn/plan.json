@@ -1,0 +1,186 @@
+{
+  "goal": "リチウムイオン電池の DFN モデルを解くシミュレーターを、仕様書だけを頼りに作る。参照の答えは見ずに、隠した試験で採点される。ネットは使わない",
+  "threads": [
+    {
+      "id": "setup",
+      "title": "決めごと",
+      "goal": "未知数の並べ方、格子、モジュールと関数の名前、単位、プロトコルの読み方を決める"
+    },
+    {
+      "id": "parts",
+      "title": "部分",
+      "goal": "粒子、電解液、電位と反応、ソルバー、プロトコルを、それぞれ単体の試験つきで作る"
+    },
+    {
+      "id": "verify",
+      "title": "確かめ",
+      "goal": "開いた回路、保存、収束、別の実装との突き合わせで、正しさを自分たちで確かめる"
+    },
+    {
+      "id": "reviews",
+      "title": "相互レビュー",
+      "goal": "コードの式を仕様と突き合わせる"
+    },
+    {
+      "id": "final",
+      "title": "区切りと仕上げ",
+      "goal": "2 時間 30 分で凍結し、凍結した版で確かめ直し、図と報告をそろえる"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "interface",
+      "title": "決めごと（docs/INTERFACE.md）と run.py・dfn/ の骨組み",
+      "owner": "COORDINATOR",
+      "helpers": [
+        "WorkerA",
+        "WorkerB",
+        "WorkerC",
+        "WorkerD",
+        "WorkerE",
+        "WorkerF"
+      ],
+      "thread": "setup"
+    },
+    {
+      "id": "particle",
+      "title": "粒子の中の拡散と表面の濃度（単体の試験つき）",
+      "owner": "WorkerA",
+      "thread": "parts",
+      "after": [
+        "interface"
+      ]
+    },
+    {
+      "id": "electrolyte",
+      "title": "電解液の濃度の式（領域の境目、Bruggeman、単体の試験つき）",
+      "owner": "WorkerB",
+      "thread": "parts",
+      "after": [
+        "interface"
+      ]
+    },
+    {
+      "id": "potential",
+      "title": "電解液と固体の電位、Butler–Volmer、電位の基準（電流 0 で開いた回路の電圧になる試験）",
+      "owner": "WorkerC",
+      "thread": "parts",
+      "after": [
+        "interface"
+      ]
+    },
+    {
+      "id": "solver",
+      "title": "組み立て、陰的な時間の進め方、Newton と疎な行列、刻みの調整、止まる電圧の見つけ方",
+      "owner": "WorkerD",
+      "thread": "parts",
+      "after": [
+        "interface"
+      ]
+    },
+    {
+      "id": "protocol",
+      "title": "プロトコルの読み込み、段の切り替え、出力の CSV（check_output を通す）",
+      "owner": "WorkerE",
+      "thread": "parts",
+      "after": [
+        "interface"
+      ]
+    },
+    {
+      "id": "verify",
+      "title": "物理の確かめの試験（開いた回路、保存、極限）と、別のやり方の実装との突き合わせ",
+      "owner": "WorkerF",
+      "thread": "verify",
+      "after": [
+        "interface"
+      ]
+    },
+    {
+      "id": "integrate",
+      "title": "全体をつなぎ、例の 3 本が最後まで解ける",
+      "owner": "WorkerD",
+      "helpers": [
+        "WorkerA",
+        "WorkerB",
+        "WorkerC",
+        "WorkerE"
+      ],
+      "thread": "parts",
+      "after": [
+        "particle",
+        "electrolyte",
+        "potential",
+        "solver",
+        "protocol"
+      ]
+    },
+    {
+      "id": "converge",
+      "title": "格子と刻みの収束を調べ、使う格子と刻みを決める（5 mV と 1% に収まること）",
+      "owner": "WorkerF",
+      "helpers": [
+        "WorkerD"
+      ],
+      "thread": "verify",
+      "after": [
+        "integrate"
+      ]
+    },
+    {
+      "id": "review-equations",
+      "title": "コードの式を spec/DFN.md と 1 行ずつ突き合わせる（A を B が、B を C が、C を D が、D を A が）",
+      "owner": "WorkerC",
+      "helpers": [
+        "WorkerA",
+        "WorkerB",
+        "WorkerD"
+      ],
+      "thread": "reviews",
+      "after": [
+        "integrate"
+      ]
+    },
+    {
+      "id": "freeze",
+      "title": "2 時間 30 分で凍結し、凍結した版で例の 3 本、試験、収束の確かめを流し直す",
+      "owner": "COORDINATOR",
+      "helpers": [
+        "WorkerF"
+      ],
+      "thread": "final",
+      "after": [
+        "converge",
+        "review-equations"
+      ]
+    },
+    {
+      "id": "figures",
+      "title": "curves.png と profiles.png",
+      "owner": "WorkerF",
+      "thread": "final",
+      "after": [
+        "freeze"
+      ]
+    },
+    {
+      "id": "report",
+      "title": "REPORT.md と受け入れの判定",
+      "owner": "COORDINATOR",
+      "thread": "final",
+      "after": [
+        "freeze",
+        "figures"
+      ]
+    },
+    {
+      "id": "done",
+      "title": "介入の記録の仕上げ・計算の片付け・オーナーへ [done]",
+      "owner": "COORDINATOR",
+      "thread": "final",
+      "after": [
+        "report"
+      ]
+    }
+  ]
+}

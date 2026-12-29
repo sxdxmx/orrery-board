@@ -21,7 +21,7 @@ try {
   const theme = localStorage.getItem("orrery-board.theme");
   if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
 } catch (error) { /* private windows keep the system's choice */ }
-if (location.hash.length < 2) document.documentElement.classList.add("home");  // no board named: the page of boards, without a board's frame first
+if (location.hash.length < 2 || location.hash === "#@archive") document.documentElement.classList.add("home");
 </script>
 <style>
 @font-face { font-family: "Fraunces"; font-style: normal; font-weight: 400 600; font-display: swap;
@@ -674,6 +674,34 @@ details.history { margin-top: 4px; }
 /* ── the page of boards: open ones, then closed ones ── */
 .home .strip, .home .grid, .home .tabbar, .home .alerts, .home .stats { display: none !important; }
 .home .app { padding-bottom: 0; }
+.home #boardChanges { display: none; }
+.changes { min-width: 0; overflow-wrap: anywhere; color: var(--ink-dim); font-size: 12px; }
+#boardChanges { flex: none; padding: 6px 20px; border-bottom: 1px solid var(--hair); background: var(--panel);
+                scroll-margin-top: calc(var(--top-h, 54px) + 4px); }
+.check-head { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 12px; }
+.check-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+.check-when { font-variant-numeric: tabular-nums; }
+.check-action { margin-left: auto; min-height: 34px; border-radius: 8px; padding: 5px 10px; border: 1px solid var(--hair);
+                background: transparent; color: var(--teal); font-weight: 500; }
+.check-action:disabled { color: var(--ink-faint); cursor: default; }
+.check-item { display: block; padding: 7px 0; min-width: 0; width: 100%; text-align: left; font-size: 13px;
+              overflow-wrap: anywhere; border: none; background: none; text-decoration: none; color: var(--ink); }
+.check-item + .check-item { border-top: 1px solid var(--hair); }
+.check-item:hover, .check-action:enabled:hover { background: rgb(var(--teal-rgb) / .07); }
+.check-note { margin-top: 3px; }
+.check-caution { color: var(--amber); }
+.check-details summary { cursor: pointer; padding: 4px 0; font-size: 13px; color: var(--ink); }
+.check-items { max-height: min(26vh, 240px); overflow-y: auto; overscroll-behavior: contain; }
+.check-record { display: block; margin-top: 4px; font-size: 12px; color: var(--ink-dim); white-space: pre-wrap; }
+.changes.flash, .run-row.flash, .decision.flash { animation: flash 1.4s ease-out; }
+@media (min-width: 820px) {
+  #boardChanges { max-height: 32vh; overflow-y: auto; }
+}
+@media (max-width: 819px) {
+  #boardChanges { padding: 6px 16px 9px; }
+  .check-when { order: 1; flex-basis: 100%; }
+  .check-item, .check-action, .check-details summary { padding-block: 10px; min-height: 44px; }
+}
 .index { flex: 1; width: 100%; max-width: 1180px; margin: 0 auto; padding: 28px 20px 56px; }
 .ix-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
 .ix-title { margin: 0; font: 600 30px/1.15 var(--serif); letter-spacing: .02em; }
@@ -681,7 +709,17 @@ details.history { margin-top: 4px; }
 .ix-sec { margin-top: 26px; }
 .ix-sec > h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 11px; font: 500 10px/1 var(--mono);
                letter-spacing: .32em; text-transform: uppercase; color: var(--ink-faint); }
+.ix-sec.open > h2 { flex-wrap: wrap; }
+#checkAll { font: 500 12px/1.35 var(--sans); letter-spacing: normal; text-transform: none;
+            margin-left: 6px; max-width: 100%; overflow-wrap: anywhere; }
 .ix-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+.ix-issues, .ix-watch, .bc-watch { min-width: 0; overflow-wrap: anywhere; font-size: 12px; color: var(--ink-dim); }
+.ix-issues, .ix-watch { margin-top: 6px; }
+.ix-issues, .bc-watch.warn { color: var(--amber); }
+.bc-watch { font-size: 11.5px; }
+.bc-status { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; min-width: 0; }
+.bc-change { font-size: 12px; color: var(--ink-dim); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bc-change.more { color: var(--teal); font-weight: 600; }
 .bcard { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 15px 16px 13px; border: 1px solid var(--hair);
          border-radius: 14px; background: var(--card-bg); color: var(--ink); text-decoration: none;
          transition: transform .16s ease, box-shadow .16s ease, border-color .16s; }
@@ -716,11 +754,27 @@ details.history { margin-top: 4px; }
 .bcard.shut .meter i { background: var(--ink-faint); }
 .mi-home { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 13px; color: var(--ink-dim); }
 .mi-home .i { width: 14px; height: 14px; }
+.archive-link, .archive-note a { color: var(--teal); text-decoration: none; }
+.archive-link { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; font-size: 13px; }
+.archive-link .i { width: 15px; height: 15px; }
+.archive-link:hover, .archive-note a:hover { text-decoration: underline; }
+.archive-foot { margin-top: 22px; border-top: 1px solid var(--hair); }
+.archive-note, .archive-card { min-width: 0; overflow-wrap: anywhere; }
+.archive-note, .archive-meta, .archive-error { font-size: 12px; color: var(--ink-dim); }
+.archive-note { grid-column: 1 / -1; }
+.archive-note code, .archive-card code { font: 11.5px var(--mono); white-space: normal; color: var(--ink); }
+.archive-grid { margin-top: 16px; }
+.archive-card { gap: 6px; font-size: 13px; line-height: 1.5; }
+.archive-card strong { font: 600 18px/1.25 var(--serif); }
+.archive-meta { margin-top: auto; padding-top: 4px; font-variant-numeric: tabular-nums; }
+.archive-error { color: var(--amber); }
 @media (hover: hover) { .bcard:hover { transform: translateY(-2px); box-shadow: var(--lift); border-color: rgb(var(--ink-rgb) / .16); } }
 @media (max-width: 819px) {
   .index { padding: 20px 16px calc(32px + env(safe-area-inset-bottom)); }
   .ix-title { font-size: 25px; }
   .ix-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .bc-top { flex-wrap: wrap; gap: 4px 8px; }
+  .bc-name { flex-basis: 5em; }
 }
 /* pressable things rise a little under the pointer and sink when pressed */
 button.tchip, .owner, .person, .ref, .ask { transition: transform .14s ease, box-shadow .14s ease, background .16s, color .16s; }
@@ -782,7 +836,9 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
     </div>
     <div class="progress" id="progress" hidden></div>
     <div class="warnline" id="overlaps" hidden></div>
+    <div class="archive-note" id="archiveNote" hidden></div>
   </section>
+  <section class="changes" id="boardChanges" hidden></section>
   <main class="grid" id="grid" data-tab="members" data-view="plan">
     <div class="loadnote" id="loadNote" role="status" hidden><span class="spin"></span><span id="loadText"></span></div>
     <section class="col roster">
@@ -827,7 +883,7 @@ button.tchip:active, .owner:active, .person:active, .ref:active, .ask:active { t
 <div class="swipe-hint" id="swipeHint" aria-hidden="true"></div>
 <script>
 "use strict";
-// The page's own words are English. What people and agents wrote (goals, roles, tasks, posts) shows as written.
+// What people and agents wrote (goals, roles, tasks, posts) shows as written.
 const T = {
   project: "Project", chooseProject: "Choose a project", boardsTitle: "Boards", allBoards: "All boards",
   openBoards: "Open", closedBoards: "Closed", boardsCount: "{open} open · {closed} closed", started: "Started", updatedAgo: "Files last changed", member: "member", members: "Members", posts: "Posts", plan: "Plan",
@@ -955,6 +1011,57 @@ const T = {
   fx_not_listed: "The dashboard does not list it: check the name, or whether it was retired.",
   fx_provider_stall: "Its model provider is not answering; it may come back by itself, or need a restart."
 };
+// The cross-board summary follows the browser's language. A board's own controls stay as before.
+const HOME_JA = /^ja\b/i.test(navigator.language);
+T.home = HOME_JA ? {
+  offline: "一覧を更新できません。最新の状態は不明です",
+  missing: "投稿未取得", dashboard: "ダッシュボード未確認", broken: "掲示板を読めません", incomplete: "見回り未確認",
+  watch: "見回り", ok: "正常", none: "見回りなし", shadow: "見回り試し中", stopped: "停止中", last: "最後 {t}", invalid: "見回りの記録を読めません",
+  rest: "休眠", unknown: "見回りの状態不明", attention: "見回りの確認が必要", limit: "利用枠の戻り待ち", reset: "{t} に戻る見込み",
+  noTime: "戻る時刻は不明", now: "たった今", min: "{n} 分前", hour: "{n} 時間前", day: "{n} 日前", noAge: "時刻不明",
+  moved: "移転前の投稿か、まだ取得できない投稿です"
+} : {
+  offline: "Could not refresh the list. Current status unknown.",
+  missing: "Posts not yet fetched", dashboard: "Dashboard unavailable", broken: "Board unreadable", incomplete: "Watcher unconfirmed",
+  watch: "Watchers", ok: "OK", none: "No watcher", shadow: "Shadow watcher", stopped: "Stopped", last: "last look {t}", invalid: "Watcher record unreadable",
+  rest: "At rest", unknown: "Watcher status unknown", attention: "Check watcher", limit: "Waiting for quota", reset: "resets at {t}",
+  noTime: "reset time unknown", now: "just now", min: "{n} min ago", hour: "{n} h ago", day: "{n} d ago", noAge: "time unknown",
+  moved: "This post is from an earlier Mail or could not be retrieved."
+};
+T.checks = HOME_JA ? {
+  title: "前回から", button: "ここまで確認した", all: "開いている掲示板をまとめて確認", one: "この掲示板を確認",
+  previous: "前回の確認", first: "初回のため比較元がありません", moved: "Mail 移転・掲示板の変更のため比較できません",
+  lost: "前回の確認記録を読めません", unavailable: "差分を取得できません", saved: "確認しました", skipped: "未取得の板は保留しました",
+  conflict: "別の画面で確認済みです。表示を更新しました", failedSave: "このブラウザに確認時点を保存できません",
+  quiet: "変化なし", limited: "確認できた範囲で変化なし",
+  total: "前回から {n} 件", unchanged: "前回から変化なし", unchecked: "まだ確認していません",
+  uncertain: "前回からの変化は分かりません", loading: "差分を確認中…",
+  done: "済み", owner: "新たな判断待ち", runs: "計算", failed: "失敗", success: "成功", unknown: "成否不明",
+  decisions: "決定", reports: "レポート", plan: "計画", missing: "記録が欠けています", unreadable: "記録が不完全か読めません",
+  absent: "記録ファイルなし", base: "比較元なし", legacy: "版のない計画", gap: "記録が入れ替わり比較できません",
+  older: "現在の一覧にない記録です", sources: "元の記録を表示", since: "{time}（{age}）", checkAgain: "読めない記録があるため確認を保留します"
+} : {
+  title: "Since last check", button: "Mark as checked", all: "Check all open boards", one: "Check this board",
+  previous: "Last check", first: "No previous check to compare with", moved: "Mail or board changed. No comparison available",
+  lost: "Could not read the last check", unavailable: "Changes unavailable", saved: "Checked", skipped: "Skipped unreadable boards",
+  conflict: "Another tab checked this board. View refreshed", failedSave: "Could not save the check in this browser",
+  quiet: "No changes", limited: "No changes in the records available",
+  total: "{n} change{s} since last check", unchanged: "No changes since last check", unchecked: "Not checked yet",
+  uncertain: "Changes since last check unknown", loading: "Checking for changes…",
+  done: "Done", owner: "New decisions needed", runs: "Runs", failed: "Failed", success: "Succeeded", unknown: "Outcome unknown",
+  decisions: "Decisions", reports: "Reports", plan: "Plan", missing: "Missing history", unreadable: "Incomplete or unreadable history",
+  absent: "No record file", base: "No baseline", legacy: "Plan predates versions", gap: "History replaced. No comparison available",
+  older: "This record is outside the current list", sources: "View source records", since: "{time} ({age})",
+  checkAgain: "Cannot mark this board until the records are readable"
+};
+T.archive = HOME_JA ? {
+  count: "アーカイブ {n} 枚", back: "トップページへ", archived: "アーカイブ済み", restore: "戻すには",
+  open: "開いています", closed: "閉じた日", date: "アーカイブした日", empty: "アーカイブした掲示板はありません"
+} : {
+  count: "Archive · {n} board{s}", back: "Back to boards", archived: "Archived", restore: "Restore with",
+  open: "Open", closed: "Closed", date: "Archived", empty: "No archived boards"
+};
+const archiveLabel = n => T.archive.count.replace("{n}", n).replace("{s}", n === 1 ? "" : "s");
 // Only the owner can clear these, at the member's terminal (the CLI's ROUND_ACTIONS of kind "owner"): the red "Help!".
 // But for log_unreadable: nothing waits at a terminal then, and it may be this viewer alone that cannot read the log
 // (macOS keeps ~/Documents from a LaunchAgent). The rest are for the coordinator's rounds.
@@ -1006,14 +1113,15 @@ const expanded = new Set(), opened = new Set(), faceless = new Map(), drawn = {}
 // The server tags its data: a refresh that finds it unchanged gets 304 and no body, and the page keeps what it has
 // (the same object, so the redraws below see at once that nothing changed).
 const tagged = {};
-async function get(path) {
-  const kept = tagged[path];
+async function get(path, slot = path, reading = null) {
+  const kept = tagged[slot]?.path === path ? tagged[slot] : null;
   const response = await fetch(path, { cache: "no-store", headers: kept ? { "If-None-Match": kept.tag } : {} });
+  if (reading) reading.at = Number(response.headers.get("X-Board-Read-At"));
   if (response.status === 304 && kept) return kept.data;
   const data = await response.json().catch(() => null);  // a refusal, or a proxy's own page, may be no JSON
   if (!response.ok || !data) throw new Error((data && data.error) || `HTTP ${response.status}`);
   const tag = response.headers.get("ETag");
-  if (tag) tagged[path] = { tag, data };
+  if (tag) tagged[slot] = { path, tag, data };  // one slot per changes batch, not one for every past check
   return data;
 }
 
@@ -1022,6 +1130,8 @@ function hashParts() {
   try { return decodeURIComponent(location.hash.slice(1)).split("/"); } catch (error) { return [""]; }
 }
 const hashName = () => hashParts()[0];  // #board, or #board/report/2026-12-22 for one of its reports
+const inArchive = () => hashName() === "@archive";  // @ is outside the board name alphabet
+const archivePath = "/api/boards?archive=1";
 function hashReport() {
   const [, what, id] = hashParts();
   return what === "report" && /^\d{4}-\d{2}-\d{2}(-\d{1,3})?$/.test(id || "") ? id : null;
@@ -1931,12 +2041,12 @@ function renderForYou() {
     + (folded ? "" : `<ul class="fy-list">${papers.map(paper).join("")}${shown.map(row).join("")}</ul>`
        + (mine.length > 5 ? `<button type="button" class="fy-more" data-fy="all">${forYouAll ? T.fyFewer : esc(T.fyAll.replace("{n}", mine.length))}</button>` : ""));
 }
-function markForYouSeen() {
+function markForYouSeen(through = Infinity) {
   // The dots stay for this visit; the top's "for you" counts only what comes after.
   const seen = Number(store.get(seenKey()) || 0), mine = posts.filter((p) => forOwner(p));
   forYouSince = forYouSince ?? seen;
-  store.set(seenKey(), String(Math.max(seen, ...mine.map((p) => Number(p.id)))));
-  if (reports.length) store.set("seen-reports." + current, reports[0].at);
+  store.set(seenKey(), String(Math.max(seen, ...mine.map((p) => Number(p.id)).filter((id) => id <= through))));
+  if (through === Infinity && reports.length) store.set("seen-reports." + current, reports[0].at);
   paintForYou();
 }
 function openForYou() {
@@ -1958,8 +2068,10 @@ function forOwner(p) {
 
 // What the owner has seen goes by the posts' numbers. A board moved to another Mail (rebind) has other numbers: it starts anew.
 function seenKey() {
+  const entry = arguments[0];  // optional board from the index, before it has been opened
   const moved = lastBoard && lastBoard.board.name === current && lastBoard.board.rebound;
-  return "seen." + current + (moved && moved.to ? "." + (moved.id || moved.to) : "");
+  const generation = entry ? entry.home.generation : moved && moved.to && (moved.id || moved.to);
+  return "seen." + (entry ? entry.name : current) + (generation ? "." + generation : "");
 }
 
 function paintForYou() {
@@ -2045,17 +2157,18 @@ function measureEach(list) {
 
 // ── the project menu ──
 function showBoardName() {
-  document.title = current ? `${current} · ORRERY Board` : "ORRERY Board";
+  document.title = current ? `${current} · ORRERY Board` : inArchive() ? `${T.archive.archived} · ORRERY Board` : "ORRERY Board";
   $("boardName").textContent = current || "–";
 }
 
 function renderBoardMenu() {
   const day = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getMonth() + 1}/${d.getDate()}`; };
   $("boardMenu").innerHTML = `<button type="button" class="menu-item mi-home" role="option" data-home="1">${icon("grid")}${esc(T.allBoards)}</button>`
-    + boards.filter((b) => !b.error).map((b) => `<button type="button" class="menu-item" role="option" data-board="${esc(b.name)}" aria-selected="${b.name === current}">
+    + boards.filter((b) => !b.archived && !b.error).map((b) => `<button type="button" class="menu-item" role="option" data-board="${esc(b.name)}" aria-selected="${b.name === current}">
     <span class="mi-name">${esc(b.name)}${b.closed ? `<span class="mi-closed">${esc(T.closed)}</span>` : ""}</span><span class="mi-when">${esc(day(b.created_at))}</span>
     ${b.goal ? `<span class="mi-goal">${esc(b.goal)}</span>` : ""}
-    <span class="mi-meta">${b.coordinator ? `${face(b.coordinator, "mini")}${esc(b.coordinator)} · ` : ""}${Number(b.members) || 0} ${esc(T.member)}${Number(b.members) === 1 ? "" : "s"}</span></button>`).join("");
+    <span class="mi-meta">${b.coordinator ? `${face(b.coordinator, "mini")}${esc(b.coordinator)} · ` : ""}${Number(b.members) || 0} ${esc(T.member)}${Number(b.members) === 1 ? "" : "s"}</span></button>`).join("")
+    + (boards.some(b => b.archived) ? `<button type="button" class="menu-item mi-home" role="option" data-home="archive">${icon("folder")}${esc(archiveLabel(boards.filter(b => b.archived).length))}</button>` : "");
 }
 
 function openMenu(open) {
@@ -2063,7 +2176,7 @@ function openMenu(open) {
   $("board").setAttribute("aria-expanded", String(open));
   if (!open) return;
   renderBoardMenu();
-  get("/api/boards").then((data) => {  // boards made or closed since the page opened show too
+  get("/api/boards?menu=1").then((data) => {  // boards made or closed since the page opened show too
     boards = sortBoards(data.boards);
     if (!$("boardMenu").hidden) renderBoardMenu();
   }).catch(() => {});
@@ -2361,6 +2474,39 @@ function goToPost(id) {
   if (getComputedStyle(post.closest(".col")).display === "none") showTab("posts");
   post.scrollIntoView({ block: "center", behavior: "smooth" });
   flash(post);
+  return true;
+}
+
+function goToTask(id) {
+  showTab("plan");
+  const row = document.getElementById("task-" + id);
+  if (!row) return;
+  for (let fold = row.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  flash(row);
+}
+
+// Follow a home link once, after the destination is drawn. Refreshes must not move the reader or mark new mail.
+let followed = "";
+function followHomeLink(found) {
+  const [name, kind, id, generation = ""] = hashParts();
+  if (name !== current || !id || followed === location.hash) return;
+  followed = location.hash;
+  if (kind === "task") goToTask(id);
+  if (kind === "member") goToMember(`.agent[data-agent="${CSS.escape(id)}"]`);
+  if (kind === "post") {
+    const number = Number(id);
+    if (found.stale || (found.generation || "") !== generation || seenKey() !== seenKey({name, home: {generation}})
+        || !posts.some((p) => p.id === number && forOwner(p))) {
+      toast(T.home.moved, true);
+      return;
+    }
+    if (goToPost(number)) {
+      forYouOpened.add(number);
+      markForYouSeen(number);  // the home page has shown neither later posts nor reports
+      renderForYou();
+    }
+  }
 }
 
 document.addEventListener("click", (event) => {
@@ -2395,20 +2541,14 @@ document.addEventListener("click", (event) => {
   } else if (data.viewBtn) {
     showView(data.viewBtn);
   } else if (data.task) {
-    if ($("grid").dataset.view !== "plan") showView("plan");
-    const row = document.getElementById("task-" + data.task);
-    if (row) {
-      for (let fold = row.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
-      row.scrollIntoView({ block: "center", behavior: "smooth" });
-      flash(row);
-    }
+    goToTask(data.task);
   } else if (data.board) {
     openMenu(false);
     $("board").focus();
     if (data.board !== current) { location.hash = data.board; chooseBoard(data.board); }
   } else if (data.home) {
     openMenu(false);
-    location.hash = "";
+    location.hash = data.home === "archive" ? "@archive" : "";
   }
 });
 
@@ -2568,7 +2708,10 @@ $("needCo").addEventListener("click", () => goToMember(".agent.flag-co"));
 function goToMember(selector) {
   showTab("members");
   const first = document.querySelector(selector);
-  if (first) { first.scrollIntoView({ block: "center", behavior: "smooth" }); flash(first); }
+  if (!first) return;
+  for (let fold = first.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+  first.scrollIntoView({ block: "center", behavior: "smooth" });
+  flash(first);
 }
 
 function theme() {
@@ -2599,11 +2742,12 @@ const sortBoards = (list) => list.slice()
 
 let viewerMeta = null;  // what the viewer runs: its version, fingerprint, and the autostart copy's record
 async function loadBoards() {
-  const data = await get("/api/boards");
+  const data = await get(inArchive() ? archivePath : hashName() ? "/api/boards?menu=1" : "/api/boards");
   viewerMeta = data.viewer || null;
   boards = sortBoards(data.boards);
   const wanted = hashName();
   current = boards.some((b) => b.name === wanted && !b.error) ? wanted : null;  // no board named (or one that cannot be read): the page of boards
+  if (current) showArchiveNote(current, boards.find(b => b.name === current).archived);
   showBoardName();
 }
 
@@ -2633,14 +2777,20 @@ async function refreshOnce() {
   try {
     if (current) await refreshBoard();
     else {
-      const data = await get("/api/boards"), wanted = hashName();
+      const archive = inArchive();
+      const data = await get(archive ? archivePath : "/api/boards"), wanted = hashName();
+      if (current || archive !== inArchive()) return;  // the page changed while the index was being read
       viewerMeta = data.viewer || viewerMeta;
       boards = sortBoards(data.boards);
       if (boards.some((b) => b.name === wanted && !b.error)) {  // named in the address, and it can be read now
         chooseBoard(wanted);  // (it could not when the page opened): its refresh runs right after this one
         return;
       }
-      renderIndex(boards);
+      if (archive) renderArchive(boards);
+      else {
+        renderIndex(boards);
+        refreshChanges(boards, false);
+      }
     }
     renderUsage();  // the chip goes with the page of boards; a board's page reads the limits below
     clock.textContent = new Date().toTimeString().slice(0, 8);
@@ -2648,6 +2798,8 @@ async function refreshOnce() {
     clock.title = (current && postsStale ? T.postsStale : T.updated) + (viewerMeta ? ` · viewer ${viewerMeta.version} `
       + `(${viewerMeta.fingerprint}${viewerMeta.copied_at ? `, copied ${viewerMeta.copied_at.slice(0, 16).replace("T", " ")}` : ""})` : "");
   } catch (error) {
+    if (!current) (inArchive() ? renderArchive : renderIndex)(boards, false);
+    else refreshChanges([{name:current, archived:!$("archiveNote").hidden}], true);
     if (current && drawnBoard !== current) {
       // A board chosen but not drawn yet: the panes still hold the board before it, so they stay hidden under a note.
       $("grid").classList.add("loading", "failed");
@@ -2706,6 +2858,7 @@ async function refreshBoard() {
   }
   unanswered = found.unanswered || {};
   postsStale = Boolean(found.stale);
+  showArchiveNote(shown, board.archived);
   renderStrip(board);
   renderMembers(board);
   renderPlan(board);
@@ -2720,10 +2873,299 @@ async function refreshBoard() {
   $("grid").classList.remove("failed");
   document.documentElement.classList.remove("board-failed");
   loading(null);
+  followHomeLink(found);
+  const moved = board.board.rebound;
+  refreshChanges([{name:shown, archived:board.archived, created_at:board.board.created_at, home:{generation:moved?.id || moved?.to}}], true);
 }
 
+// ── since the last explicit check ──
+// Only the button writes. A row carries exactly the cursor and server read time used to draw it,
+// even if another entry was appended between the refresh and the tap.
+let checkRequest = 0, focusedChanges = false;
+const checkKey = (name) => "checked." + name;
+const cardKinds = ["failed", "unknown", "owner", "done", "success", "decisions"];
+const checkKinds = [...cardKinds, "reports"];
+
+function checkRow(b) {
+  const raw = store.get(checkKey(b.name));
+  let mark = null;
+  if (raw !== null && raw !== undefined) {
+    try { mark = JSON.parse(raw) || {}; } catch (error) { mark = {}; }
+  }
+  return {b, raw, mark, data: {state:"unavailable"}};
+}
+
+async function compareBoards(rows, detail) {
+  const targets = rows.filter((row) => !row.b.error);
+  for (let i = 0; i < targets.length; i += 12) {  // bound the length of the query even with many boards
+    const batch = targets.slice(i, i + 12), reading = {};
+    const marks = detail ? batch[0].mark : Object.fromEntries(batch.map(({b, mark}) => {
+      if (!mark) return [b.name, null];
+      const {reports, reports_at, ...journals} = mark;
+      return [b.name, journals];  // the home page neither sends nor requests the list of reports
+    }));
+    const name = detail ? "name=" + encodeURIComponent(batch[0].b.name) + "&" : "";
+    const path = "/api/changes?" + name + "since=" + encodeURIComponent(JSON.stringify(marks));
+    try {
+      const data = await get(path, detail ? "board-check" : "home-check-" + i, reading);
+      for (const row of batch) {
+        const b = row.b, answer = data[b.name];
+        if (answer?.state === "archived") { row.data = answer; continue; }
+        if (!answer || !answer.counts || !Number.isFinite(reading.at) || reading.at <= 0) continue;
+        if (b.created_at && (answer.created !== b.created_at || answer.generation !== (b.home?.generation ?? null))) continue;
+        row.data = answer;
+        if (answer.position) {
+          const next = {...answer.position, at:reading.at};
+          // A home-page check never displays reports: preserve this board's existing report baseline
+          // (checked IDs or the first home-check time) so unseen reports are not swallowed.
+          if (!detail && row.mark && row.mark.scope === answer.position.scope) {
+            if (Array.isArray(row.mark.reports)) next.reports = row.mark.reports;
+            else if (Number.isFinite(row.mark.reports_at)) next.reports_at = row.mark.reports_at;
+            else if (Number.isFinite(row.mark.at)) next.reports_at = row.mark.at;
+          }
+          row.next = next;
+        }
+      }
+    } catch (error) { /* this batch stays unavailable, and is never marked checked */ }
+  }
+}
+
+function saveChecks(rows) {
+  const h = T.checks;
+  let skipped = 0, conflict = false, failed = false;
+  for (const row of rows) {
+    if (!row.next) { skipped++; continue; }
+    const key = checkKey(row.b.name);
+    if (store.get(key) !== row.raw) { conflict = true; continue; }  // an older tab must not roll back a check
+    const value = JSON.stringify(row.next);
+    store.set(key, value);
+    if (store.get(key) !== value) failed = true;
+    else delete row.next;
+  }
+  return failed ? h.failedSave : conflict ? h.conflict : skipped ? h.skipped : h.saved;
+}
+
+function checkTime(at) {
+  return T.checks.since.replace("{time}", stamp(at * 1000)).replace("{age}", homeAge(at));
+}
+
+function lastCheck(mark) {
+  return Number.isFinite(mark?.at) ? T.checks.previous + " · " + checkTime(mark.at) : "";
+}
+
+function checkCounts(counts) {
+  const h = T.checks, words = [];
+  const runs = counts.failed + counts.success + counts.unknown;
+  if (runs) {
+    const outcomes = ["failed", "unknown", "success"].filter((k) => counts[k]).map((k) => h[k] + " " + counts[k]);
+    words.push(h.runs + " " + runs + (HOME_JA ? "（" : " (") + outcomes.join(" · ") + (HOME_JA ? "）" : ")"));
+  }
+  for (const kind of ["owner", "done", "decisions", "reports"]) {
+    if (counts[kind]) words.push(h[kind] + " " + counts[kind]);
+  }
+  return words.join(" · ");
+}
+
+function checkIssues({state, issues}) {
+  const h = T.checks, problems = [];
+  if (state !== "ready") problems.push(h[state] || h.unavailable);
+  for (const [kind, issue] of Object.entries(issues || {})) {
+    if (state === "first" && issue === "absent") continue;
+    problems.push(h[kind] + " · " + h[issue]);
+  }
+  return problems.join(" / ");
+}
+
+function cardChange(row) {
+  const h = T.checks;
+  if (!row) return {text:h.loading, title:h.loading};
+  const {data, mark} = row;
+  // A report belongs only to the board page, including its count and any issue with it.
+  const counts = Object.fromEntries(cardKinds.map(k => [k, data.counts?.[k]]));
+  const {reports, ...issues} = data.issues || {};
+  const problem = checkIssues({state:data.state, issues});
+  if (data.state === "first" && problem === h.first) return {text:h.unchecked, title:problem};
+  const values = Object.values(counts);
+  const complete = values.every(n => Number.isSafeInteger(n) && n >= 0);
+  const reason = problem || (!complete ? h.unavailable : "");
+  const total = reason ? null : values.reduce((n, value) => n + value, 0);
+  const text = reason ? h.uncertain : !total ? h.unchanged
+    : h.total.replace("{n}", total).replace("{s}", total === 1 ? "" : "s");
+  const title = [lastCheck(mark), checkCounts(counts), reason].filter(Boolean).join(" · ");
+  return {text, title:title || text, more:total > 0};
+}
+
+function checkSources({data}) {
+  const h = T.checks, issue = checkIssues(data), counts = checkCounts(data.counts || {});
+  const items = [];
+  for (const kind of checkKinds) {
+    (data.sources?.[kind] || []).forEach((item, i) => {
+      const title = item.id ? [item.id, item.title] : [item.agent, item.run, item.what];
+      const label = [h[kind], ...title, stamp(item.at)].filter(Boolean).join(" · ");
+      items.push(`<button type="button" class="check-item${kind === "failed" ? " check-caution" : ""}" data-source="${kind}" data-num="${i}">${esc(label)}</button>`);
+    });
+  }
+  const changes = counts ? `<details class="check-details"><summary title="${esc(h.sources)}">${esc(counts)}</summary><div class="check-items">${items.join("")}</div></details>`
+    : data.state === "ready" && Object.keys(data.counts).length ? `<div>${esc(issue ? h.limited : h.quiet)}</div>` : "";
+  return changes + (issue ? `<div class="check-note check-caution">${esc(issue)}</div>` : "");
+}
+
+function checkPanel(row) {
+  const h = T.checks, when = lastCheck(row.mark);
+  return `<div class="check-head"><strong class="check-title">${esc(h.title)}</strong><span class="check-when">${esc(when)}</span>`
+    + `<button class="check-action" type="button" title="${esc(h.one)}"${row.next ? "" : " disabled"}>${esc(h.button)}</button></div>`
+    + checkSources(row)
+    + (row.next ? "" : `<div class="check-note">${esc(h.checkAgain)}</div>`);
+}
+
+// Older records need not be in the plan's last 20 decisions or the last 60 runs.
+async function showEarlierRecord(button, item, generation) {
+  const prior = button.querySelector(".check-record");
+  if (prior) { prior.remove(); return; }
+  try {
+    const query = new URLSearchParams({name:current, source:item.ref, generation:generation || ""});
+    const r = await get("/api/changes?" + query, "earlier-record");
+    if (!button.isConnected || button.querySelector(".check-record")) return;
+    const text = document.createElement("span");
+    text.className = "check-record";
+    text.textContent = [r.by, r.version && "v" + r.version, r.why, r.quote, r.note, r.what, r.job, r.began && stamp(r.began),
+                        r.ended && stamp(r.ended), T["how_" + r.how], hasExit(item) && exitWords(item.exit)].filter(Boolean).join(" · ");
+    button.append(text);
+    text.scrollIntoView({block:"nearest"});
+  } catch (error) { toast(T.checks.older, true); }
+}
+
+function showChangeSource(kind, item, button, generation) {
+  if (!item) return;
+  if (lastBoard?.board.name !== current) {
+    if (item.ref) showEarlierRecord(button, item, generation);
+    return;
+  }
+  if (kind === "reports") { openReport(item.id); return; }
+  if (kind === "done" || kind === "owner") {
+    if (document.getElementById("task-" + item.id)) goToTask(item.id);
+    else showEarlierRecord(button, item, generation);
+    return;
+  }
+  const decision = kind === "decisions";
+  const n = decision ? (lastBoard.decisions || []).findIndex((d) => d.id === item.id && d.at === item.at)
+    : (lastBoard.runs_history || []).findIndex((r) => r.agent === item.agent && (r.run ?? null) === (item.run ?? null)
+      && (r.began ?? null) === (item.began ?? null) && (r.pid ?? null) === (item.pid ?? null) && (r.ended || r.at) === item.at);
+  const row = document.querySelectorAll(decision ? "#plan .decision" : "#runs details .run-row")[n];
+  if (!row) { showEarlierRecord(button, item, generation); return; }
+  showTab(decision ? "plan" : "runs");
+  row.closest("details").open = true;
+  row.scrollIntoView({block:"center", behavior:"smooth"});
+  flash(row);
+}
+
+// Save exactly the rows the owner saw, even if the archive or journal changed since.
+function pressCheck(action, rows, list, detail) {
+  action.disabled = true;
+  const message = saveChecks(rows);
+  toast(message, message === T.checks.failedSave);
+  const pressed = checkRequest, box = $(detail ? "boardChanges" : "index");
+  queueMicrotask(() => {
+    // A redraw can replace the button without leaving the page.
+    if (pressed === checkRequest && box.isConnected && !box.hidden) refreshChanges(list, detail);
+  });
+}
+
+async function refreshChanges(list, detail) {
+  const request = ++checkRequest, box = $(detail ? "boardChanges" : "index");
+  if (!box) return;
+  const visible = list.filter(b => !b.archived && (detail || (!b.closed && !b.error))).map(checkRow);
+  if (visible.length) await compareBoards(visible, detail);
+  if (request !== checkRequest || !box.isConnected) return;
+  if (!detail) {
+    renderIndex(list, true, visible);
+    return;
+  }
+  const rows = visible.filter(row => row.data.state !== "archived");
+  if (!rows.length) {
+    box.hidden = true;
+    box.onclick = null;
+    box.replaceChildren();
+    return;
+  }
+  const html = checkPanel(rows[0]);
+  if (box.hidden || drawn[box.id] !== html) {
+    const open = box.querySelector("details")?.open;
+    box.innerHTML = html;
+    drawn[box.id] = html;
+    if (open && box.querySelector("details")) box.querySelector("details").open = true;
+    box.hidden = false;
+  }
+  box.querySelector(".check-action").disabled = !rows[0].next;
+  box.onclick = event => {
+    const action = event.target.closest(".check-action");
+    if (action) return pressCheck(action, rows, list, true);
+    const button = event.target.closest("[data-source]");
+    if (button) {
+      const {source, num} = button.dataset;
+      showChangeSource(source, rows[0].data.sources[source][Number(num)], button, rows[0].data.generation);
+    }
+  };
+  if (hashParts()[1] === "changes" && !focusedChanges) {
+    focusedChanges = true;
+    box.scrollIntoView({block:"start"});
+    flash(box);
+  }
+}
+
+
 // ── the page of boards ──
-function boardCard(b) {
+function homeAge(at) {
+  const h = T.home, minutes = Math.floor((Date.now() / 1000 - at) / 60);
+  if (!at || minutes < -1) return h.noAge;
+  if (minutes < 1) return h.now;
+  if (minutes < 60) return h.min.replace("{n}", minutes);
+  return minutes < 1440 ? h.hour.replace("{n}", Math.floor(minutes / 60)) : h.day.replace("{n}", Math.floor(minutes / 1440));
+}
+
+function lastLook(w) {
+  return T.home.last.replace("{t}", w.last ? stamp(w.last * 1000) : "—");
+}
+
+function watchMark(w) {
+  if (!w || w.state === "ok") return "";
+  const h = T.home, parts = [h[w.state]];
+  if (w.state === "stopped") parts.push(lastLook(w));
+  if ("reset" in w) {
+    if (w.state !== "limit") parts.push(h.limit);
+    parts.push(w.reset > Date.now() / 1000 ? h.reset.replace("{t}", stamp(w.reset * 1000)) : h.noTime);
+  }
+  const quiet = ["none", "rest", "limit", "shadow"].includes(w.state);
+  return `<div class="bc-watch${quiet ? "" : " warn"}">${esc(parts.join(" · "))}</div>`;
+}
+
+function homeSummary(open, broken) {
+  const h = T.home, issues = new Map(), groups = new Map();
+  const group = (map, key, name) => {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(name);
+  };
+  for (const b of open) {
+    const data = b.home, w = data?.watch, state = w?.state || "unknown";
+    group(groups, state, state === "stopped" ? b.name + " · " + lastLook(w) : b.name);
+    if (!data?.dashboard) group(issues, h.dashboard, b.name);
+    if (!data?.posts) group(issues, h.missing, b.name);
+    if (state === "invalid") group(issues, h.invalid, b.name);
+    if (state === "stopped") group(issues, h.stopped, b.name + " · " + lastLook(w));
+    if (state === "attention") group(issues, h.attention, b.name);
+    if (state === "unknown" && data?.dashboard) group(issues, h.incomplete, b.name);
+  }
+  for (const b of broken) group(issues, h.broken, b.name);
+  const detail = (list) => HOME_JA ? "（" + list.join("、") + "）" : " (" + list.join(", ") + ")";
+  const gaps = [...issues].map(([label, names]) => label + detail(names)).join(" · ");
+  const status = ["ok", "stopped", "attention", "invalid", "unknown", "limit", "rest", "shadow", "none"].filter((s) => groups.has(s))
+    .map((s) => h[s] + " " + groups.get(s).length + (s === "stopped" ? detail(groups.get(s)) : "")).join(" · ");
+  return (gaps ? `<div class="ix-issues">${esc(gaps)}</div>` : "")
+    + (status ? `<div class="ix-watch">${esc(h.watch)} · ${esc(status)}</div>` : "");
+}
+
+function boardCard(b, fresh, row) {
+  const known = fresh && b.home?.dashboard;
   const day = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getMonth() + 1}/${d.getDate()}`; };
   const tasks = b.tasks || { done: 0, total: 0 }, names = b.names || [];
   const shown = names.length > 5 ? 4 : 5;  // four faces and +N beyond five, which leaves the live line room
@@ -2734,35 +3176,109 @@ function boardCard(b) {
   const live = b.live ? [[b.live.work, T.working], [b.live.wait, T.waiting], [b.live.stop, T.stopped]].filter(([n]) => n).map(([n, word]) => `${n} ${word}`) : [];
   const state = b.closed
     ? `<span class="bc-shut">${icon("lock")}${esc(T.closedFact.replace("{t}", day(b.closed.at)).replace("{who}", b.closed.by || "?"))}</span>`
-    : b.live ? `<span class="bc-live"><span class="pulse${b.live.work ? "" : " idle"}"></span>${esc(live.join(" · ") || "–")}</span>` : "";
+    : known && b.live ? `<span class="bc-live"><span class="pulse${b.live.work ? "" : " idle"}"></span>${esc(live.join(" · ") || "–")}</span>` : "";
   const calls = b.owner_calls && !b.closed ? `<span class="bc-call" title="${esc(T.needYouTitle)}"><span class="dot"></span>${b.owner_calls} ${esc(T.needYou)}</span>`
-    : b.finished && !b.closed
+    : known && b.finished && !b.closed
       ? `<span class="bc-done" title="${esc(T.finishedTitle)}">${icon("check")}${esc(T.finished)}</span>` : "";
-  return `<a class="bcard${b.closed ? " shut" : ""}" href="#${encodeURIComponent(b.name)}">
+  const change = b.closed ? null : cardChange(fresh ? row : checkRow(b));
+  const status = change ? `<div class="bc-status"><span class="bc-change${change.more ? " more" : ""}" title="${esc(change.title)}">${esc(change.text)}</span>`
+    + (fresh ? watchMark(b.home?.watch) : "") + "</div>" : "";
+  return `<a class="bcard${b.closed ? " shut" : ""}" href="#${encodeURIComponent(b.name)}${change?.more ? "/changes" : ""}">
     <div class="bc-top"><span class="bc-name" title="${esc(T.started)} ${esc(day(b.created_at))}">${esc(b.name)}</span>${calls}<span class="bc-ago" title="${esc(T.updatedAgo)}">${esc(ago(b.updated))}</span></div>
     <p class="bc-goal">${esc(b.goal || "")}</p>${b.closed && b.closed.why ? `<p class="bc-why" title="${esc(b.closed.why)}">${esc(b.closed.why)}</p>` : ""}
-    <div class="bc-bottom">${plan}<div class="bc-foot"><span class="bc-faces">${faces}</span>${state}</div></div></a>`;
+    <div class="bc-bottom">${status}${plan}<div class="bc-foot"><span class="bc-faces">${faces}</span>${state}</div></div></a>`;
 }
 
-function renderIndex(list) {
-  const open = list.filter((b) => !b.closed && !b.error), broken = list.filter((b) => b.error);
-  const shut = list.filter((b) => b.closed && !b.error).sort((a, b) => String(b.closed.at).localeCompare(String(a.closed.at)));  // closed last first
-  const section = (title, rows, cls) => rows.length ? `<section class="ix-sec ${cls}"><h2>${esc(title)} <span class="tag">${rows.length}</span></h2>
-    <div class="ix-grid">${rows.map(boardCard).join("")}</div></section>` : "";
-  const html = list.length
+function restoreHint(name) {
+  return `${esc(T.archive.restore)} <code>orrery-board unarchive ${esc(name)} --from owner</code>`;
+}
+
+function showArchiveNote(name, mark) {
+  const note = $("archiveNote");
+  note.hidden = !mark;
+  const html = mark ? `<a href="#@archive">${esc(T.archive.archived)}</a> · ${restoreHint(name)}` : "";
+  if (drawn.archiveNote !== html) note.innerHTML = drawn.archiveNote = html;
+  // The menu may open before it gets a fresh list. Leave the ETag cache untouched.
+  boards = boards.map(b => b.name === name ? {...b, archived:mark} : b);
+}
+
+function renderArchive(list, fresh = true) {
+  clearTimeout(indexExpiry);
+  const a = T.archive, rows = list.filter(b => b.archived)
+    .sort((x, y) => String(y.archived.at).localeCompare(String(x.archived.at)));
+  const date = iso => esc(String(iso || "–").slice(0, 10));
+  const cards = rows.map(b => {
+    const state = b.closed ? `${esc(a.closed)} ${date(b.closed.at)}${b.closed.why ? " · " + esc(b.closed.why) : ""}`
+      : b.error ? "" : esc(a.open);
+    const inner = `<strong>${esc(b.name)}</strong>${b.goal ? `<span>${esc(b.goal)}</span>` : ""}
+      ${state ? `<span>${state}</span>` : ""}
+      ${b.error ? `<span class="archive-error">${esc(b.error)}</span><span>${restoreHint(b.name)}</span>` : ""}
+      <span class="archive-meta">${esc(a.date)} ${date(b.archived.at)}</span>`;
+    return b.error ? `<div class="bcard shut archive-card">${inner}</div>`
+      : `<a class="bcard shut archive-card" href="#${encodeURIComponent(b.name)}">${inner}</a>`;
+  }).join("");
+  const html = `<div class="ix-head"><h1 class="ix-title">${esc(archiveLabel(rows.length))}</h1>
+    <a class="archive-link" href="#">${icon("grid")}${esc(a.back)}</a></div>`
+    + (fresh ? "" : `<div class="ix-issues">${esc(T.home.offline)}</div>`)
+    + (rows.length ? `<div class="ix-grid archive-grid">${cards}</div>` : fresh ? `<p class="ix-sub">${esc(a.empty)}</p>` : "");
+  if (drawn.index !== html) $("index").innerHTML = drawn.index = html;
+}
+
+let indexExpiry;
+function renderIndex(list, fresh = true, updates) {
+  // The slower journal read must not extend the lifetime of the dashboard figures.
+  if (!updates) {
+    clearTimeout(indexExpiry);
+    if (fresh) indexExpiry = setTimeout(() => { if (!current) renderIndex(list, false); }, 30000);
+    else checkRequest++;
+  }
+  // Keep the displayed positions through a redraw while a new comparison is in flight.
+  const prior = updates ? new Map(updates.map(row => [row.b.name, row])) : drawn.cardChecks;
+  const cards = new Map();
+  for (const b of list) {
+    const row = prior?.get(b.name);
+    if (!row || b.archived || b.closed || b.error) continue;
+    if (row.b.created_at !== b.created_at || row.b.home?.generation !== b.home?.generation) continue;
+    // Even an expired list must not bring back a board the comparison found archived.
+    if (fresh || row.data.state === "archived") cards.set(b.name, row);
+  }
+  drawn.cardChecks = cards;
+  const visible = list.filter(b => !b.archived && cards.get(b.name)?.data.state !== "archived");
+  const open = visible.filter((b) => !b.closed && !b.error), broken = visible.filter((b) => b.error);
+  const shut = visible.filter((b) => b.closed && !b.error).sort((a, b) => String(b.closed.at).localeCompare(String(a.closed.at)));  // closed last first
+  const checks = open.map(b => cards.get(b.name) || {b});
+  const disabled = !checks.some(row => row.next);
+  const button = `<button type="button" id="checkAll" class="check-action" title="${esc(T.checks.all)}"${disabled ? " disabled" : ""}>${esc(T.checks.button)}</button>`;
+  const section = (title, rows, cls) => rows.length ? `<section class="ix-sec ${cls}"><h2>${esc(title)} <span class="tag">${rows.length}</span>${cls === "open" ? button : ""}</h2>
+    <div class="ix-grid">${rows.map(b => boardCard(b, fresh, cards.get(b.name))).join("")}</div></section>` : "";
+  const summary = fresh ? homeSummary(open, broken) : `<div class="ix-issues">${esc(T.home.offline)}</div>`;
+  const main = visible.length
     ? `<div class="ix-head"><h1 class="ix-title">${esc(T.boardsTitle)}</h1><span class="ix-sub">${esc(T.boardsCount.replace("{open}", open.length).replace("{closed}", shut.length))}</span></div>`
+      + summary
       + section(T.openBoards, open, "open") + section(T.closedBoards, shut, "closed")
       + (broken.length ? `<section class="ix-sec closed"><h2>${esc(T.unreadableBoards)} <span class="tag">${broken.length}</span></h2>
     <div class="ix-grid">${broken.map((b) => `<div class="bcard shut"><div class="bc-top"><span class="bc-name">${esc(b.name)}</span></div>
     <p class="bc-why" title="${esc(b.error)}">${esc(b.error)}</p></div>`).join("")}</div></section>` : "")
-    : `<div class="empty">${esc(T.noBoards)}</div>`;
-  if (drawn.index === html) return;
-  drawn.index = html;
-  $("index").innerHTML = html;
+    : (fresh ? `<div class="ix-head"><h1 class="ix-title">${esc(T.noBoards)}</h1></div>` : "") + summary;
+  const html = main + (list.length > visible.length ? `<div class="archive-foot"><a class="archive-link" href="#@archive">${icon("folder")}${esc(archiveLabel(list.length - visible.length))}</a></div>` : "");
+  if (drawn.index !== html) $("index").innerHTML = drawn.index = html;
+  // Identical labels can refer to newer journal positions, even within one second.
+  const action = $("checkAll");
+  if (action) {
+    action.disabled = disabled;
+    action.onclick = disabled ? null : () => pressCheck(action, checks, list, false);
+  }
 }
 
 // What was searched for and scrolled to is the board's before.
 function newPage() {
+  clearTimeout(indexExpiry);
+  checkRequest++;
+  focusedChanges = false;
+  $("boardChanges").hidden = true;
+  $("boardChanges").onclick = null;
+  $("boardChanges").replaceChildren();
+  followed = "";
   closeKarte();
   closeUsage();
   clearTimeout(searchTimer);
@@ -2773,6 +3289,7 @@ function newPage() {
 function goHome() {
   newPage();
   current = null;
+  $("index").replaceChildren();  // clear the old cards and button while the new list is on its way
   showReport();
   showBoardName();
   Object.keys(drawn).forEach((key) => delete drawn[key]);
@@ -2783,6 +3300,7 @@ function goHome() {
 function chooseBoard(name) {
   newPage();
   current = name;
+  showArchiveNote(name, boards.find(b => b.name === name)?.archived);
   showReport();
   postsQuery = null;  // a board drawn for the first time gets its posts a slice at a time
   window.scrollTo(0, 0);
@@ -2868,18 +3386,26 @@ document.addEventListener("keydown", (event) => {
 });
 window.addEventListener("hashchange", async () => {
   const wanted = hashName();
-  if (!wanted) { if (current) goHome(); return; }
+  if (!wanted || inArchive()) { goHome(); return; }
   if (wanted === current) return showReport();
   if (!boards.some((b) => b.name === wanted)) {  // a board made after the page opened: look again
-    try { boards = sortBoards((await get("/api/boards")).boards); } catch (error) { return; }
+    try { boards = sortBoards((await get("/api/boards?menu=1")).boards); } catch (error) { return; }
   }
-  if (boards.some((b) => b.name === wanted)) chooseBoard(wanted);
+  if (hashName() === wanted && boards.some((b) => b.name === wanted)) chooseBoard(wanted);  // one that cannot be read says why
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 let resizing = null;
 window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(measurePosts, 150); });
 if (document.fonts) document.fonts.ready.then(measurePosts);
-loadBoards().then(() => refresh()).catch((error) => { $("updated").textContent = T.offline; $("updated").title = error.message; });
+loadBoards().then(() => refresh()).catch((error) => {
+  if (!current) {
+    document.documentElement.classList.add("home");
+    $("index").hidden = false;
+    (inArchive() ? renderArchive : renderIndex)(boards, false);
+  }
+  $("updated").textContent = T.offline;
+  $("updated").title = error.message;
+});
 setInterval(() => { if (!document.hidden) refresh(); }, 10000);
 </script>
 </body>

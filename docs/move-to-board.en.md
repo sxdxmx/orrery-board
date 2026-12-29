@@ -36,7 +36,7 @@ First read `orrery-board skill --coordinator` and follow its rules.
 2. Put every child running now on the roster: orrery-board add nlfem <child> --role <role> --owns <files it owns…> --task "<its task in one line>"
    (if the first task text you gave it is still at hand, add it with --brief-file)
 3. Put the work in hand into the plan: to add it in one go, plan nlfem apply <file> --why "work in hand when we moved onto the board" --from <your name> (--dry-run first)
-4. Tell the children on the board that we have moved (members nlfem --to all). Put these two lines in the body:
+4. Tell the children on the board that we have moved (members nlfem --to all --no-reply). Put these two lines in the body:
    - "You are a member of board nlfem. Read the board's rules with `orrery-board skill` and follow them."
    - "Every time you send to the board, replies included, run `orrery-board members nlfem --from <you> --to <them> --subject "…" --body-file <body>` and use the JSON it prints, unchanged, as send_message's arguments."
 5. Start the rounds: put the text that orrery-board rounds nlfem --every 30m --from <your name> prints into a scheduled job.
@@ -51,17 +51,19 @@ orrery-board init nlfem --dir ~/nlfem --goal "finish the nonlinear finite-elemen
 orrery-board add nlfem LushGoodall --role solver --owns fem/solver.py --task "the nonlinear solver"
 orrery-board add nlfem RainyPasteur --role verify --owns tests/ --task "verification problems and tests"
 orrery-board plan nlfem apply plan.json --why "work in hand when we moved onto the board" --from GentleVesalius --dry-run
-orrery-board members nlfem --from GentleVesalius --to all --subject "Moving onto the board" --body-file move.md
+orrery-board members nlfem --from GentleVesalius --to all --subject "Moving onto the board" --body-file move.md --no-reply
 orrery-board rounds nlfem --every 30m --from GentleVesalius
 ```
 
 - The children learn of the move when they are next woken. Nothing stops them mid-work or restarts them.
+- Add `--no-reply` for a simple announcement such as the move. For a broadcast that needs an answer, include each person who should reply in `to` or `cc` and write `@Name` in the subject or body. With only one or two members besides the sender, use `@all` in the subject to mark a broadcast explicitly.
 - The plan can come later too. README, "Plan changes and history", shows how to add work.
 - To keep the plan files (plan.json and the rest) in the project's git, take `.orrery-board/` out of the project's `.gitignore` (the board folder's own `.gitignore` keeps the roster and the like out).
 
 ## After the move
 
 - Look at the roster, the plan and the warning marks with `orrery-board status nlfem`, or in the viewer (`orrery-board serve`).
+- If `rules_changed` appears after a local update to `SKILL.md` or `coordinator.md`, the coordinator reads `orrery-board skill --coordinator` to the end again and starts the next post with `窓口役の決まりを読みました`.
 - When children mail each other directly, outside the board, a mark says so. The coordinator copies the mail onto the board with `adopt`, or, if it need not be copied, marks it seen with `outside --ack`. ORRERY's own automatic notices and the task mail sent when a child is made are not counted.
 - When you make a new child, put the two lines above in its task, and `add` it once it is made.
 
